@@ -31,6 +31,7 @@ import { format_date, safe_revive_date } from "../utils/dateUtils";
 import { MenuItem } from "./ContextMenu";
 import CaseDocuments from "./CaseDocuments";
 import CaseTasks from "./CaseTasks";
+import CaseNotes, { CaseNote } from "./CaseNotes";
 
 type ExpandedState = { [key: string]: boolean };
 
@@ -391,7 +392,7 @@ const CaseItem: React.FC<{
   onToggle: () => void;
 }> = ({ caseItem, client, props, expanded, onToggle }) => {
   const [active_tab, set_active_tab] = React.useState<
-    "stages" | "accounting" | "documents" | "tasks"
+    "stages" | "accounting" | "documents" | "tasks" | "notes"
   >("stages");
   const case_accounting_entries = props.accounting_entries.filter(
     (e) => e.case_id === caseItem.id,
@@ -624,6 +625,12 @@ const CaseItem: React.FC<{
             >
               مهام القضية
             </button>
+            <button
+              onClick={() => set_active_tab("notes")}
+              className={`px-4 py-2 text-sm font-medium ${active_tab === "notes" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+            >
+              ملاحظات
+            </button>
           </div>
           {active_tab === "stages" && (
             <div>
@@ -655,13 +662,41 @@ const CaseItem: React.FC<{
               caseItem={caseItem}
               clientName={client.name}
               onUpdateTasks={(newTasks) => {
+                const now = new Date().toISOString();
                 props.set_clients((clients) =>
                   clients.map((c) => {
                     if (c.id === client.id) {
                       return {
                         ...c,
+                        updated_at: now,
                         cases: c.cases.map((ca) =>
-                          ca.id === caseItem.id ? { ...ca, tasks: newTasks } : ca
+                          ca.id === caseItem.id
+                            ? { ...ca, tasks: newTasks, updated_at: now }
+                            : ca
+                        ),
+                      };
+                    }
+                    return c;
+                  })
+                );
+              }}
+            />
+          )}
+          {active_tab === "notes" && (
+            <CaseNotes
+              caseItem={caseItem}
+              onUpdateNotes={(newNotes) => {
+                const now = new Date().toISOString();
+                props.set_clients((clients) =>
+                  clients.map((c) => {
+                    if (c.id === client.id) {
+                      return {
+                        ...c,
+                        updated_at: now,
+                        cases: c.cases.map((ca) =>
+                          ca.id === caseItem.id
+                            ? { ...ca, notes: newNotes, updated_at: now }
+                            : ca
                         ),
                       };
                     }

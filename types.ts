@@ -161,6 +161,7 @@ export interface Case {
   opponent_name: string;
   stages: Stage[];
   tasks?: CaseTask[]; // Made tasks optional
+  notes?: any[]; // Case notes
   fee_agreement: string;
   status: "active" | "closed" | "on_hold";
   updated_at?: string;

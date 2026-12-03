@@ -768,6 +768,8 @@ export const upsert_data_to_supabase = async (
       opponent_name: case_item.opponent_name,
       fee_agreement: case_item.fee_agreement,
       status: case_item.status,
+      tasks: case_item.tasks || [],
+      notes: case_item.notes || [],
       updated_at: case_item.updated_at,
       client_id: case_item.client_id,
       user_id: case_item.user_id || user_id_to_use,
@@ -1050,27 +1052,40 @@ export const upsert_data_to_supabase = async (
                   .upsert([rec], { onConflict: on_conflict })
                   .select();
                 if (single_error) {
-                  const single_msg = String(single_error.message || "").toLowerCase();
-                  if (
-                    single_msg.includes("column") ||
-                    single_msg.includes("schema") ||
-                    single_msg.includes("does not exist") ||
-                    single_error.code === "42703" ||
-                    single_error.code === "PGRST204"
-                  ) {
-                    const cleaned_rec = cleanRecordForSchemaMismatch(rec, single_msg);
-                    const { data: retry_data, error: retry_error } = await supabase
-                      .from(table)
-                      .upsert([cleaned_rec], { onConflict: on_conflict })
-                      .select();
-                    if (!retry_error && retry_data) {
-                      successful_records.push(...retry_data);
-                      continue;
+                  let current_rec = rec;
+                  let current_err: any = single_error;
+                  let recovered = false;
+
+                  for (let col_retry = 0; col_retry < 5; col_retry++) {
+                    const single_msg = String(current_err?.message || "").toLowerCase();
+                    if (
+                      single_msg.includes("column") ||
+                      single_msg.includes("schema") ||
+                      single_msg.includes("does not exist") ||
+                      current_err?.code === "42703" ||
+                      current_err?.code === "PGRST204"
+                    ) {
+                      current_rec = cleanRecordForSchemaMismatch(current_rec, single_msg);
+                      const { data: retry_data, error: retry_error } = await supabase
+                        .from(table)
+                        .upsert([current_rec], { onConflict: on_conflict })
+                        .select();
+                      if (!retry_error) {
+                        if (retry_data) successful_records.push(...retry_data);
+                        recovered = true;
+                        break;
+                      }
+                      current_err = retry_error;
+                    } else {
+                      break;
                     }
                   }
+
+                  if (recovered) continue;
+
                   console.warn(
                     `Skipping invalid record in ${table} due to error:`,
-                    single_error,
+                    current_err,
                   );
                 } else if (single_data) {
                   successful_records.push(...single_data);
@@ -1095,22 +1110,30 @@ export const upsert_data_to_supabase = async (
           }
 
           // If single record batch had a missing column or schema error
-          if (
-            message.includes("column") ||
-            message.includes("schema") ||
-            message.includes("does not exist") ||
-            error.code === "42703" ||
-            error.code === "PGRST204"
-          ) {
-            const cleaned_records = records.map((r) =>
-              cleanRecordForSchemaMismatch(r, message),
-            );
-            const { data: retry_data, error: retry_error } = await supabase
-              .from(table)
-              .upsert(cleaned_records, { onConflict: on_conflict })
-              .select();
-            if (!retry_error) {
-              return retry_data || [];
+          let current_records = records;
+          let current_batch_err: any = error;
+          for (let col_retry = 0; col_retry < 5; col_retry++) {
+            const batch_msg = String(current_batch_err?.message || "").toLowerCase();
+            if (
+              batch_msg.includes("column") ||
+              batch_msg.includes("schema") ||
+              batch_msg.includes("does not exist") ||
+              current_batch_err?.code === "42703" ||
+              current_batch_err?.code === "PGRST204"
+            ) {
+              current_records = current_records.map((r) =>
+                cleanRecordForSchemaMismatch(r, batch_msg),
+              );
+              const { data: retry_data, error: retry_error } = await supabase
+                .from(table)
+                .upsert(current_records, { onConflict: on_conflict })
+                .select();
+              if (!retry_error) {
+                return retry_data || [];
+              }
+              current_batch_err = retry_error;
+            } else {
+              break;
             }
           }
 
@@ -1260,7 +1283,11 @@ export const transform_remote_to_local = (remote: any): Partial<FlatData> => {
   if (!remote) return {};
   return {
     clients: remote.clients || [],
-    cases: remote.cases || [],
+    cases: (remote.cases || []).map((c: any) => ({
+      ...c,
+      tasks: Array.isArray(c.tasks) ? c.tasks : [],
+      notes: Array.isArray(c.notes) ? c.notes : [],
+    })),
     stages: remote.stages || [],
     sessions: (remote.sessions || []).map((s: any) => ({
       ...s,

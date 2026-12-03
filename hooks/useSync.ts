@@ -134,6 +134,7 @@ const construct_data = (flat_data: Partial<FlatData>): AppData => {
       ...cs,
       stages: stage_map.get(cs.id) || [],
       tasks: Array.from(task_map.values()),
+      notes: Array.isArray(cs.notes) ? cs.notes : [],
     } as Case;
     const client_id = cs.client_id;
     if (client_id) {
@@ -270,6 +271,7 @@ const merge_for_refresh = <T extends { id: any; updated_at?: Date | string }>(
           audio_url:
             (remote_item as any).audio_url || (local_item as any).audio_url,
           tasks: (remote_item as any).tasks || (local_item as any).tasks,
+          notes: (remote_item as any).notes || (local_item as any).notes,
         };
         if (key === "case_documents") {
           (merged as any).local_state =
@@ -287,6 +289,7 @@ const merge_for_refresh = <T extends { id: any; updated_at?: Date | string }>(
           audio_url:
             (local_item as any).audio_url || (remote_item as any).audio_url,
           tasks: (local_item as any).tasks || (remote_item as any).tasks,
+          notes: (local_item as any).notes || (remote_item as any).notes,
         };
         final_items.set(id, merged);
       }
@@ -993,13 +996,14 @@ export const use_sync = ({
                 items_to_upsert.push(local_item);
                 final_merged_items.set(id, local_item);
               } else if (remote_date > local_date) {
-                // Remote is newer, take it but preserve local image_url, audio_url & tasks if missing on remote
+                // Remote is newer, take it but preserve local image_url, audio_url, tasks & notes if missing on remote
                 const merged = {
                   ...local_item,
                   ...remote_item,
                   image_url: remote_item.image_url || local_item.image_url,
                   audio_url: remote_item.audio_url || local_item.audio_url,
                   tasks: remote_item.tasks || local_item.tasks,
+                  notes: remote_item.notes || local_item.notes,
                 };
                 if (key === "case_documents") {
                   merged.local_state =
@@ -1009,13 +1013,14 @@ export const use_sync = ({
                 }
                 final_merged_items.set(id, merged);
               } else {
-                // Dates are equal, keep local to preserve local_state & image_url & audio_url
+                // Dates are equal, keep local to preserve local_state, image_url, audio_url, tasks & notes
                 const merged = {
                   ...remote_item,
                   ...local_item,
                   image_url: local_item.image_url || remote_item.image_url,
                   audio_url: local_item.audio_url || remote_item.audio_url,
                   tasks: local_item.tasks || remote_item.tasks,
+                  notes: local_item.notes || remote_item.notes,
                 };
                 final_merged_items.set(id, merged);
               }
@@ -1242,6 +1247,7 @@ export const use_sync = ({
                     image_url: returned.image_url || item.image_url,
                     audio_url: returned.audio_url || item.audio_url,
                     tasks: returned.tasks || item.tasks,
+                    notes: returned.notes || item.notes,
                   };
                 },
               );

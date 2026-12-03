@@ -143,6 +143,7 @@ const migrate_data = (old_data: any): AppData => {
         updated_at: t.updated_at || t.updatedAt,
       };
     }),
+    notes: c.notes || [],
     fee_agreement: c.fee_agreement || c.feeAgreement || "",
     status: c.status || "active",
     updated_at: c.updated_at || c.updatedAt,
@@ -1584,7 +1585,7 @@ export const useSupabaseData = (
       set_full_data((prev) => {
         const next_clients =
           typeof clients === "function" ? clients(prev.clients) : clients;
-        // Ensure updated_at is set for new/modified items
+        // Ensure updated_at is set for new/modified clients and their modified cases
         const updated_clients = next_clients.map((c: any) => {
           const prev_c = prev.clients.find((pc) => pc.id === c.id);
           if (!prev_c || JSON.stringify(prev_c) !== JSON.stringify(c)) {
@@ -1593,7 +1594,14 @@ export const useSupabaseData = (
               const details = !prev_c ? `إضافة موكل: ${c.name}` : `تعديل بيانات موكل: ${c.name}`;
               logActivity(user.id, action, "client", c.id, details);
             }
-            return { ...c, updated_at: now };
+            const updated_cases = (c.cases || []).map((ca: any) => {
+              const prev_ca = prev_c?.cases?.find((pca: any) => pca.id === ca.id);
+              if (!prev_ca || JSON.stringify(prev_ca) !== JSON.stringify(ca)) {
+                return { ...ca, updated_at: now };
+              }
+              return ca;
+            });
+            return { ...c, cases: updated_cases, updated_at: now };
           }
           return c;
         });
