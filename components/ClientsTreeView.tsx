@@ -600,34 +600,34 @@ const CaseItem: React.FC<{
       </div>
       {expanded && (
         <div className="p-3 bg-white">
-          <div className="flex border-b mb-3">
+          <div className="flex flex-wrap border-b mb-3">
             <button
               onClick={() => set_active_tab("stages")}
-              className={`px-4 py-2 text-sm font-medium ${active_tab === "stages" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "stages" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
             >
               المراحل والجلسات
             </button>
             <button
               onClick={() => set_active_tab("accounting")}
-              className={`px-4 py-2 text-sm font-medium ${active_tab === "accounting" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "accounting" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
             >
               المحاسبة
             </button>
             <button
               onClick={() => set_active_tab("documents")}
-              className={`px-4 py-2 text-sm font-medium ${active_tab === "documents" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "documents" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
             >
               الوثائق
             </button>
             <button
               onClick={() => set_active_tab("tasks")}
-              className={`px-4 py-2 text-sm font-medium ${active_tab === "tasks" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "tasks" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
             >
               مهام القضية
             </button>
             <button
               onClick={() => set_active_tab("notes")}
-              className={`px-4 py-2 text-sm font-medium ${active_tab === "notes" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "notes" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
             >
               ملاحظات
             </button>
