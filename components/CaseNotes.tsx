@@ -17,6 +17,7 @@ interface CaseNotesProps {
 const CaseNotes: React.FC<CaseNotesProps> = ({ caseItem, onUpdateNotes }) => {
   const [isModalOpen, setIsModalOpen] = React.useState(false);
   const [editingNote, setEditingNote] = React.useState<CaseNote | null>(null);
+  const [noteToDelete, setNoteToDelete] = React.useState<CaseNote | null>(null);
   const [content, setContent] = React.useState("");
 
   const notes: CaseNote[] = (caseItem as any).notes || [];
@@ -66,10 +67,14 @@ const CaseNotes: React.FC<CaseNotesProps> = ({ caseItem, onUpdateNotes }) => {
     onUpdateNotes(updated);
   };
 
-  const handleDelete = (id: string) => {
-    if (window.confirm("هل أنت متأكد من حذف هذه الملاحظة؟")) {
-      onUpdateNotes(notes.filter((n) => n.id !== id));
-    }
+  const handleRequestDelete = (note: CaseNote) => {
+    setNoteToDelete(note);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!noteToDelete) return;
+    onUpdateNotes(notes.filter((n) => n.id !== noteToDelete.id));
+    setNoteToDelete(null);
   };
 
   return (
@@ -126,7 +131,8 @@ const CaseNotes: React.FC<CaseNotesProps> = ({ caseItem, onUpdateNotes }) => {
                     <PencilIcon className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={() => handleDelete(note.id)}
+                    type="button"
+                    onClick={() => handleRequestDelete(note)}
                     className="p-1.5 text-gray-500 hover:text-red-600 hover:bg-red-50 rounded-md transition-colors"
                     title="حذف الملاحظة"
                   >
@@ -176,6 +182,47 @@ const CaseNotes: React.FC<CaseNotesProps> = ({ caseItem, onUpdateNotes }) => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {noteToDelete && (
+        <div
+          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
+          onClick={() => setNoteToDelete(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6 animate-fade-in"
+            dir="rtl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-gray-800 mb-2">
+              تأكيد حذف الملاحظة
+            </h3>
+            <p className="text-sm text-gray-600 mb-3">
+              هل أنت متأكد من رغبتك في حذف هذه الملاحظة؟ لا يمكن التراجع عن هذا الإجراء.
+            </p>
+            {noteToDelete.content && (
+              <div className="p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-700 mb-5 max-h-24 overflow-y-auto whitespace-pre-wrap">
+                {noteToDelete.content}
+              </div>
+            )}
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setNoteToDelete(null)}
+                className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 font-medium text-sm transition-colors"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-medium text-sm shadow-sm transition-colors"
+              >
+                تأكيد الحذف
+              </button>
+            </div>
           </div>
         </div>
       )}
