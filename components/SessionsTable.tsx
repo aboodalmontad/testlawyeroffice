@@ -258,8 +258,8 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
 
   return (
     <>
-      {/* Mobile Card View */}
-      <div className="md:hidden print:hidden space-y-3 p-2.5 sm:p-3">
+      {/* Mobile Records List View (Stacking records under each other as requested) */}
+      <div className="md:hidden print:hidden divide-y divide-gray-200">
         {sessions.map((s) => {
           const isCaseOnHold = (s as any).case_status === "on_hold";
           const isStageDecided = stage
@@ -298,21 +298,27 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
               onTouchStart={(e) => handleTouchStart(e, s)}
               onTouchEnd={handleTouchEnd}
               onTouchMove={handleTouchEnd}
-              className={`rounded-xl border p-3.5 shadow-xs space-y-3 transition-colors ${
+              className={`p-3.5 space-y-2.5 transition-colors ${
                 isCaseOnHold
-                  ? "bg-amber-50/40 border-amber-200"
+                  ? "bg-amber-50/40"
                   : isOverdue
-                    ? "bg-red-50/50 border-red-200"
+                    ? "bg-red-50/50"
                     : isTodaySession
-                      ? "bg-orange-50/60 border-orange-200"
-                      : "bg-white border-gray-200"
+                      ? "bg-orange-50/60"
+                      : "bg-white"
               }`}
             >
-              {/* Card Header */}
               <div className="flex items-start justify-between gap-2">
                 <div className="space-y-1 min-w-0">
                   <div className="font-bold text-sm text-gray-900 leading-snug">
                     {s.court || "غير محدد"}
+                  </div>
+                  <div className="text-xs text-gray-700 font-medium">
+                    <span className="text-gray-500">الموكل: </span>
+                    <span className="font-bold text-gray-900">{s.client_name}</span>
+                    <span className="mx-1.5 text-gray-300">|</span>
+                    <span className="text-gray-500">الخصم: </span>
+                    <span className="text-gray-800">{s.opponent_name}</span>
                   </div>
                   {renderStatusBadges(s, {
                     isCaseOnHold,
@@ -324,13 +330,7 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                   })}
                 </div>
                 <div className="text-left shrink-0 space-y-1">
-                  <div
-                    className={`text-xs font-bold px-2 py-0.5 rounded-md inline-block tabular-nums ${
-                      isEffectivelyPostponed
-                        ? "text-emerald-700 bg-emerald-50 border border-emerald-200"
-                        : "text-gray-700 bg-gray-100"
-                    }`}
-                  >
+                  <div className="text-xs font-bold px-2 py-0.5 rounded bg-gray-100 text-gray-800 tabular-nums inline-block">
                     أساس: {s.case_number || "-"}
                   </div>
                   {showSessionDate && (
@@ -341,29 +341,24 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                 </div>
               </div>
 
-              {/* Card Body Details */}
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-gray-700 bg-gray-50/80 rounded-lg p-2.5 border border-gray-100">
-                <div className="min-w-0">
-                  <span className="text-gray-500">الموكل: </span>
-                  <span className="font-semibold text-gray-900">{s.client_name}</span>
+              {(s.assignee || s.postponement_reason) && (
+                <div className="text-xs text-gray-600 space-y-0.5">
+                  {s.assignee && (
+                    <div>
+                      <span className="text-gray-500">المكلف: </span>
+                      <span className="font-semibold text-gray-800">{s.assignee}</span>
+                    </div>
+                  )}
+                  {s.postponement_reason && (
+                    <div>
+                      <span className="text-gray-500">سبب التأجيل: </span>
+                      <span>{s.postponement_reason}</span>
+                    </div>
+                  )}
                 </div>
-                <div className="min-w-0">
-                  <span className="text-gray-500">الخصم: </span>
-                  <span className="font-semibold text-gray-900">{s.opponent_name}</span>
-                </div>
-                {s.assignee && (
-                  <div className="col-span-2">
-                    <span className="text-gray-500">المكلف بالحضور: </span>
-                    <span className="font-semibold text-gray-800">{s.assignee}</span>
-                  </div>
-                )}
-                <div className="col-span-2">
-                  <span className="text-gray-500">سبب التأجيل: </span>
-                  <span className="text-gray-800">{s.postponement_reason || "لا يوجد"}</span>
-                </div>
-              </div>
+              )}
 
-              {/* Postponement Controls or Next Session Summary */}
+              {/* Postponement Controls */}
               {showPostponeFields ? (
                 <div
                   className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2 no-print"
@@ -388,7 +383,7 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                     <input
                       type="text"
                       placeholder="سبب التأجيل القادم..."
-                      className={`p-2.5 text-sm border rounded-lg w-full bg-white focus:outline-none focus:ring-2 ${errors[s.id] ? "border-red-500 focus:ring-red-500" : "focus:ring-blue-500"}`}
+                      className={`p-2 text-xs border rounded-lg w-full bg-white focus:outline-none focus:ring-2 ${errors[s.id] ? "border-red-500 focus:ring-red-500" : "focus:ring-blue-500"}`}
                       value={postponeData[s.id]?.reason || ""}
                       onChange={(e) =>
                         handleInputChange(s.id, "reason", e.target.value)
@@ -401,7 +396,7 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                   )}
                   <button
                     onClick={() => handlePostponeClick(s.id)}
-                    className="w-full min-h-[44px] px-3 py-2 bg-blue-600 text-white text-sm font-bold rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-300"
+                    className="w-full min-h-[40px] px-3 py-1.5 bg-blue-600 text-white text-xs font-bold rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-300"
                     disabled={
                       !postponeData[s.id]?.date ||
                       !postponeData[s.id]?.reason
@@ -412,60 +407,50 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                 </div>
               ) : (
                 (isCaseOnHold || s.next_session_date) && (
-                  <div className="text-xs rounded-lg p-2.5 bg-gray-50 border border-gray-200 space-y-1 no-print">
+                  <div className="text-xs rounded p-2 bg-gray-50 border border-gray-200 space-y-0.5 no-print">
                     {isCaseOnHold ? (
-                      <div className="text-amber-800 font-semibold flex items-center gap-1.5">
-                        <PauseCircleIcon className="w-4 h-4 text-amber-600 shrink-0" />
-                        <span>موقوفة المتابعة (لا حاجة لترحيلها)</span>
+                      <div className="text-amber-800 font-semibold flex items-center gap-1">
+                        <PauseCircleIcon className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>موقوفة المتابعة</span>
                       </div>
                     ) : (
                       s.next_session_date && (
-                        <>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-gray-500">الجلسة القادمة:</span>
-                            <span className="text-emerald-700 font-bold tabular-nums">
-                              {format_date(s.next_session_date)}
-                            </span>
-                          </div>
-                          {s.next_postponement_reason && (
-                            <div className="text-gray-700">
-                              <span className="text-gray-500">السبب: </span>
-                              {s.next_postponement_reason}
-                            </div>
-                          )}
-                        </>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-gray-500">القادمة:</span>
+                          <span className="text-emerald-700 font-bold tabular-nums">
+                            {format_date(s.next_session_date)}
+                          </span>
+                        </div>
                       )
                     )}
                   </div>
                 )
               )}
 
-              {/* Card Action Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-100 no-print">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {onToggleCaseHold && isCaseOnHold && (
+              {/* Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-gray-100 no-print">
+                <div className="flex items-center gap-1">
+                  {onToggleCaseHold && (
                     <button
                       onClick={() => onToggleCaseHold(s)}
-                      className="min-h-[40px] px-2.5 py-1.5 bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1"
+                      className={`min-h-[36px] px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1 ${
+                        isCaseOnHold
+                          ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                          : "bg-amber-50 text-amber-700 border border-amber-300 hover:bg-amber-100"
+                      }`}
                     >
-                      <PlayCircleIcon className="w-4 h-4 text-white" />
-                      <span>استئناف المتابعة</span>
+                      {isCaseOnHold ? (
+                        <>
+                          <PlayCircleIcon className="w-3.5 h-3.5" />
+                          <span>استئناف</span>
+                        </>
+                      ) : (
+                        <>
+                          <PauseCircleIcon className="w-3.5 h-3.5" />
+                          <span>وقف</span>
+                        </>
+                      )}
                     </button>
-                  )}
-                  {onToggleCaseHold && !isCaseOnHold && (
-                    <button
-                      onClick={() => onToggleCaseHold(s)}
-                      className="min-h-[40px] px-2.5 py-1.5 bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-300 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1"
-                    >
-                      <PauseCircleIcon className="w-4 h-4 text-amber-600" />
-                      <span>وقف المتابعة</span>
-                    </button>
-                  )}
-                  {!onEdit && !onDelete && !isCaseOnHold && isStageDecided && (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-green-700">
-                      <GavelIcon className="w-4 h-4 text-green-600" />
-                      <span>تم حسم المرحلة</span>
-                    </span>
                   )}
                 </div>
 
@@ -478,8 +463,7 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                         onNavigateToCase(s);
                       }}
                       onTouchStart={(e) => e.stopPropagation()}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-blue-600 hover:text-blue-800 hover:bg-blue-50 rounded-lg transition-colors"
-                      aria-label="الانتقال إلى القضية"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
                       title="الانتقال إلى تفاصيل القضية"
                     >
                       <FolderOpenIcon className="w-4 h-4" />
@@ -488,7 +472,7 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                   {onDecide && showPostponeFields && (
                     <button
                       onClick={() => onDecide(s)}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-600 hover:text-green-600 hover:bg-green-50 rounded-lg"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center text-gray-600 hover:text-green-600 hover:bg-green-50 rounded-lg"
                       title="تسجيل قرار الحسم"
                     >
                       <ScaleIcon className="w-4 h-4" />
@@ -497,8 +481,7 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                   {onEdit && (
                     <button
                       onClick={() => onEdit(s)}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
-                      aria-label="تعديل الجلسة"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
                       title="تعديل الجلسة"
                     >
                       <PencilIcon className="w-4 h-4" />
@@ -507,8 +490,8 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                   {onDelete && (
                     <button
                       onClick={() => handleDeleteClick(s)}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg"
-                      aria-label="حذف"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                      title="حذف"
                     >
                       <TrashIcon className="w-4 h-4" />
                     </button>
