@@ -14,6 +14,7 @@ import {
   PencilIcon,
   KeyIcon,
 } from "../components/icons";
+import { BookOpen } from "lucide-react";
 import { Client, AdminTask, Appointment, AccountingEntry } from "../types";
 import { useData } from "../context/DataContext";
 import { get_supabase_client } from "../supabaseClient";
@@ -671,6 +672,24 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           </button>
         </div>
       )}
+
+      <div className="bg-white p-6 rounded-lg shadow space-y-4">
+        <h2 className="text-xl font-bold text-gray-800 border-b pb-3 flex items-center gap-2">
+          <BookOpen className="w-6 h-6 text-[#9E7B2F]" />
+          دليل استخدام مكتب المحامي
+        </h2>
+        <p className="text-gray-600 text-sm">
+          اطلع على الشرح التفصيلي خطوة بخطوة لجميع أقسام التطبيق (إدارة الموكلين، الأضابير، الجلسات، المحاسبة، الصلاحيات، والمزامنة).
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate && onNavigate("guide")}
+          className="flex items-center gap-2 px-4 py-2 bg-[#0B192C] text-white font-semibold rounded-lg hover:bg-[#132642] transition-colors"
+        >
+          <BookOpen className="w-5 h-5 text-[#DFB968]" />
+          <span>فتح دليل الاستخدام</span>
+        </button>
+      </div>
 
       {/* Password Change Section */}
       <div className="bg-white p-6 rounded-lg shadow space-y-4">

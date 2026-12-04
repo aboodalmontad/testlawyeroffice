@@ -1,6 +1,6 @@
 {
   "name": "مكتب المحامي 12-11-2026",
-  "description": "A comprehensive web application for lawyers to manage their clients, cases, sessions, appointments, and administrative tasks efficiently.",
+  "description": "منصة مكتب المحامي لإدارة الموكلين والأضابير والقضايا وجلسات المحاكم والمواعيد والمهام والمستندات والمحاسبة في سورية، مع مزامنة سحابية وعمل دون إنترنت.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

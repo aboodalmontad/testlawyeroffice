@@ -16,6 +16,8 @@ import { defaultUserApprovalSoundBase64 } from "../components/RealtimeNotifier";
 import { fetch_data_from_supabase, FlatData } from "../hooks/useOnlineData"; // Import fetcher
 import { get_supabase_client } from "../supabaseClient"; // Import client
 import { useFeedback } from "../context/FeedbackContext";
+import AdminLandingSettingsCard from "../components/AdminLandingSettingsCard";
+import AdminGuideSettingsCard from "../components/AdminGuideSettingsCard";
 
 const USER_APPROVAL_SOUND_KEY = "customUserApprovalSound";
 
@@ -518,6 +520,12 @@ const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Landing Page Packages & Links Settings */}
+        <AdminLandingSettingsCard />
+
+        {/* User Guide Content & Media Settings */}
+        <AdminGuideSettingsCard />
       </div>
     </div>
   );

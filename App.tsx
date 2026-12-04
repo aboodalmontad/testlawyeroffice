@@ -7,9 +7,12 @@ import AccountingPage from "./pages/AccountingPage";
 import SettingsPage from "./pages/SettingsPage";
 import ActivityLogsPage from "./pages/ActivityLogsPage";
 import LoginPage from "./pages/LoginPage";
+import LandingPage from "./pages/LandingPage";
+import UserGuidePage from "./pages/UserGuidePage";
 import AdminDashboard from "./pages/AdminDashboard";
 import PendingApprovalPage from "./pages/PendingApprovalPage";
 import SubscriptionExpiredPage from "./pages/SubscriptionExpiredPage";
+import { BookOpen } from "lucide-react";
 
 import ConfigurationModal from "./components/ConfigurationModal";
 import Logo from "./components/Logo";
@@ -47,7 +50,7 @@ import SyncStatusIndicator from "./components/SyncStatusIndicator";
 import NotificationCenter from "./components/RealtimeNotifier";
 import { AdminTask } from "./types";
 
-type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs";
+type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs" | "guide";
 
 interface NavbarProps {
   currentPage: Page;
@@ -134,9 +137,25 @@ const Navbar: React.FC<NavbarProps> = ({
               {item.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => onNavigate("guide")}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${currentPage === "guide" ? "bg-amber-50 text-[#9E7B2F]" : "text-slate-600 hover:bg-gray-100"}`}
+          >
+            <BookOpen className="w-4 h-4 text-[#9E7B2F]" />
+            <span>دليل الاستخدام</span>
+          </button>
         </div>
       </div>
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onNavigate("guide")}
+          className="md:hidden p-2 rounded-full text-[#9E7B2F] hover:bg-amber-50"
+          title="دليل الاستخدام"
+        >
+          <BookOpen className="w-5 h-5" />
+        </button>
         <button
           onClick={on_generate_agenda}
           className="p-2 rounded-full text-indigo-600 hover:bg-indigo-50"
@@ -245,6 +264,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [currentPage, setCurrentPage] = useState<Page>("home");
+  const [lastAppPage, setLastAppPage] = useState<Page>("home");
   const [isAdminTaskModalOpen, setIsAdminTaskModalOpen] = useState(false);
   const [adminTaskInitialData, setAdminTaskInitialData] =
     useState<any>(undefined);
@@ -255,10 +275,59 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   });
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [selectedCaseForView, setSelectedCaseForView] = useState<{ client_id: string; case_id: string } | null>(null);
+  const [publicView, setPublicView] = useState<"landing" | "login" | "signup" | "guide">(() => {
+    if (typeof window === "undefined") return "landing";
+    const path = window.location.pathname.toLowerCase();
+    const params = new URLSearchParams(window.location.search);
+    const modeParam = (params.get("mode") || params.get("view") || "").toLowerCase();
+    if (path === "/login" || modeParam === "login") return "login";
+    if (path === "/signup" || path === "/register" || modeParam === "signup" || modeParam === "register") return "signup";
+    if (path === "/guide" || path.startsWith("/guide/") || modeParam === "guide") return "guide";
+    return "landing";
+  });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname.toLowerCase();
+      const params = new URLSearchParams(window.location.search);
+      const modeParam = (params.get("mode") || params.get("view") || "").toLowerCase();
+      if (path === "/login" || modeParam === "login") setPublicView("login");
+      else if (path === "/signup" || path === "/register" || modeParam === "signup" || modeParam === "register") setPublicView("signup");
+      else if (path === "/guide" || path.startsWith("/guide/") || modeParam === "guide") setPublicView("guide");
+      else setPublicView("landing");
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const navigatePublicView = (view: "landing" | "login" | "signup" | "guide") => {
+    setPublicView(view);
+    if (typeof window !== "undefined") {
+      const nextUrl =
+        view === "landing"
+          ? "/"
+          : view === "login"
+            ? "/login"
+            : view === "signup"
+              ? "/signup"
+              : "/guide";
+      if (window.location.pathname !== nextUrl) {
+        window.history.pushState({ publicView: view }, "", nextUrl);
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const handleNavigatePage = (page: Page) => {
+    if (page !== "guide") {
+      setLastAppPage(page);
+    }
+    setCurrentPage(page);
+  };
 
   const handleNavigateToCase = (clientId: string, caseId: string) => {
     setSelectedCaseForView({ client_id: clientId, case_id: caseId });
-    setCurrentPage("clients");
+    handleNavigatePage("clients");
   };
 
   const supabase = get_supabase_client();
@@ -676,13 +745,46 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
   const has_metadata_mobile = session?.user?.user_metadata?.mobile_number;
 
-  if (!session)
+  if (!session) {
+    if (publicView === "guide") {
+      const guideSlug =
+        typeof window !== "undefined" &&
+        window.location.pathname.toLowerCase().startsWith("/guide/")
+          ? window.location.pathname.slice("/guide/".length).split("/")[0]
+          : undefined;
+      return (
+        <UserGuidePage
+          isAuthenticated={false}
+          initialSlug={guideSlug}
+          onBackToApp={() => navigatePublicView("landing")}
+          onOpenLogin={() => navigatePublicView("login")}
+          onOpenSignup={() => navigatePublicView("signup")}
+          onTrySection={(target) =>
+            navigatePublicView(target === "login" ? "login" : "signup")
+          }
+        />
+      );
+    }
+    if (publicView === "landing") {
+      return (
+        <LandingPage
+          on_open_login={() => navigatePublicView("login")}
+          on_open_signup={() => navigatePublicView("signup")}
+          on_open_guide={() => navigatePublicView("guide")}
+        />
+      );
+    }
     return (
       <LoginPage
-        key="auth-login"
+        key={`auth-${publicView}`}
+        initial_mode={publicView === "signup" ? "signup" : "login"}
+        on_back_to_landing={() => navigatePublicView("landing")}
         on_force_setup={() => setShowConfigModal(true)}
         on_login_success={(u) => {
           sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
+          if (typeof window !== "undefined" && (window.location.pathname === "/login" || window.location.pathname === "/signup" || window.location.pathname === "/register" || window.location.pathname.startsWith("/guide"))) {
+            window.history.replaceState({}, "", "/");
+          }
           setSession({ user: u } as any);
         }}
         sync_log={syncLog}
@@ -691,6 +793,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         is_update_available={data.is_update_available}
       />
     );
+  }
 
   if (
     (data.is_data_loading ||
@@ -898,6 +1001,33 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   )
     return <SubscriptionExpiredPage onLogout={handleLogout} />;
 
+  if (currentPage === "guide") {
+    return (
+      <DataProvider value={data}>
+        <UserGuidePage
+          isAuthenticated={true}
+          permissions={data.permissions}
+          onBackToApp={() => handleNavigatePage(lastAppPage)}
+          onTrySection={(target) => {
+            if (target === "login" || target === "signup") {
+              handleNavigatePage(lastAppPage);
+            } else {
+              handleNavigatePage(target as Page);
+            }
+          }}
+        />
+        <NotificationCenter
+          appointmentAlerts={data.triggered_alerts}
+          realtimeAlerts={data.realtime_alerts}
+          userApprovalAlerts={data.user_approval_alerts}
+          dismissAppointmentAlert={data.dismiss_alert}
+          dismissRealtimeAlert={data.dismiss_realtime_alert}
+          dismissUserApprovalAlert={data.dismiss_user_approval_alert}
+        />
+      </DataProvider>
+    );
+  }
+
   return (
     <DataProvider value={data}>
       <div className="flex flex-col h-screen print:h-auto bg-gray-50 print:bg-white">
@@ -917,7 +1047,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         )}
         <Navbar
           currentPage={currentPage}
-          onNavigate={setCurrentPage}
+          onNavigate={handleNavigatePage}
           onLogout={handleLogout}
           sync_status={data.sync_status}
           last_sync_error={data.last_sync_error}
@@ -978,7 +1108,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           {currentPage === "accounting" && (
             <AccountingPage clear_initial_invoice_data={() => {}} />
           )}
-          {currentPage === "settings" && <SettingsPage onNavigate={(page) => setCurrentPage(page as Page)} onLogout={handleLogout} />}
+          {currentPage === "settings" && <SettingsPage onNavigate={(page) => handleNavigatePage(page as Page)} onLogout={handleLogout} />}
           {currentPage === "logs" && <ActivityLogsPage />}
           {currentPage === "admin-tasks" && (
             <HomePage
@@ -1109,7 +1239,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         />
         <BottomNav
           currentPage={currentPage}
-          onNavigate={setCurrentPage}
+          onNavigate={handleNavigatePage}
           permissions={data.permissions}
         />
         {data.whatsapp_share_data && (

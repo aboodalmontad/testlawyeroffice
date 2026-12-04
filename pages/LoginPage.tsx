@@ -43,6 +43,7 @@ interface auth_page_props {
   on_clear_log?: () => void;
   is_local_empty?: boolean;
   is_update_available?: boolean;
+  on_back_to_landing?: () => void;
 }
 
 const LAST_USER_CREDENTIALS_CACHE_KEY = "lawyerAppLastUserCredentials";
@@ -84,6 +85,7 @@ const LoginPage: React.FC<auth_page_props> = ({
   on_clear_log = () => {},
   is_local_empty = false,
   is_update_available = false,
+  on_back_to_landing,
 }) => {
   const [auth_step, set_auth_step] = React.useState<
     "login" | "signup" | "otp" | "forgot-password"
@@ -1037,6 +1039,18 @@ const LoginPage: React.FC<auth_page_props> = ({
       dir="rtl"
     >
       <div className="w-full max-w-md">
+        {on_back_to_landing && auth_step !== "otp" && (
+          <div className="mb-4 flex justify-start">
+            <button
+              type="button"
+              onClick={on_back_to_landing}
+              className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0B192C] hover:text-[#9E7B2F] transition-colors bg-white px-3.5 py-1.5 rounded-lg border border-slate-200 shadow-sm"
+            >
+              <span>→</span>
+              <span>العودة إلى الصفحة الرئيسية</span>
+            </button>
+          </div>
+        )}
         <div className="text-center mb-6 flex flex-col items-center">
           <Logo size="xl" className="h-28 w-28 mb-3" />
           <h1 className="text-3xl font-bold text-gray-800">مكتب المحامي</h1>

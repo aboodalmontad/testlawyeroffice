@@ -42,7 +42,7 @@ try {
       '/manifest.json',
       '/icon.svg',
       'https://cdn.tailwindcss.com',
-      'https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap',
+      'https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap',
       ...files
     ];
     

@@ -32,12 +32,26 @@
   z-index: 9999;
 }
 
+:root {
+  --font-sans: "Tajawal", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Cairo", "Tajawal", ui-sans-serif, system-ui, sans-serif;
+}
+
 @theme {
   --font-sans: "Tajawal", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Cairo", "Tajawal", ui-sans-serif, system-ui, sans-serif;
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  font-family: var(--font-sans);
+  font-family: "Tajawal", ui-sans-serif, system-ui, sans-serif;
+}
+
+.font-display {
+  font-family: "Cairo", "Tajawal", ui-sans-serif, system-ui, sans-serif;
 }
 
 @keyframes fade-in {
