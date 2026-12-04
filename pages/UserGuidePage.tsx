@@ -250,12 +250,12 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
     >
       {/* Top Sticky Bar */}
       <header className="sticky top-0 z-40 bg-[#0B192C] text-white border-b border-white/10 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileIndexOpen((v) => !v)}
-              className="lg:hidden p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0"
+              className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white shrink-0"
               aria-label="فهرس الدروس"
             >
               {mobileIndexOpen ? (
@@ -267,7 +267,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
             <img
               src="/logo.jpg"
               alt="مكتب المحامي"
-              className="w-9 h-9 rounded-lg object-cover border border-white/20 shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-white/20 shrink-0"
             />
             <div className="min-w-0">
               <div className="font-display font-extrabold text-sm sm:text-base text-white truncate">
@@ -292,9 +292,10 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
             <button
               type="button"
               onClick={onBackToApp}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[40px] sm:min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-bold transition-colors whitespace-nowrap"
             >
-              <span>العودة إلى التطبيق</span>
+              <span className="hidden xs:inline sm:inline">العودة إلى التطبيق</span>
+              <span className="xs:hidden sm:hidden">التطبيق</span>
               <ArrowLeft className="w-4 h-4" />
             </button>
           </div>
@@ -302,8 +303,8 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
       </header>
 
       {/* Hero & Interactive Search Section */}
-      <section className="bg-gradient-to-b from-[#0B192C] to-[#132642] text-white py-8 sm:py-10 border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
+      <section className="bg-gradient-to-b from-[#0B192C] to-[#132642] text-white py-6 sm:py-10 border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-4 sm:space-y-5">
           <div className="max-w-3xl space-y-2">
             <div className="text-xs font-bold text-[#DFB968] flex items-center gap-2">
               <BookOpen className="w-4 h-4" />
@@ -311,10 +312,10 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
               <span>·</span>
               <span>12 قسماً متكاملاً</span>
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white leading-snug">
+            <h1 className="font-display text-xl sm:text-3xl font-extrabold text-white leading-snug">
               تعلّم إدارة مكتبك القانوني داخل التطبيق خطوة بخطوة
             </h1>
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+            <p className="text-xs sm:text-base text-slate-300 leading-relaxed">
               دليل عملي مصمم للمحامين والمساعدين يشرح كل شاشة حقيقية في تطبيق «مكتب المحامي»، من فتح الحساب حتى المزامنة عبر الأجهزة.
             </p>
           </div>
@@ -327,14 +328,14 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث عن أي سؤال أو وظيفة (مثال: كيف أضيف موكلاً؟ كيف أسجل مصروفاً؟)"
-                className="w-full pr-12 pl-11 py-3.5 rounded-xl bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-base font-medium shadow-lg focus:outline-none focus:ring-2 focus:ring-[#C69C43]"
+                placeholder="ابحث عن أي سؤال أو وظيفة (مثال: موكل، إضبارة، مصروف)..."
+                className="w-full pr-11 pl-11 py-3 sm:py-3.5 rounded-xl bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-base font-medium shadow-lg focus:outline-none focus:ring-2 focus:ring-[#C69C43]"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
                   aria-label="مسح البحث"
                 >
                   <X className="w-4 h-4" />
@@ -342,9 +343,9 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
               )}
             </div>
 
-            {/* Quick Suggested Questions */}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <span className="text-xs text-slate-300 font-semibold ml-1">
+            {/* Quick Suggested Questions - Horizontally scrollable on mobile */}
+            <div className="mt-3 flex overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-2 pb-1">
+              <span className="text-xs text-slate-300 font-semibold ml-1 shrink-0">
                 أسئلة شائعة:
               </span>
               {GUIDE_SUGGESTED_QUESTIONS.map((q) => (
@@ -358,7 +359,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                       setActiveLessonId(matches[0].id);
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`px-3 min-h-[38px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     searchQuery === q
                       ? "bg-[#C69C43] text-[#0B192C]"
                       : "bg-white/10 hover:bg-white/20 text-slate-100 border border-white/15"
@@ -419,56 +420,73 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
       </section>
 
       {/* Main Content Layout: Index Sidebar + Lesson Canvas */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Mobile Collapsible Index Panel */}
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8">
+        {/* Mobile Bottom Sheet Index Drawer */}
         {mobileIndexOpen && (
-          <div className="lg:hidden mb-6 bg-white rounded-2xl border border-slate-200 shadow-lg p-4 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="font-display font-bold text-sm text-[#0B192C]">
-                فهرس دروس الدليل ({lessons.length})
+          <div
+            className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex flex-col justify-end"
+            onClick={() => setMobileIndexOpen(false)}
+          >
+            <div
+              className="bg-white rounded-t-3xl shadow-2xl border-t border-slate-200 max-h-[84vh] flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-center pt-2.5 pb-1">
+                <span className="w-10 h-1 rounded-full bg-slate-300" />
               </div>
-              <button
-                type="button"
-                onClick={() => setMobileIndexOpen(false)}
-                className="p-1 text-slate-500 hover:text-slate-800"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="space-y-4 max-h-[60vh] overflow-y-auto">
-              {groupedLessons.map((group) => (
-                <div key={group.category} className="space-y-1.5">
-                  <div className="text-[11px] font-extrabold text-[#9E7B2F] px-2">
-                    {group.category}
+              <div className="flex items-center justify-between border-b border-slate-100 px-4 pb-3 pt-1">
+                <div>
+                  <div className="font-display font-extrabold text-base text-[#0B192C]">
+                    فهرس دروس الدليل ({lessons.length})
                   </div>
-                  {group.items.map((item) => {
-                    const isCurrent = item.id === activeLesson.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => selectLesson(item.id)}
-                        className={`w-full text-right px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors ${
-                          isCurrent
-                            ? "bg-[#0B192C] text-white"
-                            : "bg-slate-50 text-slate-700 hover:bg-slate-100"
-                        }`}
-                      >
-                        <span
-                          className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-extrabold shrink-0 tabular-nums ${
+                  <div className="text-[11px] text-slate-500">
+                    اختر الدرس للانتقال إليه مباشرة
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileIndexOpen(false)}
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:text-slate-900"
+                  aria-label="إغلاق الفهرس"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-4 space-y-4 overflow-y-auto overscroll-contain">
+                {groupedLessons.map((group) => (
+                  <div key={group.category} className="space-y-1.5">
+                    <div className="text-[11px] font-extrabold text-[#9E7B2F] px-1">
+                      {group.category}
+                    </div>
+                    {group.items.map((item) => {
+                      const isCurrent = item.id === activeLesson.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => selectLesson(item.id)}
+                          className={`w-full text-right px-3 min-h-[48px] py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-3 transition-colors ${
                             isCurrent
-                              ? "bg-[#C69C43] text-[#0B192C]"
-                              : "bg-white border border-slate-200 text-slate-600"
+                              ? "bg-[#0B192C] text-white shadow-sm"
+                              : "bg-slate-50 text-slate-700 hover:bg-slate-100"
                           }`}
                         >
-                          {item.order}
-                        </span>
-                        <span className="leading-snug">{item.title}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
+                          <span
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-extrabold shrink-0 tabular-nums ${
+                              isCurrent
+                                ? "bg-[#C69C43] text-[#0B192C]"
+                                : "bg-white border border-slate-200 text-slate-600"
+                            }`}
+                          >
+                            {item.order}
+                          </span>
+                          <span className="leading-snug">{item.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -541,33 +559,64 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
           {/* Active Lesson Main Content */}
           <main
             ref={lessonSectionRef}
-            className="lg:col-span-8 space-y-6 scroll-mt-24"
+            className="lg:col-span-8 space-y-4 sm:space-y-6 scroll-mt-20"
           >
-            {/* Mobile Quick Bar for Index + Back */}
-            <div className="lg:hidden flex flex-wrap items-center justify-between gap-2 bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
-              <button
-                type="button"
-                onClick={() => setMobileIndexOpen((v) => !v)}
-                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#0B192C] text-white text-xs font-bold whitespace-nowrap"
-              >
-                <BookOpen className="w-4 h-4 text-[#DFB968]" />
-                <span>فهرس الدروس ({activeLesson.order} / {lessons.length})</span>
-                <ChevronDown className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onBackToApp}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 text-slate-700 text-xs font-bold whitespace-nowrap"
-              >
-                <span>العودة إلى التطبيق</span>
-                <ArrowLeft className="w-3.5 h-3.5" />
-              </button>
+            {/* Mobile Quick Bar + One-Thumb Horizontal Lesson Switcher */}
+            <div className="lg:hidden space-y-2.5">
+              <div className="flex items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-slate-200 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => setMobileIndexOpen((v) => !v)}
+                  className="inline-flex items-center gap-2 px-3 min-h-[44px] rounded-xl bg-[#0B192C] text-white text-xs font-bold whitespace-nowrap"
+                >
+                  <BookOpen className="w-4 h-4 text-[#DFB968]" />
+                  <span>فهرس الدروس ({activeLesson.order} / {lessons.length})</span>
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onBackToApp}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-xl border border-slate-300 text-slate-700 text-xs font-bold whitespace-nowrap"
+                >
+                  <span>العودة للتطبيق</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                {lessons.map((item) => {
+                  const isCurrent = item.id === activeLesson.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectLesson(item.id)}
+                      className={`shrink-0 inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl text-xs font-bold transition-colors whitespace-nowrap border ${
+                        isCurrent
+                          ? "bg-[#0B192C] text-white border-[#0B192C] shadow-sm"
+                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-extrabold tabular-nums ${
+                          isCurrent
+                            ? "bg-[#C69C43] text-[#0B192C]"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {item.order}
+                      </span>
+                      <span className="max-w-[140px] truncate">{item.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Lesson Card */}
             <article className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               {/* Header */}
-              <div className="p-6 sm:p-8 border-b border-slate-100 space-y-3">
+              <div className="p-4 sm:p-8 border-b border-slate-100 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-extrabold text-[#9E7B2F] flex items-center gap-2 tabular-nums">
                     <span>الدرس {String(activeLesson.order).padStart(2, "0")} من {lessons.length}</span>
@@ -584,7 +633,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                   </button>
                 </div>
 
-                <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#0B192C] leading-snug">
+                <h2 className="font-display text-xl sm:text-3xl font-extrabold text-[#0B192C] leading-snug">
                   {activeLesson.title}
                 </h2>
                 <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
@@ -592,7 +641,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 </p>
 
                 {activeLesson.availabilityNote && (
-                  <div className="mt-3 p-3.5 rounded-xl bg-amber-50/75 border border-amber-200 text-xs sm:text-sm text-amber-950 flex items-start gap-2.5 leading-relaxed">
+                  <div className="mt-3 p-3 sm:p-3.5 rounded-xl bg-amber-50/75 border border-amber-200 text-xs sm:text-sm text-amber-950 flex items-start gap-2.5 leading-relaxed">
                     <Info className="w-4 h-4 text-[#9E7B2F] shrink-0 mt-0.5" />
                     <span>{activeLesson.availabilityNote}</span>
                   </div>
@@ -600,10 +649,10 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
               </div>
 
               {/* Body Sections */}
-              <div className="p-6 sm:p-8 space-y-8">
+              <div className="p-4 sm:p-8 space-y-6 sm:space-y-8">
                 {/* 1. Simplified Explanation */}
                 <section className="space-y-2.5">
-                  <h3 className="font-display text-lg font-extrabold text-[#0B192C] flex items-center gap-2">
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0B192C] flex items-center gap-2">
                     <Sparkles className="w-5 h-5 text-[#9E7B2F]" />
                     <span>الشرح المبسط</span>
                   </h3>
@@ -613,8 +662,8 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 </section>
 
                 {/* 2. Numbered Steps */}
-                <section className="space-y-4">
-                  <h3 className="font-display text-lg font-extrabold text-[#0B192C] flex items-center gap-2">
+                <section className="space-y-3 sm:space-y-4">
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-[#0B192C] flex items-center gap-2">
                     <CheckCircle2 className="w-5 h-5 text-[#0B192C]" />
                     <span>خطوات التنفيذ المرقمة</span>
                   </h3>
@@ -623,7 +672,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                     {activeLesson.steps.map((step, idx) => (
                       <li
                         key={idx}
-                        className="p-4 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-start gap-3.5"
+                        className="p-3.5 sm:p-4 rounded-xl bg-slate-50/80 border border-slate-200/80 flex items-start gap-3"
                       >
                         <span className="w-7 h-7 rounded-lg bg-[#0B192C] text-[#DFB968] font-display font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
                           {idx + 1}
@@ -879,30 +928,30 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                   </div>
 
                   {/* Lesson Prev / Guide Top / Next / Back to App */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2.5 sm:gap-3">
+                    <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                       {prevLesson && (
                         <button
                           type="button"
                           onClick={() => selectLesson(prevLesson.id)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap"
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap"
                         >
-                          <ArrowRight className="w-4 h-4" />
+                          <ArrowRight className="w-4 h-4 shrink-0" />
                           <span>الدرس السابق</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={handleReturnToGuideTop}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors whitespace-nowrap"
                       >
-                        <BookOpen className="w-4 h-4 text-[#9E7B2F]" />
+                        <BookOpen className="w-4 h-4 text-[#9E7B2F] shrink-0" />
                         <span>العودة إلى الدليل</span>
                       </button>
                       <button
                         type="button"
                         onClick={onBackToApp}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[#0B192C] text-xs font-bold transition-colors whitespace-nowrap"
+                        className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-[#0B192C] text-xs font-bold transition-colors whitespace-nowrap"
                       >
                         <span>العودة إلى التطبيق</span>
                       </button>
@@ -912,10 +961,10 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                       <button
                         type="button"
                         onClick={() => selectLesson(nextLesson.id)}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#0B192C] hover:bg-[#132642] text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap mr-auto"
+                        className="w-full sm:w-auto sm:mr-auto inline-flex items-center justify-between sm:justify-center gap-2 px-4 min-h-[46px] py-2.5 rounded-xl bg-[#0B192C] hover:bg-[#132642] text-white text-xs sm:text-sm font-bold transition-colors text-right whitespace-normal sm:whitespace-nowrap"
                       >
-                        <span>الدرس التالي: {nextLesson.title}</span>
-                        <ChevronLeft className="w-4 h-4 text-[#DFB968]" />
+                        <span className="leading-snug">الدرس التالي: {nextLesson.title}</span>
+                        <ChevronLeft className="w-4 h-4 text-[#DFB968] shrink-0" />
                       </button>
                     )}
                   </div>

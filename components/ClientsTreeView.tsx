@@ -599,35 +599,35 @@ const CaseItem: React.FC<{
         </div>
       </div>
       {expanded && (
-        <div className="p-3 bg-white">
-          <div className="flex flex-wrap border-b mb-3">
+        <div className="p-2.5 sm:p-3 bg-white">
+          <div className="flex overflow-x-auto no-scrollbar border-b mb-3 gap-0.5">
             <button
               onClick={() => set_active_tab("stages")}
-              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "stages" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "stages" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
             >
               المراحل والجلسات
             </button>
             <button
               onClick={() => set_active_tab("accounting")}
-              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "accounting" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "accounting" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
             >
               المحاسبة
             </button>
             <button
               onClick={() => set_active_tab("documents")}
-              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "documents" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "documents" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
             >
               الوثائق
             </button>
             <button
               onClick={() => set_active_tab("tasks")}
-              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "tasks" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "tasks" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
             >
               مهام القضية
             </button>
             <button
               onClick={() => set_active_tab("notes")}
-              className={`px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap ${active_tab === "notes" ? "border-b-2 border-blue-500 text-blue-600" : "text-gray-500"}`}
+              className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "notes" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
             >
               ملاحظات
             </button>

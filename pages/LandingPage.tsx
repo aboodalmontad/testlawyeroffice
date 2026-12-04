@@ -341,7 +341,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
+            className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
             aria-label="قائمة التنقل"
           >
             {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
@@ -350,7 +350,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
 
         {/* Mobile Dropdown Drawer */}
         {mobileMenuOpen && (
-          <div className="lg:hidden bg-white border-t border-slate-200 px-4 py-4 space-y-2 shadow-lg">
+          <div className="lg:hidden bg-white border-t border-slate-200 px-4 py-4 space-y-1.5 shadow-lg max-h-[80vh] overflow-y-auto">
             {[
               { id: "problems", label: "المشكلات والحلول" },
               { id: "features", label: "مميزات التطبيق" },
@@ -363,7 +363,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => scrollToSection(item.id)}
-                className="block w-full text-right px-3 py-2.5 rounded-lg text-sm font-bold text-slate-700 hover:bg-slate-100"
+                className="flex items-center w-full text-right px-3 min-h-[44px] rounded-xl text-sm font-bold text-slate-700 hover:bg-slate-100"
               >
                 {item.label}
               </button>
@@ -375,7 +375,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                   setMobileMenuOpen(false);
                   on_open_guide();
                 }}
-                className="block w-full text-right px-3 py-2.5 rounded-lg text-sm font-bold text-[#9E7B2F] bg-amber-50/60 hover:bg-amber-100/60"
+                className="flex items-center w-full text-right px-3 min-h-[44px] rounded-xl text-sm font-bold text-[#9E7B2F] bg-amber-50/60 hover:bg-amber-100/60"
               >
                 دليل الاستخدام
               </button>
@@ -383,15 +383,21 @@ const LandingPage: React.FC<LandingPageProps> = ({
             <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
               <button
                 type="button"
-                onClick={on_open_signup}
-                className="w-full py-3 rounded-xl bg-[#0B192C] text-white text-sm font-bold"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  on_open_signup();
+                }}
+                className="w-full min-h-[48px] py-3 rounded-xl bg-[#0B192C] text-white text-sm font-bold"
               >
                 ابدأ تجربتك المجانية
               </button>
               <button
                 type="button"
-                onClick={on_open_login}
-                className="w-full py-2.5 rounded-xl border border-slate-300 text-[#0B192C] text-sm font-bold"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  on_open_login();
+                }}
+                className="w-full min-h-[46px] py-2.5 rounded-xl border border-slate-300 text-[#0B192C] text-sm font-bold"
               >
                 تسجيل الدخول
               </button>
@@ -433,11 +439,11 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
 
                 {/* Primary Hero CTAs */}
-                <div className="flex flex-wrap items-center gap-3 pt-2">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-2">
                   <button
                     type="button"
                     onClick={on_open_signup}
-                    className="px-6 py-3.5 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-sm sm:text-base shadow-lg transition-colors whitespace-nowrap inline-flex items-center gap-2"
+                    className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-3.5 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-sm sm:text-base shadow-lg transition-colors whitespace-nowrap inline-flex items-center gap-2"
                   >
                     <span>ابدأ تجربتك المجانية</span>
                     <ArrowLeft className="w-4 h-4" />
@@ -446,7 +452,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                   <button
                     type="button"
                     onClick={on_open_login}
-                    className="px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/25 text-white font-bold text-sm sm:text-base transition-colors whitespace-nowrap"
+                    className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/25 text-white font-bold text-sm sm:text-base transition-colors whitespace-nowrap inline-flex items-center"
                   >
                     تسجيل الدخول
                   </button>
@@ -454,7 +460,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                   <button
                     type="button"
                     onClick={() => scrollToSection("features")}
-                    className="px-4 py-3.5 rounded-xl text-[#DFB968] hover:text-white hover:bg-white/5 font-bold text-sm sm:text-base transition-colors whitespace-nowrap"
+                    className="w-full sm:w-auto justify-center min-h-[44px] px-4 py-3 rounded-xl text-[#DFB968] hover:text-white hover:bg-white/5 font-bold text-sm sm:text-base transition-colors whitespace-nowrap inline-flex items-center"
                   >
                     اكتشف مميزات التطبيق
                   </button>
@@ -806,11 +812,11 @@ const LandingPage: React.FC<LandingPageProps> = ({
             <p className="text-base sm:text-lg text-slate-200 max-w-2xl mx-auto leading-relaxed">
               أنشئ حسابك الآن وفعّل التجربة المجانية لمدة 45 يوماً لإدارة موكليك وقضاياك وجلساتك وحسابات مكتبك من مكان واحد.
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-4 pt-2">
               <button
                 type="button"
                 onClick={on_open_signup}
-                className="px-8 py-4 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-base shadow-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                className="w-full sm:w-auto justify-center min-h-[48px] px-8 py-4 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-base shadow-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap"
               >
                 <span>ابدأ تجربتك المجانية</span>
                 <ArrowLeft className="w-5 h-5" />
@@ -818,7 +824,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={on_open_login}
-                className="px-6 py-4 rounded-xl border border-white/25 hover:bg-white/10 text-white font-bold text-base transition-colors whitespace-nowrap"
+                className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-4 rounded-xl border border-white/25 hover:bg-white/10 text-white font-bold text-base transition-colors whitespace-nowrap inline-flex items-center"
               >
                 لديك حساب بالفعل؟ تسجيل الدخول
               </button>
@@ -966,7 +972,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
         onClick={() =>
           openWhatsApp("مرحباً، أود الاستفسار عن تطبيق مكتب المحامي والتجربة المجانية.")
         }
-        className="fixed bottom-5 left-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-xl transition-transform hover:scale-105 active:scale-95"
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40 inline-flex items-center gap-2 p-3.5 sm:px-4 sm:py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-xl transition-transform hover:scale-105 active:scale-95"
         aria-label="التواصل عبر واتساب"
       >
         <MessageCircle className="w-5 h-5" />

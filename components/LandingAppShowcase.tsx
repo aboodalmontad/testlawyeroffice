@@ -246,7 +246,7 @@ const CasesPreviewContent: React.FC = () => (
 
 const AccountingPreviewContent: React.FC = () => (
   <div className="bg-slate-50 text-slate-800 p-3 sm:p-4 rounded-xl border border-slate-200/80 text-right select-none" dir="rtl">
-    <div className="grid grid-cols-3 gap-2 mb-3">
+    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-3">
       <div className="bg-emerald-50/90 border border-emerald-200 p-2.5 rounded-lg">
         <div className="text-[10px] font-semibold text-emerald-800">إجمالي المقبوضات</div>
         <div className="text-xs sm:text-sm font-bold text-emerald-700 tabular-nums mt-0.5">مقبوضات الأتعاب ل.س</div>
@@ -255,7 +255,7 @@ const AccountingPreviewContent: React.FC = () => (
         <div className="text-[10px] font-semibold text-rose-800">إجمالي المصروفات</div>
         <div className="text-xs sm:text-sm font-bold text-rose-700 tabular-nums mt-0.5">رسوم ومصاريف ل.س</div>
       </div>
-      <div className="bg-blue-50/90 border border-blue-200 p-2.5 rounded-lg">
+      <div className="col-span-2 sm:col-span-1 bg-blue-50/90 border border-blue-200 p-2.5 rounded-lg">
         <div className="text-[10px] font-semibold text-blue-800">الرصيد الصافي</div>
         <div className="text-xs sm:text-sm font-bold text-blue-700 tabular-nums mt-0.5">صافي المكتب ل.س</div>
       </div>
@@ -545,13 +545,13 @@ export const HeroAppShowcase: React.FC<HeroAppShowcaseProps> = ({
           {activeHero ? (
             <>
               {heroImages.length > 1 && (
-                <div className="bg-slate-100/90 border-b border-slate-200 px-3 py-2 flex flex-wrap gap-1.5">
+                <div className="bg-slate-100/90 border-b border-slate-200 px-3 py-2 flex overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5">
                   {heroImages.map((item) => (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setActiveHeroId(item.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                      className={`px-3 min-h-[38px] py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                         activeHero.id === item.id
                           ? "bg-[#0F213B] text-white shadow-sm"
                           : "bg-white text-slate-700 hover:bg-slate-200/70"
@@ -598,13 +598,13 @@ export const HeroAppShowcase: React.FC<HeroAppShowcaseProps> = ({
           ) : (
             <>
               {/* Interactive Switcher Strip */}
-              <div className="bg-slate-100/90 border-b border-slate-200 px-3 py-2 flex flex-wrap gap-1.5">
+              <div className="bg-slate-100/90 border-b border-slate-200 px-3 py-2 flex overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5">
                 {APP_SCREEN_PREVIEWS.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                    className={`px-3 min-h-[38px] py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                       activeTab === item.id
                         ? "bg-[#0F213B] text-white shadow-sm"
                         : "bg-white text-slate-700 hover:bg-slate-200/70"

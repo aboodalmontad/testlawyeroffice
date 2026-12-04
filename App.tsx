@@ -113,17 +113,17 @@ const Navbar: React.FC<NavbarProps> = ({
   ].filter((i) => i.visible);
 
   return (
-    <header className="bg-white shadow-md p-2 sm:p-4 flex justify-between items-center no-print sticky top-0 z-30">
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2 cursor-pointer" onClick={() => onNavigate("home")}>
-          <Logo size="sm" className="h-9 w-9" />
-          <h1 className="text-lg font-bold text-gray-800">
+    <header className="bg-white shadow-sm border-b border-gray-200 px-2.5 py-2 sm:p-4 flex justify-between items-center gap-2 no-print sticky top-0 z-30">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 cursor-pointer shrink-0" onClick={() => onNavigate("home")}>
+          <Logo size="sm" className="h-8 w-8 sm:h-9 sm:w-9" />
+          <h1 className="hidden sm:block text-lg font-bold text-gray-800 whitespace-nowrap">
             مكتب المحامي
           </h1>
         </div>
-        <div className="flex items-center gap-2 px-3 py-1 bg-blue-50 rounded-full border border-blue-100">
-          <UserIcon className="w-4 h-4 text-blue-600" />
-          <span className="text-xs font-bold text-blue-800 truncate max-w-[120px]">
+        <div className="flex items-center gap-1.5 px-2.5 py-1 bg-blue-50 rounded-full border border-blue-100 min-w-0">
+          <UserIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-600 shrink-0" />
+          <span className="text-[11px] sm:text-xs font-bold text-blue-800 truncate max-w-[82px] sm:max-w-[140px]">
             {userName}
           </span>
         </div>
@@ -132,7 +132,7 @@ const Navbar: React.FC<NavbarProps> = ({
             <button
               key={item.id}
               onClick={() => onNavigate(item.id as Page)}
-              className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${currentPage === item.id ? "bg-blue-100 text-blue-700" : "text-gray-600 hover:bg-gray-100"}`}
+              className={`px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${currentPage === item.id ? "bg-blue-100 text-blue-700" : "text-gray-600 hover:bg-gray-100"}`}
             >
               {item.label}
             </button>
@@ -140,26 +140,28 @@ const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onNavigate("guide")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors ${currentPage === "guide" ? "bg-amber-50 text-[#9E7B2F]" : "text-slate-600 hover:bg-gray-100"}`}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${currentPage === "guide" ? "bg-amber-50 text-[#9E7B2F]" : "text-slate-600 hover:bg-gray-100"}`}
           >
             <BookOpen className="w-4 h-4 text-[#9E7B2F]" />
             <span>دليل الاستخدام</span>
           </button>
         </div>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
         <button
           type="button"
           onClick={() => onNavigate("guide")}
-          className="md:hidden p-2 rounded-full text-[#9E7B2F] hover:bg-amber-50"
+          className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#9E7B2F] hover:bg-amber-50"
           title="دليل الاستخدام"
+          aria-label="دليل الاستخدام"
         >
           <BookOpen className="w-5 h-5" />
         </button>
         <button
           onClick={on_generate_agenda}
-          className="p-2 rounded-full text-indigo-600 hover:bg-indigo-50"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-indigo-600 hover:bg-indigo-50"
           title="جدول الأعمال"
+          aria-label="جدول الأعمال"
         >
           <ClipboardDocumentCheckIcon className="w-5 h-5" />
         </button>
@@ -175,13 +177,17 @@ const Navbar: React.FC<NavbarProps> = ({
         />
         <button
           onClick={() => onNavigate("settings")}
-          className="p-2 rounded-full text-gray-500 hover:bg-gray-100"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-gray-500 hover:bg-gray-100"
+          title="الإعدادات"
+          aria-label="الإعدادات"
         >
           <Cog6ToothIcon className="w-5 h-5" />
         </button>
         <button
           onClick={onLogout}
-          className="p-2 text-red-500 hover:bg-red-50 rounded-full"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center text-red-500 hover:bg-red-50 rounded-full"
+          title="تسجيل الخروج"
+          aria-label="تسجيل الخروج"
         >
           <PowerIcon className="w-5 h-5" />
         </button>
@@ -231,7 +237,7 @@ const BottomNav: React.FC<BottomNavProps> = ({
   if (navItems.length === 0) return null;
 
   return (
-    <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex justify-around items-center z-40 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] no-print">
+    <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-gray-200 grid grid-flow-col auto-cols-fr z-40 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_12px_rgba(0,0,0,0.06)] no-print">
       {navItems.map((item) => {
         const Icon = item.icon;
         const isActive = currentPage === item.id;
@@ -239,12 +245,17 @@ const BottomNav: React.FC<BottomNavProps> = ({
           <button
             key={item.id}
             onClick={() => onNavigate(item.id as Page)}
-            className={`flex flex-col items-center justify-center w-full py-2 space-y-1 transition-colors ${isActive ? "text-blue-600" : "text-gray-500 hover:text-gray-900 hover:bg-gray-50"}`}
+            className={`relative flex flex-col items-center justify-center h-16 px-1 gap-1 transition-colors min-w-0 ${isActive ? "text-blue-700 bg-blue-50/40" : "text-gray-500 hover:text-gray-900 hover:bg-gray-50"}`}
           >
+            {isActive && (
+              <span className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-blue-600" />
+            )}
             <Icon
-              className={`w-6 h-6 ${isActive ? "text-blue-600" : "text-gray-500"}`}
+              className={`w-6 h-6 shrink-0 ${isActive ? "text-blue-600" : "text-gray-500"}`}
             />
-            <span className="text-[10px] font-medium">{item.label}</span>
+            <span className={`text-[11px] truncate max-w-full ${isActive ? "font-bold" : "font-medium"}`}>
+              {item.label}
+            </span>
           </button>
         );
       })}
@@ -1061,7 +1072,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           sync_log={syncLog}
           on_clear_log={clearSyncLog}
         />
-        <main className="flex-grow p-4 overflow-y-auto print:overflow-visible print:p-0 pb-24 md:pb-4 print:pb-0">
+        <main className="flex-grow p-3 sm:p-4 overflow-y-auto print:overflow-visible print:p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-4 print:pb-0">
           {data.is_data_loading && (
             <div className="p-4 text-center text-gray-500 flex items-center justify-center gap-2">
               <ArrowPathIcon className="w-4 h-4 animate-spin" /> جاري جلب آخر

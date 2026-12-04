@@ -68,82 +68,82 @@ const TabsHeader: React.FC<{
   }, [accounting_entries]);
 
   return (
-    <div className="bg-gray-100 -mx-4 px-4 -mt-4 pt-4 pb-4 shadow-sm border-b border-gray-200 mb-6 space-y-4">
+    <div className="bg-gray-100 -mx-3 sm:-mx-4 px-3 sm:px-4 -mt-3 sm:-mt-4 pt-3 sm:pt-4 pb-3 sm:pb-4 shadow-sm border-b border-gray-200 mb-5 sm:mb-6 space-y-3 sm:space-y-4">
       {/* Title & Actions Bar */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-gray-800">المحاسبة</h1>
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
+        <h1 className="text-xl sm:text-3xl font-bold text-gray-800">المحاسبة</h1>
         {children && (
-          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-start sm:justify-end">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto justify-start sm:justify-end">
             {children}
           </div>
         )}
       </div>
 
-      {/* Financial Summary Cards in Sticky Header */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="bg-green-50/90 border border-green-200 p-3 rounded-lg shadow-sm flex items-center justify-between">
-          <div>
-            <h3 className="text-xs font-semibold text-green-800">إجمالي المقبوضات</h3>
-            <p className="text-lg sm:text-xl font-bold text-green-700 mt-0.5">
-              {financial_summary.total_income.toLocaleString()} <span className="text-xs font-normal text-green-600">ل.س</span>
+      {/* Financial Summary Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+        <div className="bg-green-50/90 border border-green-200 p-2.5 sm:p-3 rounded-lg shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-[11px] sm:text-xs font-semibold text-green-800 truncate">إجمالي المقبوضات</h3>
+            <p className="text-sm sm:text-xl font-bold text-green-700 mt-0.5 tabular-nums">
+              {financial_summary.total_income.toLocaleString()} <span className="text-[10px] sm:text-xs font-normal text-green-600">ل.س</span>
             </p>
           </div>
-          <div className="w-9 h-9 rounded-full bg-green-100 text-green-600 flex items-center justify-center font-bold">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-full bg-green-100 text-green-600 flex items-center justify-center font-bold text-sm">
             ↓
           </div>
         </div>
 
-        <div className="bg-red-50/90 border border-red-200 p-3 rounded-lg shadow-sm flex items-center justify-between">
-          <div>
-            <h3 className="text-xs font-semibold text-red-800">إجمالي المصروفات</h3>
-            <p className="text-lg sm:text-xl font-bold text-red-700 mt-0.5">
-              {financial_summary.total_expenses.toLocaleString()} <span className="text-xs font-normal text-red-600">ل.س</span>
+        <div className="bg-red-50/90 border border-red-200 p-2.5 sm:p-3 rounded-lg shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-[11px] sm:text-xs font-semibold text-red-800 truncate">إجمالي المصروفات</h3>
+            <p className="text-sm sm:text-xl font-bold text-red-700 mt-0.5 tabular-nums">
+              {financial_summary.total_expenses.toLocaleString()} <span className="text-[10px] sm:text-xs font-normal text-red-600">ل.س</span>
             </p>
           </div>
-          <div className="w-9 h-9 rounded-full bg-red-100 text-red-600 flex items-center justify-center font-bold">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-full bg-red-100 text-red-600 flex items-center justify-center font-bold text-sm">
             ↑
           </div>
         </div>
 
-        <div className="bg-blue-50/90 border border-blue-200 p-3 rounded-lg shadow-sm flex items-center justify-between">
-          <div>
-            <h3 className="text-xs font-semibold text-blue-800">الرصيد الصافي</h3>
-            <p className={`text-lg sm:text-xl font-bold mt-0.5 ${
+        <div className="col-span-2 sm:col-span-1 bg-blue-50/90 border border-blue-200 p-2.5 sm:p-3 rounded-lg shadow-sm flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-[11px] sm:text-xs font-semibold text-blue-800 truncate">الرصيد الصافي</h3>
+            <p className={`text-base sm:text-xl font-bold mt-0.5 tabular-nums ${
               financial_summary.balance >= 0 ? "text-blue-700" : "text-amber-700"
             }`}>
-              {financial_summary.balance.toLocaleString()} <span className="text-xs font-normal text-blue-600">ل.س</span>
+              {financial_summary.balance.toLocaleString()} <span className="text-[10px] sm:text-xs font-normal text-blue-600">ل.س</span>
             </p>
           </div>
-          <div className="w-9 h-9 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center font-bold">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center font-bold text-sm">
             =
           </div>
         </div>
       </div>
 
       {/* Tabs Navigation */}
-      <div className="flex border-b border-gray-200 overflow-x-auto">
+      <div className="flex border-b border-gray-200 overflow-x-auto no-scrollbar">
         <button
           onClick={() => set_active_tab("entries")}
-          className={`px-6 py-2.5 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${active_tab === "entries" ? "border-blue-600 text-blue-600 font-semibold" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
+          className={`px-4 sm:px-6 min-h-[44px] py-2.5 font-medium text-xs sm:text-sm transition-colors border-b-2 whitespace-nowrap shrink-0 ${active_tab === "entries" ? "border-blue-600 text-blue-600 font-semibold" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
         >
-          <div className="flex items-center gap-2">
-            <CalculatorIcon className="w-5 h-5" /> القيود اليومية
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <CalculatorIcon className="w-4 h-4 sm:w-5 sm:h-5" /> القيود اليومية
           </div>
         </button>
         <button
           onClick={() => set_active_tab("invoices")}
-          className={`px-6 py-2.5 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${active_tab === "invoices" ? "border-blue-600 text-blue-600 font-semibold" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
+          className={`px-4 sm:px-6 min-h-[44px] py-2.5 font-medium text-xs sm:text-sm transition-colors border-b-2 whitespace-nowrap shrink-0 ${active_tab === "invoices" ? "border-blue-600 text-blue-600 font-semibold" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
         >
-          <div className="flex items-center gap-2">
-            <DocumentTextIcon className="w-5 h-5" /> الفواتير
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <DocumentTextIcon className="w-4 h-4 sm:w-5 sm:h-5" /> الفواتير
           </div>
         </button>
         <button
           onClick={() => set_active_tab("reports")}
-          className={`px-6 py-2.5 font-medium text-sm transition-colors border-b-2 whitespace-nowrap ${active_tab === "reports" ? "border-blue-600 text-blue-600 font-semibold" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
+          className={`px-4 sm:px-6 min-h-[44px] py-2.5 font-medium text-xs sm:text-sm transition-colors border-b-2 whitespace-nowrap shrink-0 ${active_tab === "reports" ? "border-blue-600 text-blue-600 font-semibold" : "border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300"}`}
         >
-          <div className="flex items-center gap-2">
-            <ChartPieIcon className="w-5 h-5" /> التقارير
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <ChartPieIcon className="w-4 h-4 sm:w-5 sm:h-5" /> التقارير
           </div>
         </button>
       </div>
@@ -378,7 +378,95 @@ const EntriesTab: React.FC<{
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        {/* Mobile Card View for Accounting Entries */}
+        <div className="md:hidden space-y-2.5">
+          {filtered_and_sorted_entries.map((entry) => {
+            const is_selected = selected_entry_ids.includes(entry.id);
+            const is_income = entry.type === "income";
+            return (
+              <div
+                key={entry.id}
+                className={`p-3 rounded-xl border transition-colors ${
+                  is_selected ? "bg-blue-50/70 border-blue-300" : "bg-white border-gray-200"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={is_selected}
+                      onChange={() => handle_toggle_select(entry.id)}
+                      className="w-4 h-4 mt-1 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500 cursor-pointer shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm text-gray-900 leading-snug">
+                        {entry.description}
+                      </p>
+                      <div className="text-xs text-gray-500 mt-0.5 flex flex-wrap items-center gap-x-2">
+                        <span>{format_date(entry.date)}</span>
+                        {entry.client_name && (
+                          <>
+                            <span>·</span>
+                            <span className="text-gray-700 font-medium">{entry.client_name}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className={`text-sm font-extrabold tabular-nums whitespace-nowrap shrink-0 ${is_income ? "text-green-600" : "text-red-600"}`}>
+                    {is_income ? "+" : "-"}{entry.amount.toLocaleString()} ل.س
+                  </div>
+                </div>
+                <div className="mt-2 pt-2 border-t border-gray-100 flex items-center justify-between text-xs">
+                  <span className={`font-semibold ${is_income ? "text-green-700" : "text-red-700"}`}>
+                    {is_income ? "مقبوضات" : "مدفوعات"}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => handle_open_modal(entry)}
+                      className="min-w-[38px] min-h-[38px] flex items-center justify-center text-gray-600 hover:text-blue-600 rounded-lg hover:bg-blue-50"
+                      title="تعديل"
+                    >
+                      <PencilIcon className="w-4 h-4" />
+                    </button>
+                    {permissions.can_delete_financial_entry && (
+                      <button
+                        onClick={() =>
+                          confirm({
+                            title: "تأكيد الحذف",
+                            message: `هل أنت متأكد من حذف القيد "${entry.description}"؟`,
+                            confirmText: "حذف",
+                            cancelText: "إلغاء",
+                            variant: "danger",
+                            onConfirm: () => delete_accounting_entry(entry.id),
+                          })
+                        }
+                        className="min-w-[38px] min-h-[38px] flex items-center justify-center text-gray-600 hover:text-red-600 rounded-lg hover:bg-red-50"
+                        title="حذف"
+                      >
+                        <TrashIcon className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {filtered_and_sorted_entries.length === 0 && (
+            <div className="text-center p-6 text-gray-500 text-sm">
+              لا توجد قيود.
+            </div>
+          )}
+          {filtered_and_sorted_entries.length > 0 && (
+            <div className="p-3 rounded-xl bg-gray-100 text-xs font-bold flex flex-wrap items-center justify-between gap-2">
+              <span className="text-green-700 tabular-nums">المقبوضات: {table_totals.income.toLocaleString()}</span>
+              <span className="text-red-700 tabular-nums">المدفوعات: {table_totals.expense.toLocaleString()}</span>
+              <span className="text-blue-800 tabular-nums">الصافي: {(table_totals.income - table_totals.expense).toLocaleString()}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-sm text-right text-gray-600">
             <thead className="bg-gray-100 text-gray-700 font-semibold">
               <tr>

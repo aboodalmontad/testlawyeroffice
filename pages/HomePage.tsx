@@ -111,93 +111,157 @@ const AppointmentsTable: React.FC<{
 
     return (
       <div className="bg-white rounded-lg shadow overflow-hidden print:overflow-visible">
-        <div className="flex justify-between items-center p-4 bg-gray-50 border-b">
-          <h3 className="text-lg font-bold">سجل المواعيد</h3>
+        <div className="flex justify-between items-center p-3 sm:p-4 bg-gray-50 border-b gap-2">
+          <h3 className="text-base sm:text-lg font-bold">سجل المواعيد</h3>
           <button
             onClick={on_add_appointment}
-            className="no-print flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors text-sm"
+            className="no-print flex items-center gap-1.5 px-3 sm:px-4 min-h-[42px] py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors text-xs sm:text-sm whitespace-nowrap"
           >
-            <PlusIcon className="w-5 h-5" />
+            <PlusIcon className="w-4 h-4 sm:w-5 sm:h-5" />
             <span>موعد جديد</span>
           </button>
         </div>
         {appointments.length > 0 ? (
-          <div className="overflow-x-auto print:overflow-visible">
-            <table className="w-full text-sm text-right text-gray-600">
-              <thead className="text-xs text-gray-700 uppercase bg-gray-100">
-                <tr>
-                  <th className="px-6 py-3 no-print">تم</th>
-                  <th className="px-6 py-3">الموعد</th>
-                  <th className="px-6 py-3">الوقت</th>
-                  <th className="px-6 py-3">الشخص المسؤول</th>
-                  <th className="px-6 py-3">الأهمية</th>
-                  <th className="px-6 py-3 no-print">إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {appointments.map((a) => (
-                  <tr
-                    key={a.id}
-                    onContextMenu={(e) => on_context_menu(e, a)}
-                    onTouchStart={(e) => handle_touch_start(e, a)}
-                    onTouchEnd={handle_touch_end}
-                    onTouchMove={handle_touch_end}
-                    className={`border-b transition-colors ${a.completed ? "bg-green-50 text-gray-500 hover:bg-green-100" : "bg-white hover:bg-gray-50"}`}
-                  >
-                    <td className="px-6 py-4 no-print">
-                      <input
-                        type="checkbox"
-                        checked={a.completed}
-                        onChange={() => on_toggle_complete(a.id)}
-                        className="w-5 h-5 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
-                        aria-label={`Mark appointment ${a.title} as ${a.completed ? "incomplete" : "complete"}`}
-                      />
-                    </td>
-                    <td
-                      className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
+          <>
+            {/* Mobile Card List for Appointments */}
+            <div className="md:hidden print:hidden divide-y divide-gray-100">
+              {appointments.map((a) => (
+                <div
+                  key={a.id}
+                  onContextMenu={(e) => on_context_menu(e, a)}
+                  onTouchStart={(e) => handle_touch_start(e, a)}
+                  onTouchEnd={handle_touch_end}
+                  onTouchMove={handle_touch_end}
+                  className={`p-3 transition-colors flex items-start justify-between gap-2 ${
+                    a.completed ? "bg-green-50/70 text-gray-500" : "bg-white"
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={a.completed}
+                      onChange={() => on_toggle_complete(a.id)}
+                      className="w-5 h-5 mt-0.5 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500 shrink-0"
+                      aria-label={`Mark appointment ${a.title} as ${a.completed ? "incomplete" : "complete"}`}
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <div className={`font-bold text-sm text-gray-900 ${a.completed ? "line-through text-gray-500" : ""}`}>
+                        {a.title}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
+                        <span className="font-semibold tabular-nums">{format_time(a.time)}</span>
+                        {a.assignee && (
+                          <>
+                            <span>·</span>
+                            <span>{a.assignee}</span>
+                          </>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 text-[11px] font-medium rounded-full ${importance_map[a.importance]?.className}`}
+                        >
+                          {importance_map[a.importance]?.text}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-0.5 shrink-0 no-print">
+                    <button
+                      onClick={() => on_edit(a)}
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-500 hover:text-blue-600 rounded-lg"
+                      aria-label="تعديل"
                     >
-                      {a.title}
-                    </td>
-                    <td
-                      className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
+                      <PencilIcon className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => on_delete(a)}
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-gray-500 hover:text-red-600 rounded-lg"
+                      aria-label="حذف"
                     >
-                      {format_time(a.time)}
-                    </td>
-                    <td
-                      className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
-                    >
-                      {a.assignee}
-                    </td>
-                    <td className="px-6 py-4">
-                      <span
-                        className={`px-2 py-1 text-xs font-medium rounded-full ${importance_map[a.importance]?.className}`}
-                      >
-                        {importance_map[a.importance]?.text}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 flex items-center gap-2 no-print">
-                      <button
-                        onClick={() => on_edit(a)}
-                        className="p-2 text-gray-500 hover:text-blue-600"
-                        aria-label="تعديل"
-                      >
-                        <PencilIcon className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => on_delete(a)}
-                        className="p-2 text-gray-500 hover:text-red-600"
-                        aria-label="حذف"
-                      >
-                        <TrashIcon className="w-4 h-4" />
-                      </button>
-                    </td>
+                      <TrashIcon className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop & Print Table */}
+            <div className="hidden md:block print:block overflow-x-auto print:overflow-visible">
+              <table className="w-full text-sm text-right text-gray-600">
+                <thead className="text-xs text-gray-700 uppercase bg-gray-100">
+                  <tr>
+                    <th className="px-6 py-3 no-print">تم</th>
+                    <th className="px-6 py-3">الموعد</th>
+                    <th className="px-6 py-3">الوقت</th>
+                    <th className="px-6 py-3">الشخص المسؤول</th>
+                    <th className="px-6 py-3">الأهمية</th>
+                    <th className="px-6 py-3 no-print">إجراءات</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {appointments.map((a) => (
+                    <tr
+                      key={a.id}
+                      onContextMenu={(e) => on_context_menu(e, a)}
+                      onTouchStart={(e) => handle_touch_start(e, a)}
+                      onTouchEnd={handle_touch_end}
+                      onTouchMove={handle_touch_end}
+                      className={`border-b transition-colors ${a.completed ? "bg-green-50 text-gray-500 hover:bg-green-100" : "bg-white hover:bg-gray-50"}`}
+                    >
+                      <td className="px-6 py-4 no-print">
+                        <input
+                          type="checkbox"
+                          checked={a.completed}
+                          onChange={() => on_toggle_complete(a.id)}
+                          className="w-5 h-5 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
+                          aria-label={`Mark appointment ${a.title} as ${a.completed ? "incomplete" : "complete"}`}
+                        />
+                      </td>
+                      <td
+                        className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
+                      >
+                        {a.title}
+                      </td>
+                      <td
+                        className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
+                      >
+                        {format_time(a.time)}
+                      </td>
+                      <td
+                        className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
+                      >
+                        {a.assignee}
+                      </td>
+                      <td className="px-6 py-4">
+                        <span
+                          className={`px-2 py-1 text-xs font-medium rounded-full ${importance_map[a.importance]?.className}`}
+                        >
+                          {importance_map[a.importance]?.text}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 flex items-center gap-2 no-print">
+                        <button
+                          onClick={() => on_edit(a)}
+                          className="p-2 text-gray-500 hover:text-blue-600"
+                          aria-label="تعديل"
+                        >
+                          <PencilIcon className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => on_delete(a)}
+                          className="p-2 text-gray-500 hover:text-red-600"
+                          aria-label="حذف"
+                        >
+                          <TrashIcon className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         ) : (
-          <p className="p-4 text-gray-500">لا توجد مواعيد لهذا اليوم.</p>
+          <p className="p-4 text-gray-500 text-sm">لا توجد مواعيد لهذا اليوم.</p>
         )}
       </div>
     );
@@ -1575,20 +1639,20 @@ const HomePage: React.FC<HomePageProps> = ({
               currentDate={calendar_view_date}
               setCurrentDate={set_calendar_view_date}
             />
-            <div className="grid grid-cols-3 gap-1 sm:gap-2">
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
               <div className="relative">
                 <button
                   onClick={() => set_view_mode("unpostponed")}
-                  className={`w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-1.5 sm:py-2 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-opacity-50 font-semibold ${view_mode === "unpostponed" ? "bg-red-700" : "bg-red-600 hover:bg-red-700"}`}
+                  className={`w-full min-h-[48px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-1.5 sm:py-2 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-opacity-50 font-semibold ${view_mode === "unpostponed" ? "bg-red-700" : "bg-red-600 hover:bg-red-700"}`}
                 >
                   <ExclamationTriangleIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                  <span className="text-[10px] sm:text-sm text-center leading-tight">
+                  <span className="text-[11px] sm:text-sm text-center leading-tight">
                     غير مرحلة
                   </span>
                 </button>
                 {overdue_sessions.length > 0 && (
                   <span
-                    className="absolute -top-2 -start-2 flex h-4 w-4 sm:h-5 sm:w-5 items-center justify-center rounded-full bg-yellow-400 text-black text-[9px] sm:text-xs font-bold ring-1 sm:ring-2 ring-white animate-pulse"
+                    className="absolute -top-2 -start-2 flex h-5 w-5 items-center justify-center rounded-full bg-yellow-400 text-black text-[10px] sm:text-xs font-bold ring-2 ring-white animate-pulse"
                     title={`${overdue_sessions.length} جلسات غير مرحلة`}
                   >
                     {overdue_sessions.length}
@@ -1597,29 +1661,29 @@ const HomePage: React.FC<HomePageProps> = ({
               </div>
               <button
                 onClick={handle_show_todays_agenda}
-                className={`w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-1.5 sm:py-2 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-opacity-50 font-semibold ${view_mode === "daily" ? "bg-orange-600" : "bg-orange-500 hover:bg-orange-600"}`}
+                className={`w-full min-h-[48px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-1.5 sm:py-2 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-opacity-50 font-semibold ${view_mode === "daily" ? "bg-orange-600" : "bg-orange-500 hover:bg-orange-600"}`}
               >
                 <CalendarIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span className="text-[10px] sm:text-sm text-center leading-tight">
+                <span className="text-[11px] sm:text-sm text-center leading-tight">
                   أجندة اليوم
                 </span>
               </button>
               <button
                 onClick={() => set_view_mode("upcoming")}
-                className={`w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-1.5 sm:py-2 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-opacity-50 font-semibold ${view_mode === "upcoming" ? "bg-green-700" : "bg-green-600 hover:bg-green-700"}`}
+                className={`w-full min-h-[48px] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-1 sm:px-4 py-1.5 sm:py-2 text-white rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-opacity-50 font-semibold ${view_mode === "upcoming" ? "bg-green-700" : "bg-green-600 hover:bg-green-700"}`}
               >
                 <ChevronLeftIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span className="text-[10px] sm:text-sm text-center leading-tight">
+                <span className="text-[11px] sm:text-sm text-center leading-tight">
                   القادمة
                 </span>
               </button>
             </div>
           </div>
 
-          <div className="lg:col-span-2 space-y-6">
+          <div className="lg:col-span-2 space-y-5 sm:space-y-6">
             <div id="print-section">
-              <div className="mb-4">
-                <h2 className="text-2xl font-semibold">{get_title()}</h2>
+              <div className="mb-3 sm:mb-4">
+                <h2 className="text-lg sm:text-2xl font-bold text-gray-800">{get_title()}</h2>
               </div>
               <div className="space-y-6">
                 {view_mode === "daily" && (
@@ -1755,11 +1819,11 @@ const HomePage: React.FC<HomePageProps> = ({
       )}
 
       {main_view === "admin_tasks" && (
-        <div className="bg-white p-4 sm:p-6 rounded-lg shadow space-y-4 no-print animate-fade-in">
-          <div className="sticky -top-4 sm:-top-6 z-20 bg-white pt-4 pb-3 space-y-4 -mx-4 px-4 sm:-mx-6 sm:px-6 shadow-sm border-b border-gray-200 rounded-t-lg">
-            <div className="flex justify-between items-center flex-wrap gap-4">
-              <div className="flex items-center gap-4">
-                <h2 className="text-2xl font-semibold">
+        <div className="bg-white p-3 sm:p-6 rounded-lg shadow space-y-4 no-print animate-fade-in">
+          <div className="md:sticky md:-top-4 z-20 bg-white pt-2 sm:pt-4 pb-3 space-y-3 sm:space-y-4 -mx-3 px-3 sm:-mx-6 sm:px-6 shadow-sm border-b border-gray-200 rounded-t-lg">
+            <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 sm:gap-4">
+              <div className="flex items-center justify-between sm:justify-start gap-3 sm:gap-4">
+                <h2 className="text-xl sm:text-2xl font-bold">
                   المهام
                 </h2>
                 {permissions.can_add_admin_task && (
@@ -1771,31 +1835,31 @@ const HomePage: React.FC<HomePageProps> = ({
                         location: active_location_tab || "",
                       });
                     }}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors text-sm shadow-xs"
+                    className="flex items-center gap-1.5 px-3.5 sm:px-4 min-h-[42px] py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors text-xs sm:text-sm shadow-xs"
                   >
-                    <PlusIcon className="w-5 h-5" />
+                    <PlusIcon className="w-4 h-4 sm:w-5 sm:h-5" />
                     <span>مهمة جديدة</span>
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-4">
-                <div className="flex items-center gap-1 p-1 bg-gray-200 rounded-lg">
+              <div className="flex items-center gap-2 sm:gap-4">
+                <div className="flex items-center gap-1 p-1 bg-gray-200 rounded-lg shrink-0">
                   <button
                     onClick={() => set_admin_tasks_layout("horizontal")}
-                    className={`p-2 rounded-md transition-colors ${admin_tasks_layout === "horizontal" ? "bg-white shadow-sm" : "hover:bg-gray-300"}`}
+                    className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-md transition-colors ${admin_tasks_layout === "horizontal" ? "bg-white shadow-sm" : "hover:bg-gray-300"}`}
                     title="عرض أفقي (قائمة)"
                   >
                     <ListBulletIcon className="w-5 h-5 text-gray-700" />
                   </button>
                   <button
                     onClick={() => set_admin_tasks_layout("vertical")}
-                    className={`p-2 rounded-md transition-colors ${admin_tasks_layout === "vertical" ? "bg-white shadow-sm" : "hover:bg-gray-300"}`}
+                    className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-md transition-colors ${admin_tasks_layout === "vertical" ? "bg-white shadow-sm" : "hover:bg-gray-300"}`}
                     title="عرض عمودي (أعمدة)"
                   >
                     <ViewColumnsIcon className="w-5 h-5 text-gray-700" />
                   </button>
                 </div>
-                <div className="relative">
+                <div className="relative flex-1 sm:flex-none">
                   <input
                     type="search"
                     placeholder="ابحث عن مهمة..."
@@ -1811,7 +1875,7 @@ const HomePage: React.FC<HomePageProps> = ({
             </div>
 
              <div className="border-b border-gray-100 pt-1 space-y-3">
-               <div className="inline-flex p-1.5 bg-gray-100 rounded-xl gap-2 shadow-inner">
+               <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto p-1 bg-gray-100 rounded-xl gap-1.5 sm:gap-2 shadow-inner">
                  <button
                    onClick={() => set_active_task_tab("pending")}
                    onDragOver={(e) => {
@@ -1824,7 +1888,7 @@ const HomePage: React.FC<HomePageProps> = ({
                        handle_main_tab_drop("admin");
                      }
                    }}
-                   className={`flex items-center gap-2 px-6 py-2.5 rounded-lg font-bold text-sm transition-all duration-200 ${
+                   className={`flex items-center justify-center gap-2 px-4 sm:px-6 min-h-[42px] py-2 rounded-lg font-bold text-xs sm:text-sm transition-all duration-200 ${
                      !active_task_tab.startsWith("office")
                        ? "bg-blue-600 text-white shadow-md shadow-blue-500/25"
                        : "text-gray-600 hover:text-gray-900 hover:bg-gray-200/60"
@@ -1844,7 +1908,7 @@ const HomePage: React.FC<HomePageProps> = ({
                        handle_main_tab_drop("office");
                      }
                    }}
-                   className={`flex items-center gap-2 px-6 py-2.5 rounded-lg font-bold text-sm transition-all duration-200 ${
+                   className={`flex items-center justify-center gap-2 px-4 sm:px-6 min-h-[42px] py-2 rounded-lg font-bold text-xs sm:text-sm transition-all duration-200 ${
                      active_task_tab.startsWith("office")
                        ? "bg-indigo-600 text-white shadow-md shadow-indigo-500/25"
                        : "text-gray-600 hover:text-gray-900 hover:bg-gray-200/60"

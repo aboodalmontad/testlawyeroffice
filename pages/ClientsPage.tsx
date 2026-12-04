@@ -933,15 +933,15 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="sticky -top-4 sm:-top-6 z-20 bg-gray-100 -mx-4 px-4 -mt-4 pt-4 pb-4 shadow-sm border-b border-gray-200 mb-6 space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <h1 className="text-3xl font-bold text-gray-800">الموكلين والقضايا</h1>
-        <div className="flex items-center gap-2">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="md:sticky md:-top-4 z-20 bg-gray-100 -mx-3 sm:-mx-4 px-3 sm:px-4 -mt-3 sm:-mt-4 pt-3 sm:pt-4 pb-3 sm:pb-4 shadow-sm border-b border-gray-200 mb-4 sm:mb-6 space-y-3 sm:space-y-4">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
+        <h1 className="text-xl sm:text-3xl font-bold text-gray-800">الموكلين والقضايا</h1>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
           {permissions.can_add_client && (
             <button
               onClick={() => handle_open_modal("client")}
-              className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors"
+              className="w-full sm:w-auto justify-center min-h-[44px] flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors"
             >
               <PlusIcon className="w-5 h-5" />
               <span>إضافة موكل</span>
@@ -950,39 +950,39 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
         </div>
       </div>
 
-      <div className="bg-white p-4 rounded-lg shadow space-y-4">
-        <div className="flex justify-between items-center flex-wrap gap-4">
+      <div className="bg-white p-3 sm:p-4 rounded-lg shadow space-y-3 sm:space-y-4">
+        <div className="flex justify-between items-center gap-2.5 sm:gap-4">
           <div className="relative flex-grow">
             <input
               type="search"
               placeholder="ابحث عن موكل، قضية، محكمة..."
               value={search_query}
               onChange={(e) => set_search_query(e.target.value)}
-              className="w-full sm:w-80 p-2 ps-10 text-sm border border-gray-300 rounded-lg bg-gray-50 focus:ring-blue-500 focus:border-blue-500"
+              className="w-full sm:w-80 p-2.5 sm:p-2 ps-10 text-sm border border-gray-300 rounded-lg bg-gray-50 focus:ring-blue-500 focus:border-blue-500"
             />
             <div className="absolute inset-y-0 start-0 flex items-center ps-3 pointer-events-none">
               <SearchIcon className="w-4 h-4 text-gray-500" />
             </div>
           </div>
-          <div className="flex items-center gap-2 p-1 bg-gray-100 rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-gray-100 rounded-lg shrink-0">
             <button
               onClick={() => set_view_mode("tree")}
-              className={`p-2 rounded-md ${view_mode === "tree" ? "bg-white shadow" : ""}`}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-md ${view_mode === "tree" ? "bg-white shadow" : ""}`}
               title="عرض شجري"
             >
               <ViewColumnsIcon className="w-5 h-5" />
             </button>
             <button
               onClick={() => set_view_mode("list")}
-              className={`p-2 rounded-md ${view_mode === "list" ? "bg-white shadow" : ""}`}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-md ${view_mode === "list" ? "bg-white shadow" : ""}`}
               title="عرض قائمة"
             >
               <ListBulletIcon className="w-5 h-5" />
             </button>
           </div>
         </div>
-        <div className="flex items-center gap-2 pt-2 border-t overflow-x-auto">
-          <span className="text-xs text-gray-500 whitespace-nowrap">ترتيب حسب:</span>
+        <div className="flex items-center gap-2 pt-2 border-t overflow-x-auto no-scrollbar">
+          <span className="text-xs text-gray-500 whitespace-nowrap shrink-0">ترتيب حسب:</span>
           {[
             { value: "name", label: "الاسم" },
             { value: "most_active", label: "الأكثر نشاطا" },
@@ -992,7 +992,7 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
             <button
               key={option.value}
               onClick={() => set_sort_option(option.value as any)}
-              className={`px-3 py-1 text-xs rounded-full border transition-colors ${
+              className={`px-3 min-h-[34px] py-1 text-xs rounded-full border transition-colors whitespace-nowrap shrink-0 ${
                 sort_option === option.value
                   ? "bg-blue-600 text-white border-blue-600"
                   : "bg-white text-gray-600 border-gray-300 hover:border-blue-500"
