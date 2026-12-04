@@ -380,11 +380,6 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
       return;
     }
 
-    if (!task_form_data.due_date) {
-      setFormError("يرجى تحديد تاريخ الاستحقاق يدوياً قبل حفظ المهمة.");
-      return;
-    }
-
     // Preserve any manually added/adjusted time inside the existing task text without altering DB schema
     if (voiceReview?.time) {
       const formattedTime = formatTimeArabicLabel(voiceReview.time);
@@ -402,14 +397,14 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
     }
 
     isSubmittingRef.current = true;
-    const taskDate = safe_revive_date(task_form_data.due_date);
+    const taskDate = task_form_data.due_date ? safe_revive_date(task_form_data.due_date) : undefined;
 
     onSubmit({
       ...task_form_data,
       task: taskText,
       case_id: initialData?.case_id,
       id: initialData?.id,
-      due_date: to_input_date_string(taskDate),
+      due_date: taskDate ? to_input_date_string(taskDate) : undefined,
       location:
         task_form_data.location ||
         (task_form_data.task_type === "office" ? "المكتب" : "غير محدد"),
@@ -874,29 +869,18 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
-                تاريخ الاستحقاق
+                تاريخ الاستحقاق (اختياري)
               </label>
               <DatePicker
                 name="due_date"
                 value={task_form_data.due_date || ""}
-                placeholder="اختر التاريخ يدوياً..."
-                className={
-                  !task_form_data.due_date
-                    ? "border-amber-400 bg-amber-50/40"
-                    : ""
-                }
+                placeholder="اختر التاريخ يدوياً (اختياري)..."
                 onChange={(date, name) =>
                   handle_task_form_change({
                     target: { name, value: date },
                   } as any)
                 }
-                required
               />
-              {!task_form_data.due_date && (
-                <p className="mt-1 text-xs font-semibold text-amber-700">
-                  لم يُحدَّد التاريخ في الإملاء الصوتي — يرجى اختياره يدوياً قبل الحفظ.
-                </p>
-              )}
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">

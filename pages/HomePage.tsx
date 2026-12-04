@@ -819,7 +819,7 @@ const HomePage: React.FC<HomePageProps> = ({
       `*مهمة إدارية:*`,
       `*المهمة:* ${task.task}`,
       `*المكان:* ${task.location || "غير محدد"}`,
-      `*تاريخ الاستحقاق:* ${format_date(task.due_date)}`,
+      task.due_date ? `*تاريخ الاستحقاق:* ${format_date(task.due_date)}` : `*تاريخ الاستحقاق:* غير محدد`,
       `*الأهمية:* ${importance_map_admin_tasks[task.importance]?.text}`,
       `*المسؤول:* ${task.assignee || "غير محدد"}`,
     ];
@@ -1568,13 +1568,14 @@ const HomePage: React.FC<HomePageProps> = ({
                   {" "}
                   {task.assignee || "-"}{" "}
                 </span>
-              )}{" "}
-            </div>{" "}
-            <div className="flex items-center gap-1.5">
-              {" "}
-              <CalendarIcon className="w-4 h-4 text-gray-400" />{" "}
-              <span>{format_date(task.due_date)}</span>{" "}
-            </div>{" "}
+              )}
+            </div>
+            {task.due_date && (
+              <div className="flex items-center gap-1.5">
+                <CalendarIcon className="w-4 h-4 text-gray-400" />
+                <span>{format_date(task.due_date)}</span>
+              </div>
+            )}
             <div className="flex items-center gap-1.5">
               {" "}
               <span

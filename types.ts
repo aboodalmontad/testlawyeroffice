@@ -182,7 +182,7 @@ export interface AdminTask {
   id: string;
   user_id?: string;
   task: string;
-  due_date: string;
+  due_date?: string;
   completed: boolean;
   importance: "normal" | "important" | "urgent";
   assignee?: string;
