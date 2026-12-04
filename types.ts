@@ -193,6 +193,7 @@ export interface AdminTask {
   updated_at?: string;
   order_index?: number;
   task_type?: "admin" | "office";
+  is_voice_task?: boolean;
 }
 
 export interface Appointment {

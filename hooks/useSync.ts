@@ -160,7 +160,18 @@ const construct_data = (flat_data: Partial<FlatData>): AppData => {
     admin_tasks: (flat_data.admin_tasks || []).map((t: any) => {
       let audio = t.audio_url;
       let img = t.image_url;
+      let isVoice = !!t.is_voice_task;
+      let hasNoDueDate = false;
       let cleanTask = t.task || "";
+
+      if (cleanTask.includes("<!--NO_DUE_DATE-->")) {
+        hasNoDueDate = true;
+        cleanTask = cleanTask.replace(/<!--NO_DUE_DATE-->/g, "").trim();
+      }
+      if (cleanTask.includes("<!--VOICE_TASK-->")) {
+        isVoice = true;
+        cleanTask = cleanTask.replace(/<!--VOICE_TASK-->/g, "").trim();
+      }
       if (!audio && cleanTask.includes("<!--AUDIO:")) {
         const m = cleanTask.match(/<!--AUDIO:([\s\S]*?)-->/);
         if (m) audio = m[1];
@@ -178,8 +189,10 @@ const construct_data = (flat_data: Partial<FlatData>): AppData => {
       return {
         ...t,
         task: cleanTask || (audio ? "مهمة صوتية" : (img ? "مهمة مصورة" : "مهمة إدارية")),
+        due_date: hasNoDueDate ? undefined : t.due_date,
         audio_url: audio,
         image_url: img,
+        is_voice_task: isVoice || !!audio,
       };
     }) as any,
     appointments: (flat_data.appointments || []) as any,

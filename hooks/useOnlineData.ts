@@ -808,8 +808,17 @@ export const upsert_data_to_supabase = async (
       let taskText = task.task || "";
       let taskAudio = task.audio_url;
       let taskImg = task.image_url;
+      let isVoice = !!task.is_voice_task;
+      let hasNoDueDate = false;
+      let dueDate = task.due_date;
 
-      // Extract existing embedded audio/img if present
+      // Extract existing embedded tags if present
+      if (taskText.includes("<!--NO_DUE_DATE-->")) {
+        hasNoDueDate = true;
+      }
+      if (taskText.includes("<!--VOICE_TASK-->")) {
+        isVoice = true;
+      }
       if (!taskAudio && taskText.includes("<!--AUDIO:")) {
         const m = taskText.match(/<!--AUDIO:([\s\S]*?)-->/);
         if (m) taskAudio = m[1];
@@ -820,14 +829,39 @@ export const upsert_data_to_supabase = async (
       }
 
       // Strip existing tags to re-embed cleanly
-      if (taskText.includes("<!--IMG:")) {
-        taskText = taskText.replace(/<!--IMG:[\s\S]*?-->/g, "").trim();
-      }
-      if (taskText.includes("<!--AUDIO:")) {
-        taskText = taskText.replace(/<!--AUDIO:[\s\S]*?-->/g, "").trim();
+      taskText = taskText
+        .replace(/<!--NO_DUE_DATE-->/g, "")
+        .replace(/<!--VOICE_TASK-->/g, "")
+        .replace(/<!--IMG:[\s\S]*?-->/g, "")
+        .replace(/<!--AUDIO:[\s\S]*?-->/g, "")
+        .trim();
+
+      // Determine valid ISO due_date for PostgreSQL NOT NULL constraint
+      if (!dueDate || dueDate.trim?.() === "" || hasNoDueDate) {
+        hasNoDueDate = true;
+        dueDate = task.updated_at || new Date().toISOString();
+      } else {
+        try {
+          const d = new Date(dueDate);
+          if (isNaN(d.getTime())) {
+            hasNoDueDate = true;
+            dueDate = task.updated_at || new Date().toISOString();
+          } else {
+            dueDate = d.toISOString();
+          }
+        } catch {
+          hasNoDueDate = true;
+          dueDate = task.updated_at || new Date().toISOString();
+        }
       }
 
-      // Always embed AUDIO and IMG tags into task text column
+      // Re-embed metadata tags
+      if (hasNoDueDate) {
+        taskText = `${taskText}\n<!--NO_DUE_DATE-->`;
+      }
+      if (isVoice) {
+        taskText = `${taskText}\n<!--VOICE_TASK-->`;
+      }
       if (taskAudio) {
         taskText = `${taskText}\n<!--AUDIO:${taskAudio}-->`;
       }
@@ -842,15 +876,17 @@ export const upsert_data_to_supabase = async (
       return {
         id: task.id,
         task: taskText,
-        due_date: task.due_date,
-        completed: task.completed,
-        importance: task.importance,
-        assignee: task.assignee,
-        location: task.location,
+        due_date: dueDate,
+        completed: Boolean(task.completed),
+        importance: task.importance || "normal",
+        assignee: task.assignee || "بدون تخصيص",
+        location: task.location || "غير محدد",
         image_url: taskImg,
         audio_url: taskAudio,
-        updated_at: task.updated_at,
-        order_index: task.order_index,
+        is_voice_task: isVoice,
+        has_no_due_date: hasNoDueDate,
+        updated_at: task.updated_at || new Date().toISOString(),
+        order_index: task.order_index ?? 0,
         task_type: task.task_type || "admin",
         user_id: task.user_id || user_id_to_use,
       };
@@ -1003,8 +1039,48 @@ export const upsert_data_to_supabase = async (
       }
     }
 
+    if (
+      extractedFields.has("is_voice_task") ||
+      lowerMsg.includes("is_voice_task") ||
+      cleaned.is_voice_task !== undefined
+    ) {
+      if (cleaned.is_voice_task) {
+        let taskText = cleaned.task || "";
+        if (!taskText.includes("<!--VOICE_TASK-->")) {
+          cleaned.task = `${taskText}\n<!--VOICE_TASK-->`;
+        }
+      }
+      delete cleaned.is_voice_task;
+      delete cleaned.has_no_due_date;
+      extractedFields.delete("is_voice_task");
+    }
+
+    if (
+      lowerMsg.includes("due_date") &&
+      (lowerMsg.includes("not-null") ||
+        lowerMsg.includes("violates not-null constraint") ||
+        lowerMsg.includes("invalid input syntax") ||
+        !cleaned.due_date)
+    ) {
+      let taskText = cleaned.task || "";
+      if (!taskText.includes("<!--NO_DUE_DATE-->")) {
+        cleaned.task = `${taskText}\n<!--NO_DUE_DATE-->`;
+      }
+      cleaned.due_date = cleaned.updated_at || new Date().toISOString();
+      extractedFields.delete("due_date");
+    }
+
     for (const key of Object.keys(cleaned)) {
       const keyLower = key.toLowerCase();
+      // Protect critical Postgres columns from being accidentally deleted during retries
+      if (
+        keyLower === "id" ||
+        keyLower === "user_id" ||
+        keyLower === "task" ||
+        keyLower === "due_date"
+      ) {
+        continue;
+      }
       const isMissingField =
         extractedFields.has(keyLower) ||
         lowerMsg.includes(`'${keyLower}'`) ||
@@ -1219,11 +1295,53 @@ export const upsert_data_to_supabase = async (
     data_to_upsert.case_documents,
   );
 
-  // Sanitize admin_tasks for Postgres schema (strip columns image_url, audio_url, case_id)
-  // because image and audio are safely embedded inside `task` text column as <!--IMG:...--> and <!--AUDIO:...-->
+  // Sanitize admin_tasks for Postgres schema (strictly only send valid Postgres columns)
+  // because image, audio, no-due-date, and voice-task flags are safely embedded inside `task` text column
   const admin_tasks_for_postgres = (data_to_upsert.admin_tasks || []).map((t: any) => {
-    const { image_url, audio_url, case_id, ...validCols } = t;
-    return validCols;
+    let taskText = t.task || "";
+    let dueDate = t.due_date;
+    let hasNoDueDate = !!t.has_no_due_date || taskText.includes("<!--NO_DUE_DATE-->");
+    let isVoice = !!t.is_voice_task || taskText.includes("<!--VOICE_TASK-->");
+
+    if (!dueDate || dueDate.trim?.() === "" || hasNoDueDate) {
+      hasNoDueDate = true;
+      dueDate = t.updated_at || new Date().toISOString();
+    } else {
+      try {
+        const d = new Date(dueDate);
+        if (isNaN(d.getTime())) {
+          hasNoDueDate = true;
+          dueDate = t.updated_at || new Date().toISOString();
+        } else {
+          dueDate = d.toISOString();
+        }
+      } catch {
+        hasNoDueDate = true;
+        dueDate = t.updated_at || new Date().toISOString();
+      }
+    }
+
+    if (hasNoDueDate && !taskText.includes("<!--NO_DUE_DATE-->")) {
+      taskText = `${taskText}\n<!--NO_DUE_DATE-->`;
+    }
+    if (isVoice && !taskText.includes("<!--VOICE_TASK-->")) {
+      taskText = `${taskText}\n<!--VOICE_TASK-->`;
+    }
+
+    // Only return columns that exist in the PostgreSQL table definition
+    return {
+      id: t.id,
+      user_id: t.user_id || user_id_to_use,
+      task: taskText,
+      due_date: dueDate,
+      completed: Boolean(t.completed),
+      importance: t.importance || "normal",
+      assignee: t.assignee || "بدون تخصيص",
+      location: t.location || "غير محدد",
+      order_index: t.order_index ?? 0,
+      task_type: t.task_type || "admin",
+      updated_at: t.updated_at || new Date().toISOString(),
+    };
   });
 
   // Sequentialize the rest to avoid lock stealing
@@ -1232,23 +1350,39 @@ export const upsert_data_to_supabase = async (
     admin_tasks_for_postgres,
   );
 
-  // Re-attach audio_url and image_url extracted from task column so the local app state gets them
+  // Re-attach audio_url, image_url, and flags extracted from task column so the local app state gets them
   results.admin_tasks = (upserted_admin_tasks || []).map((t: any) => {
     let img = undefined;
     let audio = undefined;
+    let isVoice = false;
+    let hasNoDueDate = false;
     let text = t.task || "";
+
+    if (text.includes("<!--NO_DUE_DATE-->")) {
+      hasNoDueDate = true;
+      text = text.replace(/<!--NO_DUE_DATE-->/g, "").trim();
+    }
+    if (text.includes("<!--VOICE_TASK-->")) {
+      isVoice = true;
+      text = text.replace(/<!--VOICE_TASK-->/g, "").trim();
+    }
     if (text.includes("<!--IMG:")) {
       const m = text.match(/<!--IMG:([\s\S]*?)-->/);
       if (m) img = m[1];
+      text = text.replace(/<!--IMG:[\s\S]*?-->/g, "").trim();
     }
     if (text.includes("<!--AUDIO:")) {
       const m = text.match(/<!--AUDIO:([\s\S]*?)-->/);
       if (m) audio = m[1];
+      text = text.replace(/<!--AUDIO:[\s\S]*?-->/g, "").trim();
     }
     return {
       ...t,
+      task: text,
+      due_date: hasNoDueDate ? undefined : t.due_date,
       image_url: img,
       audio_url: audio,
+      is_voice_task: isVoice || !!audio,
     };
   });
   results.appointments = await upsert_table(
@@ -1296,7 +1430,18 @@ export const transform_remote_to_local = (remote: any): Partial<FlatData> => {
     admin_tasks: (remote.admin_tasks || []).map((task: any) => {
       let img = task.image_url;
       let audio = task.audio_url;
+      let isVoice = !!task.is_voice_task;
+      let hasNoDueDate = false;
       let cleanTask = task.task || "";
+
+      if (cleanTask.includes("<!--NO_DUE_DATE-->")) {
+        hasNoDueDate = true;
+        cleanTask = cleanTask.replace(/<!--NO_DUE_DATE-->/g, "").trim();
+      }
+      if (cleanTask.includes("<!--VOICE_TASK-->")) {
+        isVoice = true;
+        cleanTask = cleanTask.replace(/<!--VOICE_TASK-->/g, "").trim();
+      }
       if (!img && cleanTask.includes("<!--IMG:")) {
         const match = cleanTask.match(/<!--IMG:([\s\S]*?)-->/);
         if (match) img = match[1];
@@ -1318,8 +1463,10 @@ export const transform_remote_to_local = (remote: any): Partial<FlatData> => {
       return {
         ...task,
         task: cleanTask,
+        due_date: hasNoDueDate ? undefined : task.due_date,
         image_url: img,
         audio_url: audio,
+        is_voice_task: isVoice || !!audio,
         task_type: task.task_type || "admin",
       };
     }),

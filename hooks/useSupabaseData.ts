@@ -163,7 +163,18 @@ const migrate_data = (old_data: any): AppData => {
   const migrate_task = (t: any): AdminTask => {
     let img = t.image_url || t.imageUrl;
     let audio = t.audio_url || t.audioUrl;
+    let isVoice = !!t.is_voice_task;
+    let hasNoDueDate = false;
     let cleanTask = t.task || "";
+
+    if (cleanTask.includes("<!--NO_DUE_DATE-->")) {
+      hasNoDueDate = true;
+      cleanTask = cleanTask.replace(/<!--NO_DUE_DATE-->/g, "").trim();
+    }
+    if (cleanTask.includes("<!--VOICE_TASK-->")) {
+      isVoice = true;
+      cleanTask = cleanTask.replace(/<!--VOICE_TASK-->/g, "").trim();
+    }
     if (!img && cleanTask.includes("<!--IMG:")) {
       const match = cleanTask.match(/<!--IMG:([\s\S]*?)-->/);
       if (match) img = match[1];
@@ -186,13 +197,14 @@ const migrate_data = (old_data: any): AppData => {
       id: t.id,
       user_id: t.user_id || t.userId,
       task: cleanTask,
-      due_date: t.due_date || t.dueDate || "",
+      due_date: hasNoDueDate ? undefined : (t.due_date || t.dueDate || undefined),
       completed: Boolean(t.completed),
       importance: t.importance || "normal",
       assignee: t.assignee,
       location: t.location,
       image_url: img,
       audio_url: audio,
+      is_voice_task: isVoice || !!audio,
       case_id: t.case_id || t.caseId,
       updated_at: t.updated_at || t.updatedAt,
       order_index: t.order_index ?? t.orderIndex,
