@@ -31,6 +31,7 @@ import {
   LandingScreenshot,
   SubscriptionPackage,
 } from "../utils/landingConfig";
+import Logo from "../components/Logo";
 
 interface LandingPageProps {
   on_open_login: () => void;
@@ -261,10 +262,9 @@ const LandingPage: React.FC<LandingPageProps> = ({
             }}
             className="flex items-center gap-3 shrink-0"
           >
-            <img
-              src="/logo.jpg"
+            <Logo
               alt="شعار مكتب المحامي"
-              className="w-10 h-10 rounded-xl object-cover border border-slate-200 shadow-sm"
+              className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-200 shadow-sm p-0.5"
             />
             <span className="font-display text-xl font-extrabold text-[#0B192C] whitespace-nowrap">
               مكتب المحامي
@@ -839,10 +839,9 @@ const LandingPage: React.FC<LandingPageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 pb-8 border-b border-white/10">
             <div className="space-y-3">
               <div className="flex items-center gap-3">
-                <img
-                  src="/logo.jpg"
+                <Logo
                   alt="مكتب المحامي"
-                  className="w-10 h-10 rounded-xl object-cover border border-white/15"
+                  className="w-10 h-10 rounded-xl object-contain bg-white/10 border border-white/15 p-0.5"
                 />
                 <span className="font-display text-lg font-extrabold text-white">
                   مكتب المحامي

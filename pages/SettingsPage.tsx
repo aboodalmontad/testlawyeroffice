@@ -337,7 +337,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-bold text-gray-800">الإعدادات</h1>
+      <h1 className="text-2xl sm:text-3xl font-bold text-gray-800">الإعدادات</h1>
       {feedback && (
         <div
           className={`p-4 rounded-lg flex items-center gap-3 ${feedback.type === "success" ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"}`}
@@ -345,6 +345,26 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           <span>{feedback.message}</span>
         </div>
       )}
+
+      <div className="bg-white p-4 sm:p-6 rounded-lg shadow flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-amber-200/70">
+        <div className="space-y-1">
+          <h2 className="text-lg sm:text-xl font-bold text-gray-800 flex items-center gap-2">
+            <BookOpen className="w-5 h-5 sm:w-6 sm:h-6 text-[#9E7B2F] shrink-0" />
+            <span>دليل استخدام مكتب المحامي</span>
+          </h2>
+          <p className="text-gray-600 text-sm">
+            اطلع على الشرح التفصيلي خطوة بخطوة لجميع أقسام التطبيق (الموكلين، الأضابير، الجلسات، المحاسبة، الصلاحيات، والمزامنة).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate && onNavigate("guide")}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-[#0B192C] text-white font-semibold rounded-lg hover:bg-[#132642] transition-colors shrink-0"
+        >
+          <BookOpen className="w-5 h-5 text-[#DFB968]" />
+          <span>دليل الاستخدام</span>
+        </button>
+      </div>
 
       {permissions?.can_delete_client && (
         <div className="bg-white p-6 rounded-lg shadow space-y-4">
@@ -672,24 +692,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           </button>
         </div>
       )}
-
-      <div className="bg-white p-6 rounded-lg shadow space-y-4">
-        <h2 className="text-xl font-bold text-gray-800 border-b pb-3 flex items-center gap-2">
-          <BookOpen className="w-6 h-6 text-[#9E7B2F]" />
-          دليل استخدام مكتب المحامي
-        </h2>
-        <p className="text-gray-600 text-sm">
-          اطلع على الشرح التفصيلي خطوة بخطوة لجميع أقسام التطبيق (إدارة الموكلين، الأضابير، الجلسات، المحاسبة، الصلاحيات، والمزامنة).
-        </p>
-        <button
-          type="button"
-          onClick={() => onNavigate && onNavigate("guide")}
-          className="flex items-center gap-2 px-4 py-2 bg-[#0B192C] text-white font-semibold rounded-lg hover:bg-[#132642] transition-colors"
-        >
-          <BookOpen className="w-5 h-5 text-[#DFB968]" />
-          <span>فتح دليل الاستخدام</span>
-        </button>
-      </div>
 
       {/* Password Change Section */}
       <div className="bg-white p-6 rounded-lg shadow space-y-4">

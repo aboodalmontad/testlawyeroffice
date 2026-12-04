@@ -19,6 +19,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { LandingScreenshot } from "../utils/landingConfig";
+import Logo from "./Logo";
 
 export type ScreenPreviewId = "agenda" | "cases" | "accounting" | "team";
 
@@ -66,7 +67,7 @@ const AgendaPreviewContent: React.FC<{ compact?: boolean }> = ({ compact = false
     {/* App top bar */}
     <div className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-slate-200 mb-3">
       <div className="flex items-center gap-2">
-        <img src="/logo.jpg" alt="مكتب المحامي" className="w-6 h-6 rounded object-cover" />
+        <Logo alt="مكتب المحامي" className="w-6 h-6 rounded object-contain bg-white p-0.5" />
         <span className="font-bold text-xs text-slate-900">مكتب المحامي</span>
         <span className="hidden sm:inline text-[11px] text-slate-400">· المفكرة اليومية</span>
       </div>

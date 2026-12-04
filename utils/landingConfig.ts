@@ -39,6 +39,15 @@ export interface LandingScreenshot {
 
 export const LANDING_SCREENSHOTS_BUCKET = "landing_screenshots";
 export const USER_GUIDE_OVERRIDES_KEY = "user_guide_overrides";
+export const SITE_LOGO_SETTING_KEY = "site_logo";
+export const SITE_LOGO_CACHE_KEY = "lawyerAppSiteLogoUrl";
+export const SITE_LOGO_EVENT = "site-logo-updated";
+
+export interface SiteLogoConfig {
+  image_url: string;
+  storage_path: string;
+  updated_at?: string;
+}
 
 export const DEFAULT_SUBSCRIPTION_PACKAGES: SubscriptionPackage[] = [
   {
@@ -385,4 +394,176 @@ export async function deleteLandingScreenshotFile(storagePath: string): Promise<
   } catch (e) {
     console.warn("Could not delete screenshot file from storage:", e);
   }
+}
+
+export function getCachedSiteLogoUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const val = window.localStorage.getItem(SITE_LOGO_CACHE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applySiteLogoToDocument(url: string | null): void {
+  if (typeof window === "undefined") return;
+  const cleanUrl = url && url.trim() ? url.trim() : null;
+  try {
+    if (cleanUrl) {
+      window.localStorage.setItem(SITE_LOGO_CACHE_KEY, cleanUrl);
+    } else {
+      window.localStorage.removeItem(SITE_LOGO_CACHE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    const iconSelectors = ['link[rel="icon"]', 'link[rel="shortcut icon"]'];
+    iconSelectors.forEach((selector) => {
+      const link = document.querySelector(selector) as HTMLLinkElement | null;
+      if (link) {
+        link.href = cleanUrl || "/logo.jpg";
+      }
+    });
+    const touchIcon = document.querySelector(
+      'link[rel="apple-touch-icon"]',
+    ) as HTMLLinkElement | null;
+    if (touchIcon) {
+      touchIcon.href = cleanUrl || "/icon-192.jpg";
+    }
+  } catch {
+    // ignore DOM update errors
+  }
+
+  try {
+    window.dispatchEvent(
+      new CustomEvent(SITE_LOGO_EVENT, { detail: { url: cleanUrl } }),
+    );
+  } catch {
+    // ignore event errors
+  }
+}
+
+export async function fetchSiteLogo(): Promise<SiteLogoConfig | null> {
+  try {
+    const supabase = getLandingSupabase();
+    if (!supabase) return null;
+
+    const { data, error } = await supabase
+      .from("system_settings")
+      .select("key, value")
+      .eq("key", SITE_LOGO_SETTING_KEY)
+      .maybeSingle();
+
+    if (error) {
+      return null;
+    }
+
+    if (!data?.value) {
+      applySiteLogoToDocument(null);
+      return null;
+    }
+
+    const parsed = JSON.parse(data.value);
+    if (parsed && typeof parsed.image_url === "string" && parsed.image_url.trim()) {
+      const config: SiteLogoConfig = {
+        image_url: parsed.image_url.trim(),
+        storage_path:
+          typeof parsed.storage_path === "string" ? parsed.storage_path.trim() : "",
+        updated_at: typeof parsed.updated_at === "string" ? parsed.updated_at : undefined,
+      };
+      applySiteLogoToDocument(config.image_url);
+      return config;
+    }
+
+    applySiteLogoToDocument(null);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadSiteLogo(
+  file: File,
+): Promise<{ image_url: string; storage_path: string }> {
+  const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+  if (!file.type.startsWith("image/") || !allowedTypes.includes(file.type.toLowerCase())) {
+    throw new Error("يرجى اختيار ملف صورة صالح بصيغة PNG أو JPG أو WebP أو GIF.");
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("حجم الشعار يتجاوز الحد المسموح (5 ميغابايت).");
+  }
+
+  const supabase = await ensureLandingScreenshotsBucket();
+  const extMatch = file.name.split(".").pop()?.toLowerCase() || "png";
+  const safeExt = ["jpg", "jpeg", "png", "webp", "gif"].includes(extMatch)
+    ? extMatch
+    : "png";
+  const storagePath = `branding/site-logo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(LANDING_SCREENSHOTS_BUCKET)
+    .upload(storagePath, file, {
+      contentType: file.type,
+      cacheControl: "3600",
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(uploadError.message || "فشل رفع الشعار إلى التخزين السحابي");
+  }
+
+  const { data: urlData } = supabase.storage
+    .from(LANDING_SCREENSHOTS_BUCKET)
+    .getPublicUrl(storagePath);
+
+  if (!urlData?.publicUrl) {
+    throw new Error("تعذر الحصول على رابط الشعار المرفوع");
+  }
+
+  return {
+    image_url: urlData.publicUrl,
+    storage_path: storagePath,
+  };
+}
+
+export async function saveSiteLogo(
+  config: SiteLogoConfig | null,
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const supabase = getLandingSupabase();
+    if (!supabase) return { success: false, error: "تعذر الاتصال بقاعدة البيانات" };
+
+    const now = new Date().toISOString();
+    const payload = config ? { ...config, updated_at: now } : null;
+
+    const { error } = await supabase.from("system_settings").upsert(
+      [
+        {
+          key: SITE_LOGO_SETTING_KEY,
+          value: payload ? JSON.stringify(payload) : "",
+          updated_at: now,
+        },
+      ],
+      { onConflict: "key" },
+    );
+
+    if (error) return { success: false, error: error.message };
+    applySiteLogoToDocument(config?.image_url || null);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "خطأ غير متوقع" };
+  }
+}
+
+export async function resetSiteLogo(
+  previousStoragePath?: string,
+): Promise<{ success: boolean; error?: string }> {
+  const result = await saveSiteLogo(null);
+  if (result.success && previousStoragePath) {
+    await deleteLandingScreenshotFile(previousStoragePath);
+  }
+  return result;
 }

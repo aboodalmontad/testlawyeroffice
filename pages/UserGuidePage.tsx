@@ -35,6 +35,7 @@ import {
   FullscreenImageLightbox,
   renderScreenPreview,
 } from "../components/LandingAppShowcase";
+import Logo from "../components/Logo";
 import type { Permissions } from "../types";
 
 interface UserGuidePageProps {
@@ -264,10 +265,9 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 <Menu className="w-5 h-5" />
               )}
             </button>
-            <img
-              src="/logo.jpg"
+            <Logo
               alt="مكتب المحامي"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-white/20 shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-contain bg-white/10 border border-white/20 shrink-0 p-0.5"
             />
             <div className="min-w-0">
               <div className="font-display font-extrabold text-sm sm:text-base text-white truncate">

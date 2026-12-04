@@ -18,6 +18,7 @@ import { get_supabase_client } from "../supabaseClient"; // Import client
 import { useFeedback } from "../context/FeedbackContext";
 import AdminLandingSettingsCard from "../components/AdminLandingSettingsCard";
 import AdminGuideSettingsCard from "../components/AdminGuideSettingsCard";
+import AdminSiteLogoCard from "../components/AdminSiteLogoCard";
 
 const USER_APPROVAL_SOUND_KEY = "customUserApprovalSound";
 
@@ -520,6 +521,9 @@ const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Site Logo Branding Settings */}
+        <AdminSiteLogoCard />
 
         {/* Landing Page Packages & Links Settings */}
         <AdminLandingSettingsCard />

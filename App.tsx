@@ -12,7 +12,6 @@ import UserGuidePage from "./pages/UserGuidePage";
 import AdminDashboard from "./pages/AdminDashboard";
 import PendingApprovalPage from "./pages/PendingApprovalPage";
 import SubscriptionExpiredPage from "./pages/SubscriptionExpiredPage";
-import { BookOpen } from "lucide-react";
 
 import ConfigurationModal from "./components/ConfigurationModal";
 import Logo from "./components/Logo";
@@ -49,6 +48,7 @@ import { printElement } from "./utils/printUtils";
 import SyncStatusIndicator from "./components/SyncStatusIndicator";
 import NotificationCenter from "./components/RealtimeNotifier";
 import { AdminTask } from "./types";
+import { fetchSiteLogo } from "./utils/landingConfig";
 
 type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs" | "guide";
 
@@ -137,26 +137,9 @@ const Navbar: React.FC<NavbarProps> = ({
               {item.label}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => onNavigate("guide")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${currentPage === "guide" ? "bg-amber-50 text-[#9E7B2F]" : "text-slate-600 hover:bg-gray-100"}`}
-          >
-            <BookOpen className="w-4 h-4 text-[#9E7B2F]" />
-            <span>دليل الاستخدام</span>
-          </button>
         </div>
       </div>
       <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={() => onNavigate("guide")}
-          className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-[#9E7B2F] hover:bg-amber-50"
-          title="دليل الاستخدام"
-          aria-label="دليل الاستخدام"
-        >
-          <BookOpen className="w-5 h-5" />
-        </button>
         <button
           onClick={on_generate_agenda}
           className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-indigo-600 hover:bg-indigo-50"
@@ -298,6 +281,10 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   });
 
   useEffect(() => {
+    fetchSiteLogo().catch(() => {
+      // Keep cached or default logo if offline
+    });
+
     const handlePopState = () => {
       const path = window.location.pathname.toLowerCase();
       const params = new URLSearchParams(window.location.search);
