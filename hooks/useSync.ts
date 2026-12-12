@@ -58,6 +58,39 @@ interface UseSyncProps {
   is_dirty: boolean;
 }
 
+const getSyncItemId = (item: any): any => {
+  if (typeof item === "string") return item;
+  return item?.id ?? item?.name;
+};
+
+const dedupeAssistantsList = (items: any[]): any[] => {
+  const byName = new Map<string, any>();
+  for (const item of items || []) {
+    const name =
+      typeof item === "string"
+        ? item
+        : typeof item === "object" && item !== null
+          ? String(item.name || "بدون اسم")
+          : "بدون اسم";
+    const existing = byName.get(name);
+    if (!existing) {
+      byName.set(name, typeof item === "string" ? item : item);
+    } else if (typeof existing === "string" && typeof item === "object" && item !== null) {
+      byName.set(name, item);
+    } else if (
+      typeof existing === "object" &&
+      existing !== null &&
+      typeof item === "object" &&
+      item !== null &&
+      !existing.user_id &&
+      item.user_id
+    ) {
+      byName.set(name, item);
+    }
+  }
+  return Array.from(byName.values());
+};
+
 const construct_data = (flat_data: Partial<FlatData>): AppData => {
   const session_map = new Map<string, Session[]>();
   (flat_data.sessions || []).forEach((s) => {
@@ -197,14 +230,15 @@ const construct_data = (flat_data: Partial<FlatData>): AppData => {
     }) as any,
     appointments: (flat_data.appointments || []) as any,
     accounting_entries: (flat_data.accounting_entries || []) as any,
-    assistants: (flat_data.assistants || []).map((a) => {
-      if (typeof a === "string") return a;
-      if (typeof a === "object" && a !== null) {
-        // Return the object as is (it will have name and user_id)
-        return a;
-      }
-      return "بدون اسم";
-    }) as any,
+    assistants: dedupeAssistantsList(
+      (flat_data.assistants || []).map((a) => {
+        if (typeof a === "string") return a;
+        if (typeof a === "object" && a !== null) {
+          return a;
+        }
+        return "بدون اسم";
+      }),
+    ) as any,
     invoices: (flat_data.invoices || []).map((inv) => ({
       ...inv,
       items: invoice_item_map.get(inv.id) || [],
@@ -250,13 +284,13 @@ const merge_for_refresh = <T extends { id: any; updated_at?: Date | string }>(
   const remote_map = new Map<any, T>();
 
   for (const remote_item of remote) {
-    const id = remote_item.id ?? (remote_item as any).name;
+    const id = getSyncItemId(remote_item);
     remote_map.set(id, remote_item);
   }
 
   // 1. Process all local items
   for (const local_item of local) {
-    const id = local_item.id ?? (local_item as any).name;
+    const id = getSyncItemId(local_item);
 
     if (local_deleted_ids && local_deleted_ids.has(id)) {
       continue;
@@ -322,7 +356,7 @@ const merge_for_refresh = <T extends { id: any; updated_at?: Date | string }>(
 
   // 2. Add remaining remote items
   for (const remote_item of remote) {
-    const id = remote_item.id ?? (remote_item as any).name;
+    const id = getSyncItemId(remote_item);
     if (!final_items.has(id)) {
       if (local_deleted_ids && local_deleted_ids.has(id)) {
         continue;
@@ -366,7 +400,7 @@ const apply_deletions_to_local = (
 
   const filter_items = (items: any[], table_name: string) => {
     return items.filter((item) => {
-      const id = item.id ?? item.name;
+      const id = getSyncItemId(item);
       const key = `${table_name}:${id}`;
 
       if (
@@ -946,16 +980,16 @@ export const use_sync = ({
           const local_items = (local_flat_data as any)[key] as any[];
           const remote_items = ((remote_flat_data as any)[key] as any[]) || [];
           const local_map = new Map(
-            local_items.map((i) => [i.id ?? i.name, i]),
+            local_items.map((i) => [getSyncItemId(i), i]),
           );
           const remote_map = new Map(
-            remote_items.map((i) => [i.id ?? i.name, i]),
+            remote_items.map((i) => [getSyncItemId(i), i]),
           );
           const final_merged_items = new Map<string, any>();
           const items_to_upsert: any[] = [];
 
           for (const local_item of local_items) {
-            const id = local_item.id ?? local_item.name;
+            const id = getSyncItemId(local_item);
 
             if (key === "case_documents") {
               const doc = local_item as CaseDocument;
@@ -1071,7 +1105,7 @@ export const use_sync = ({
           }
 
           for (const remote_item of remote_items) {
-            const id = remote_item.id ?? remote_item.name;
+            const id = getSyncItemId(remote_item);
             if (!local_map.has(id)) {
               let is_deleted = false;
               const deleted_set = (deleted_ids_sets as any)[key];
@@ -1241,7 +1275,7 @@ export const use_sync = ({
           const upserted_data_map = new Map();
           Object.values(upserted_flat_data).forEach((arr) =>
             (arr as any[])?.forEach((item) =>
-              upserted_data_map.set(item.id ?? item.name, item),
+              upserted_data_map.set(getSyncItemId(item), item),
             ),
           );
 
@@ -1252,7 +1286,7 @@ export const use_sync = ({
             if (Array.isArray(merged_items))
               (merged_flat_data as any)[key] = merged_items.map(
                 (item: any) => {
-                  const returned = upserted_data_map.get(item.id ?? item.name);
+                  const returned = upserted_data_map.get(getSyncItemId(item));
                   if (!returned) return item;
                   return {
                     ...item,
@@ -1368,7 +1402,7 @@ export const use_sync = ({
           if (deleted_set && deleted_set.size > 0) {
             (remote_flat_data as any)[key] = (
               (remote_flat_data_untyped as any)[key] || []
-            ).filter((item: any) => !deleted_set.has(item.id ?? item.name));
+            ).filter((item: any) => !deleted_set.has(getSyncItemId(item)));
           } else {
             (remote_flat_data as any)[key] = (remote_flat_data_untyped as any)[
               key

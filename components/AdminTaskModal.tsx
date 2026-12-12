@@ -926,15 +926,19 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
             >
               <option value="الجميع">جميع مستخدمي المكتب</option>
               <option value="بدون تخصيص">بدون تخصيص</option>
-              {assistants.map((assistant, index) => {
-                const name =
-                  typeof assistant === "string" ? assistant : assistant.name;
-                return (
-                  <option key={`${name}-${index}`} value={name}>
+              {Array.from(
+                new Set(
+                  assistants.map((assistant) =>
+                    typeof assistant === "string" ? assistant : assistant.name,
+                  ),
+                ),
+              )
+                .filter((name) => name !== "الجميع" && name !== "بدون تخصيص")
+                .map((name) => (
+                  <option key={name} value={name}>
                     {name}
                   </option>
-                );
-              })}
+                ))}
             </select>
           </div>
 

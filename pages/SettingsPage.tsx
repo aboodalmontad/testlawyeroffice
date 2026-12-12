@@ -13,6 +13,7 @@ import {
   UserGroupIcon,
   PencilIcon,
   KeyIcon,
+  FolderOpenIcon,
 } from "../components/icons";
 import { BookOpen } from "lucide-react";
 import { Client, AdminTask, Appointment, AccountingEntry } from "../types";
@@ -25,6 +26,12 @@ import {
   DOCS_METADATA_STORE_NAME,
 } from "../utils/db";
 import AssistantsManager from "../components/AssistantsManager";
+import LocalArchiveSyncModal from "../components/LocalArchiveSyncModal";
+import {
+  isEmbeddedIframe,
+  isFileSystemAccessSupported,
+  loadArchiveDirectoryHandle,
+} from "../utils/localArchiveAdapter";
 
 interface SettingsPageProps {
   onNavigate?: (page: string) => void;
@@ -37,9 +44,17 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
     assistants,
     set_assistants,
     user_id,
+    effective_user_id,
     user,
     is_auto_sync_enabled,
     set_auto_sync_enabled,
+    is_auto_archive_sync_enabled,
+    set_auto_archive_sync_enabled,
+    auto_archive_sync_status,
+    auto_archive_folder_name,
+    last_auto_archive_sync_at,
+    last_auto_archive_sync_summary,
+    trigger_auto_archive_sync,
     is_auto_backup_enabled,
     set_auto_backup_enabled,
     admin_tasks_layout,
@@ -72,6 +87,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
   const [new_assistant, set_new_assistant] = React.useState("");
   const [db_stats, set_db_stats] = React.useState<string | null>(null);
   const [is_assistants_manager_open, set_is_assistants_manager_open] =
+    React.useState(false);
+  const [is_archive_sync_open, set_is_archive_sync_open] =
     React.useState(false);
   const [editing_assistant_name, set_editing_assistant_name] = React.useState<string | null>(null);
   const [edited_assistant_name, set_edited_assistant_name] = React.useState<string>("");
@@ -304,7 +321,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "12-11-2026");
+        localStorage.setItem("app_version", "12-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -409,6 +426,152 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
               ? "✓ المزامنة التلقائية مفعلة ومحفوظة."
               : "المزامنة التلقائية معطلة حالياً."}
           </p>
+        </div>
+
+        <div className="pt-4 border-t border-gray-100 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-bold text-gray-800 flex items-center gap-2">
+                <FolderOpenIcon className="w-5 h-5 text-blue-600 shrink-0" />
+                <span>مزامنة الأرشيف المحلي مع الجهاز</span>
+              </h3>
+              <p className="text-xs text-gray-600 leading-relaxed">
+                مزامنة ثنائية مباشرة بين وثائق القضايا داخل التطبيق ومجلد الأرشيف على جهازك (الموكل ← القضية ← الوثائق).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => set_is_archive_sync_open(true)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors shrink-0"
+            >
+              <FolderOpenIcon className="w-5 h-5" />
+              <span>مزامنة الأرشيف</span>
+            </button>
+          </div>
+
+          <div className="pt-3 border-t border-gray-100 space-y-2">
+            <ToggleSwitch
+              label="مزامنة الأرشيف التلقائية"
+              enabled={is_auto_archive_sync_enabled}
+              on_change={async (enabled) => {
+                set_auto_archive_sync_enabled(enabled);
+                if (!enabled) {
+                  show_feedback(
+                    "تم تعطيل مزامنة الأرشيف التلقائية وحفظ الخيار.",
+                    "success",
+                  );
+                  return;
+                }
+
+                if (!isFileSystemAccessSupported() || isEmbeddedIframe()) {
+                  show_feedback(
+                    "تم تفعيل الخيار. لربط مجلد الجهاز، افتح التطبيق في تبويب مستقل ثم حدد المجلد.",
+                    "success",
+                  );
+                  set_is_archive_sync_open(true);
+                  return;
+                }
+
+                const officeKey = effective_user_id || "local";
+                const savedHandle = await loadArchiveDirectoryHandle(officeKey);
+                if (!savedHandle) {
+                  show_feedback(
+                    "يرجى تحديد مجلد الأرشيف لتشغيل المزامنة التلقائية.",
+                    "success",
+                  );
+                  set_is_archive_sync_open(true);
+                  return;
+                }
+
+                const result = await trigger_auto_archive_sync({
+                  requestPermissionIfNeeded: true,
+                });
+                if (result) {
+                  show_feedback(
+                    "تم تفعيل مزامنة الأرشيف التلقائية ومزامنة المجلد بنجاح.",
+                    "success",
+                  );
+                } else {
+                  show_feedback(
+                    "تم تفعيل مزامنة الأرشيف التلقائية. يرجى تأكيد صلاحية المجلد عند الطلب.",
+                    "success",
+                  );
+                }
+              }}
+            />
+
+            <div className="text-xs text-gray-500 space-y-1.5">
+              {!is_auto_archive_sync_enabled ? (
+                <p>مزامنة الأرشيف التلقائية معطلة حالياً.</p>
+              ) : auto_archive_sync_status === "unsupported" ? (
+                <p className="text-amber-700">
+                  المزامنة التلقائية للمجلد تتطلب فتح التطبيق في تبويب متصفح مستقل يدعم الوصول للملفات.
+                </p>
+              ) : !auto_archive_folder_name ? (
+                <p className="text-amber-700">
+                  مفعلة، لكن لم يتم ربط مجلد الأرشيف بعد — اضغط «مزامنة الأرشيف» لتحديد المجلد.
+                </p>
+              ) : auto_archive_sync_status === "needs_permission" ? (
+                <div className="flex flex-wrap items-center gap-2 text-amber-700">
+                  <span>
+                    المجلد المرتبط: <strong>{auto_archive_folder_name}</strong> · يتطلب إعادة منح إذن الوصول في هذه الجلسة.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      trigger_auto_archive_sync({
+                        requestPermissionIfNeeded: true,
+                      })
+                    }
+                    className="px-2.5 py-1 bg-amber-600 text-white rounded font-semibold hover:bg-amber-700 transition-colors"
+                  >
+                    منح الإذن والمزامنة الآن
+                  </button>
+                </div>
+              ) : auto_archive_sync_status === "syncing" ? (
+                <p className="text-blue-700 font-medium">
+                  جاري مزامنة الأرشيف تلقائياً مع مجلد «{auto_archive_folder_name}»...
+                </p>
+              ) : auto_archive_sync_status === "needs_confirmation" ? (
+                <div className="flex flex-wrap items-center gap-2 text-rose-700">
+                  <span>
+                    المجلد المرتبط: <strong>{auto_archive_folder_name}</strong> · توجد{" "}
+                    {last_auto_archive_sync_summary?.pendingDeletions?.length || 1} ملفات محذوفة تحتاج إلى تأكيدك قبل الحذف.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => set_is_archive_sync_open(true)}
+                    className="px-2.5 py-1 bg-rose-600 text-white rounded font-semibold hover:bg-rose-700 transition-colors"
+                  >
+                    مراجعة الحذف وتأكيده
+                  </button>
+                </div>
+              ) : auto_archive_sync_status === "conflict" ? (
+                <div className="flex flex-wrap items-center gap-2 text-amber-700">
+                  <span>
+                    المجلد المرتبط: <strong>{auto_archive_folder_name}</strong> · يوجد{" "}
+                    {last_auto_archive_sync_summary?.conflictCount || 1} تعارض يتطلب اختيارك.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => set_is_archive_sync_open(true)}
+                    className="px-2.5 py-1 bg-amber-600 text-white rounded font-semibold hover:bg-amber-700 transition-colors"
+                  >
+                    مراجعة التعارضات
+                  </button>
+                </div>
+              ) : (
+                <p className="text-emerald-700">
+                  ✓ مزامنة الأرشيف التلقائية مفعلة لمجلد{" "}
+                  <strong>{auto_archive_folder_name}</strong>
+                  {last_auto_archive_sync_at
+                    ? ` (آخر مزامنة: ${new Date(last_auto_archive_sync_at).toLocaleTimeString("ar-SY")})`
+                    : ""}
+                  .
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -618,8 +781,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
             </button>
           </form>
           <ul className="space-y-2">
-            {assistants.map((a) => {
-              const name = typeof a === "string" ? a : a.name;
+            {Array.from(
+              new Set(
+                assistants.map((a) => (typeof a === "string" ? a : a.name)),
+              ),
+            ).map((name) => {
               return (
                 <li
                   key={name}
@@ -815,6 +981,12 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
       {is_assistants_manager_open && (
         <AssistantsManager
           onClose={() => set_is_assistants_manager_open(false)}
+        />
+      )}
+
+      {is_archive_sync_open && (
+        <LocalArchiveSyncModal
+          onClose={() => set_is_archive_sync_open(false)}
         />
       )}
 

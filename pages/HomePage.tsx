@@ -1546,16 +1546,15 @@ const HomePage: React.FC<HomePageProps> = ({
                   className="p-1 border rounded bg-white text-sm focus:ring-blue-500 focus:border-blue-500"
                   autoFocus
                 >
-                  {" "}
-                  {assistants.map((a) => {
-                    const name = typeof a === "string" ? a : a.name;
-                    return (
-                      <option key={name} value={name}>
-                        {" "}
-                        {name}{" "}
-                      </option>
-                    );
-                  })}{" "}
+                  {Array.from(
+                    new Set(
+                      assistants.map((a) => (typeof a === "string" ? a : a.name)),
+                    ),
+                  ).map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
                 </select>
               ) : (
                 <span
@@ -2318,14 +2317,15 @@ const HomePage: React.FC<HomePageProps> = ({
                     onChange={handle_appointment_form_change}
                     className="mt-1 w-full p-2 border rounded"
                   >
-                    {assistants.map((a) => {
-                      const name = typeof a === "string" ? a : a.name;
-                      return (
-                        <option key={name} value={name}>
-                          {name}
-                        </option>
-                      );
-                    })}
+                    {Array.from(
+                      new Set(
+                        assistants.map((a) => (typeof a === "string" ? a : a.name)),
+                      ),
+                    ).map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -2596,14 +2596,17 @@ const HomePage: React.FC<HomePageProps> = ({
                   className="w-full p-2 border rounded mt-1"
                 >
                   <option value="بدون تخصيص">بدون تخصيص</option>
-                  {assistants.map((a) => {
-                    const name = typeof a === "string" ? a : a.name;
-                    return (
+                  {Array.from(
+                    new Set(
+                      assistants.map((a) => (typeof a === "string" ? a : a.name)),
+                    ),
+                  )
+                    .filter((name) => name !== "بدون تخصيص")
+                    .map((name) => (
                       <option key={name} value={name}>
                         {name}
                       </option>
-                    );
-                  })}
+                    ))}
                 </select>
               </div>
 

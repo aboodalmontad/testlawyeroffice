@@ -991,7 +991,10 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
           ].map((option) => (
             <button
               key={option.value}
-              onClick={() => set_sort_option(option.value as any)}
+              onClick={() => {
+                set_sort_option(option.value as any);
+                localStorage.setItem("clients_sort_option", option.value);
+              }}
               className={`px-3 min-h-[34px] py-1 text-xs rounded-full border transition-colors whitespace-nowrap shrink-0 ${
                 sort_option === option.value
                   ? "bg-blue-600 text-white border-blue-600"
@@ -1555,14 +1558,17 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                       onChange={handle_form_change}
                       className="w-full p-2 border rounded"
                     >
-                      {assistants.map((a) => {
-                        const name = typeof a === "string" ? a : a.name;
-                        return (
-                          <option key={name} value={name}>
-                            {name}
-                          </option>
-                        );
-                      })}
+                      {Array.from(
+                        new Set(
+                          assistants.map((a) =>
+                            typeof a === "string" ? a : a.name,
+                          ),
+                        ),
+                      ).map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </>

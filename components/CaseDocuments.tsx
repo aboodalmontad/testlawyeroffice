@@ -20,6 +20,7 @@ import {
   MagnifyingGlassMinusIcon,
   ArrowsPointingOutIcon,
   ArrowTopRightOnSquareIcon,
+  PencilIcon,
 } from "./icons";
 import { renderAsync } from "docx-preview";
 
@@ -75,7 +76,8 @@ const FilePreview: React.FC<{
   doc: CaseDocument;
   onPreview: (doc: CaseDocument) => void;
   onDelete: (doc: CaseDocument) => void;
-}> = ({ doc, onPreview, onDelete }) => {
+  onReplace: (doc: CaseDocument) => void;
+}> = ({ doc, onPreview, onDelete, onReplace }) => {
   const [thumbnailUrl, setThumbnailUrl] = React.useState<string | null>(null);
   const [isLoadingThumbnail, setIsLoadingThumbnail] = React.useState(false);
   const { get_document_file } = useData();
@@ -118,12 +120,23 @@ const FilePreview: React.FC<{
 
   return (
     <div className="relative group border rounded-lg overflow-hidden bg-gray-50 flex flex-col aspect-w-1 aspect-h-1">
-      <div className="absolute top-2 right-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className="absolute top-2 right-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onReplace(doc);
+          }}
+          title="تحديث ملف الوثيقة"
+          className="p-1.5 bg-blue-600 text-white rounded-full hover:bg-blue-700 shadow-md"
+        >
+          <PencilIcon className="w-4 h-4" />
+        </button>
         <button
           onClick={(e) => {
             e.stopPropagation();
             onDelete(doc);
           }}
+          title="حذف الوثيقة"
           className="p-1.5 bg-red-500 text-white rounded-full hover:bg-red-600 shadow-md"
         >
           <TrashIcon className="w-4 h-4" />
@@ -960,7 +973,9 @@ const DocumentScannerModal: React.FC<{
       canvasRef.current.toBlob(
         (blob) => {
           if (blob) {
-            const fileName = ` وثيقة-${new Date().toISOString().slice(0, 10)}.jpeg`;
+            const now = new Date();
+            const stamp = `${now.toISOString().slice(0, 10)}_${String(now.getHours()).padStart(2, "0")}-${String(now.getMinutes()).padStart(2, "0")}-${String(now.getSeconds()).padStart(2, "0")}`;
+            const fileName = `وثيقة-${stamp}.jpeg`;
             const file = new File([blob], fileName, { type: "image/jpeg" });
             onCapture(file);
           }
@@ -1416,13 +1431,21 @@ const DocumentScannerModal: React.FC<{
 };
 
 const CaseDocuments: React.FC<CaseDocumentsProps> = ({ caseId }) => {
-  const { documents, add_documents, delete_document, get_document_file } =
-    useData();
+  const {
+    documents,
+    add_documents,
+    update_document_file,
+    delete_document,
+    get_document_file,
+  } = useData();
   const { showFeedback, confirm } = useFeedback();
   const [previewDoc, setPreviewDoc] = React.useState<CaseDocument | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
   const [isCameraOpen, setIsCameraOpen] = React.useState(false);
+  const [replaceTargetDoc, setReplaceTargetDoc] =
+    React.useState<CaseDocument | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const replaceFileInputRef = React.useRef<HTMLInputElement>(null);
 
   const caseDocuments = React.useMemo(
     () =>
@@ -1500,8 +1523,34 @@ const CaseDocuments: React.FC<CaseDocumentsProps> = ({ caseId }) => {
     setPreviewDoc(doc);
   };
 
+  const handleTriggerReplace = (doc: CaseDocument) => {
+    setReplaceTargetDoc(doc);
+    replaceFileInputRef.current?.click();
+  };
+
+  const handleReplaceFileChange = async (files: FileList | null) => {
+    if (!replaceTargetDoc || !files || files.length === 0) return;
+    try {
+      await update_document_file(replaceTargetDoc.id, files[0]);
+      showFeedback(`تم تحديث الوثيقة "${files[0].name}" بنجاح.`, "success");
+    } catch (err: any) {
+      showFeedback(`فشل تحديث الوثيقة: ${err.message}`, "error");
+    } finally {
+      setReplaceTargetDoc(null);
+      if (replaceFileInputRef.current) {
+        replaceFileInputRef.current.value = "";
+      }
+    }
+  };
+
   return (
     <div className="space-y-4">
+      <input
+        type="file"
+        className="hidden"
+        ref={replaceFileInputRef}
+        onChange={(e) => handleReplaceFileChange(e.target.files)}
+      />
       <div className="flex flex-col sm:flex-row gap-4">
         <input
           type="file"
@@ -1549,6 +1598,7 @@ const CaseDocuments: React.FC<CaseDocumentsProps> = ({ caseId }) => {
               doc={doc}
               onPreview={handlePreview}
               onDelete={openDeleteModal}
+              onReplace={handleTriggerReplace}
             />
           ))}
         </div>

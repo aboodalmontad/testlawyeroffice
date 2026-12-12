@@ -43,9 +43,33 @@ import {
   DELETED_IDS_STORE_NAME,
   DOCS_FILES_STORE_NAME,
 } from "../utils/db";
+import {
+  BrowserFsaArchiveAdapter,
+  IndexedDbArchiveStateStore,
+  buildCaseArchiveFolderName,
+  isEmbeddedIframe,
+  isFileSystemAccessSupported,
+  loadArchiveDirectoryHandle,
+  runWithArchiveSyncLock,
+} from "../utils/localArchiveAdapter";
+import { runLocalArchiveSync } from "../utils/localArchiveSyncEngine";
+import type {
+  AppDocumentBridge,
+  ArchiveSyncSummary,
+} from "../utils/localArchiveTypes";
+
+export type AutoArchiveSyncStatus =
+  | "idle"
+  | "syncing"
+  | "synced"
+  | "needs_permission"
+  | "needs_confirmation"
+  | "conflict"
+  | "error"
+  | "unsupported";
 
 export const APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
-export const APP_VERSION = "12-11-2026";
+export const APP_VERSION = "12-12-2026";
 export const get_app_data_key = (user_id: string | null) =>
   user_id ? `${APP_DATA_KEY_PREFIX}_${user_id}` : APP_DATA_KEY_PREFIX;
 
@@ -323,15 +347,23 @@ const migrate_data = (old_data: any): AppData => {
       []
     ).map(migrate_accounting),
     invoices: (old_data.invoices || []).map(migrate_invoice),
-    assistants: (old_data.assistants || [...default_assistants]).map(
-      (a: any) => {
-        if (typeof a === "string") return a;
-        if (typeof a === "object" && a !== null) {
-          // If it's an object from Supabase, keep it as is (it will have name and user_id)
-          return a;
-        }
-        return "بدون اسم";
-      },
+    assistants: Array.from(
+      (old_data.assistants || [...default_assistants])
+        .reduce((acc: Map<string, any>, a: any) => {
+          const item =
+            typeof a === "string"
+              ? a
+              : typeof a === "object" && a !== null
+                ? a
+                : "بدون اسم";
+          const name = typeof item === "string" ? item : String(item.name || "بدون اسم");
+          const existing = acc.get(name);
+          if (!existing || (typeof existing === "string" && typeof item === "object")) {
+            acc.set(name, item);
+          }
+          return acc;
+        }, new Map<string, any>())
+        .values(),
     ),
     documents: (old_data.documents || []).map(migrate_document),
     profiles: (old_data.profiles || []).map(migrate_profile),
@@ -466,7 +498,7 @@ export const useSupabaseData = (
               if ('caches' in window) {
                   const cacheNames = await caches.keys();
                   for (let name of cacheNames) {
-                      if (name !== 'lawyer-app-cache-v2026-11-12') { // Keep specific versions if needed, or clear all
+                      if (name !== 'lawyer-app-cache-v2026-12-12') { // Keep specific versions if needed, or clear all
                           await caches.delete(name);
                       }
                   }
@@ -536,20 +568,30 @@ export const useSupabaseData = (
       site_finances: data.site_finances.filter(
         (f) => f.user_id === target_user_id,
       ),
-      assistants: data.assistants.filter((a: any) => {
-        // If it's a string, only keep default system dropdown item
-        if (typeof a === "string") {
-          return a === "بدون تخصيص";
-        }
-        // If assistants are objects with user_id, explicitly filter them.
-        if (typeof a === "object" && a !== null && "user_id" in a) {
-          if (is_admin && !admin_viewing_user_id) {
-            return a.user_id === user?.id;
-          }
-          return a.user_id === target_user_id;
-        }
-        return false;
-      }),
+      assistants: Array.from(
+        data.assistants
+          .filter((a: any) => {
+            if (typeof a === "string") {
+              return a === "بدون تخصيص";
+            }
+            if (typeof a === "object" && a !== null && "user_id" in a) {
+              if (is_admin && !admin_viewing_user_id) {
+                return a.user_id === user?.id;
+              }
+              return a.user_id === target_user_id;
+            }
+            return false;
+          })
+          .reduce((acc: Map<string, any>, a: any) => {
+            const name = typeof a === "string" ? a : String(a.name || "بدون اسم");
+            const existing = acc.get(name);
+            if (!existing || (typeof existing === "string" && typeof a === "object")) {
+              acc.set(name, a);
+            }
+            return acc;
+          }, new Map<string, any>())
+          .values(),
+      ),
     };
   }, [data, is_admin, admin_viewing_user_id, user?.id]);
 
@@ -688,6 +730,24 @@ export const useSupabaseData = (
     return true;
   });
 
+  const [is_auto_archive_sync_enabled, set_auto_archive_sync_enabled_state] =
+    React.useState<boolean>(() => {
+      try {
+        const saved = localStorage.getItem("is_auto_archive_sync_enabled");
+        if (saved !== null) return JSON.parse(saved);
+      } catch (e) {}
+      return false;
+    });
+
+  const [auto_archive_sync_status, set_auto_archive_sync_status] =
+    React.useState<AutoArchiveSyncStatus>("idle");
+  const [auto_archive_folder_name, set_auto_archive_folder_name] =
+    React.useState<string | null>(null);
+  const [last_auto_archive_sync_at, set_last_auto_archive_sync_at] =
+    React.useState<string | null>(null);
+  const [last_auto_archive_sync_summary, set_last_auto_archive_sync_summary] =
+    React.useState<ArchiveSyncSummary | null>(null);
+
   const [is_auto_backup_enabled, set_auto_backup_enabled_state] = React.useState<boolean>(() => {
     try {
       const saved = localStorage.getItem("is_auto_backup_enabled");
@@ -713,6 +773,12 @@ export const useSupabaseData = (
       const syncKey = `is_auto_sync_enabled_${user.id}`;
       const syncSaved = localStorage.getItem(syncKey);
       if (syncSaved !== null) set_auto_sync_enabled_state(JSON.parse(syncSaved));
+
+      const archiveSyncKey = `is_auto_archive_sync_enabled_${user.id}`;
+      const archiveSyncSaved = localStorage.getItem(archiveSyncKey);
+      if (archiveSyncSaved !== null) {
+        set_auto_archive_sync_enabled_state(JSON.parse(archiveSyncSaved));
+      }
 
       const backupKey = `is_auto_backup_enabled_${user.id}`;
       const backupSaved = localStorage.getItem(backupKey);
@@ -902,6 +968,27 @@ export const useSupabaseData = (
         }
       } catch (e) {
         console.error("Error persisting auto sync setting:", e);
+      }
+    },
+    [user?.id],
+  );
+
+  const set_auto_archive_sync_enabled = React.useCallback(
+    (enabled: boolean) => {
+      set_auto_archive_sync_enabled_state(enabled);
+      try {
+        localStorage.setItem(
+          "is_auto_archive_sync_enabled",
+          JSON.stringify(enabled),
+        );
+        if (user?.id) {
+          localStorage.setItem(
+            `is_auto_archive_sync_enabled_${user.id}`,
+            JSON.stringify(enabled),
+          );
+        }
+      } catch (e) {
+        console.error("Error persisting auto archive sync setting:", e);
       }
     },
     [user?.id],
@@ -1349,8 +1436,12 @@ export const useSupabaseData = (
   }, []);
 
   const delete_document = React.useCallback(
-    async (doc: CaseDocument | string) => {
+    async (doc: CaseDocument | string, options?: { localOnly?: boolean }) => {
       const id = typeof doc === "string" ? doc : doc.id;
+      const targetDoc =
+        typeof doc === "string"
+          ? data_ref.current.documents.find((d) => d.id === id)
+          : doc;
 
       // Delete from local IndexedDB immediately
       try {
@@ -1360,71 +1451,554 @@ export const useSupabaseData = (
         console.error("Failed to delete local document file:", e);
       }
 
-      set_full_data((prev) => {
-        const document = prev.documents.find((d) => d.id === id);
-        if (document) {
-          set_deleted_ids((p) => ({
-            ...p,
-            documents: [...p.documents, id],
-            document_paths: [...p.document_paths, document.storage_path],
-          }));
-        }
-        return {
+      if (options?.localOnly) {
+        // Isolate local-archive deletions from Supabase cloud state & sync queue
+        set_data((prev) => ({
           ...prev,
           documents: prev.documents.filter((d) => d.id !== id),
-        };
-      });
+        }));
+        return;
+      }
+
+      if (targetDoc) {
+        set_deleted_ids((p) => ({
+          ...p,
+          documents: p.documents.includes(id)
+            ? p.documents
+            : [...p.documents, id],
+          document_paths:
+            targetDoc.storage_path &&
+            !p.document_paths.includes(targetDoc.storage_path)
+              ? [...p.document_paths, targetDoc.storage_path]
+              : p.document_paths,
+        }));
+      }
+
+      set_full_data((prev) => ({
+        ...prev,
+        documents: prev.documents.filter((d) => d.id !== id),
+      }));
     },
     [set_full_data],
   );
 
   const add_documents = React.useCallback(
-    async (case_id: string, files: FileList | CaseDocument[]) => {
-      if (files instanceof FileList) {
+    async (
+      case_id: string,
+      files: FileList | File[] | CaseDocument[],
+      options?: { localOnly?: boolean },
+    ): Promise<CaseDocument[]> => {
+      const isFileList =
+        typeof FileList !== "undefined" && files instanceof FileList;
+      const isFileArray =
+        Array.isArray(files) && files.length > 0 && files[0] instanceof File;
+
+      if (isFileList || isFileArray) {
+        const fileItems = isFileList
+          ? Array.from(files as FileList)
+          : (files as File[]);
         const new_docs: CaseDocument[] = [];
-        for (let i = 0; i < files.length; i++) {
-          const file = files[i];
+        const db = await get_db();
+        const isLocalOnly = Boolean(options?.localOnly);
+
+        for (let i = 0; i < fileItems.length; i++) {
+          const file = fileItems[i];
           const id = generateId("doc");
           const extension = file.name.includes(".")
             ? file.name.split(".").pop()
             : "";
-          const storage_path = `${effective_user_id}/${case_id}/${id}${extension ? "." + extension : ""}`;
+          const storage_path = isLocalOnly
+            ? ""
+            : `${effective_user_id}/${case_id}/${id}${extension ? "." + extension : ""}`;
 
-          // If file is larger than 5MB, mark as local-only error state to avoid cloud storage limits
-          const is_oversized = file.size > 5 * 1024 * 1024;
+          // If file is larger than 5MB, mark as local-only error state for cloud sync (never for local archive)
+          const is_oversized = !isLocalOnly && file.size > 5 * 1024 * 1024;
+          const nowIso = new Date().toISOString();
 
           const new_doc: CaseDocument = {
             id,
             case_id,
             user_id: effective_user_id || "",
             name: file.name,
-            type: file.type,
+            type: file.type || "application/octet-stream",
             size: file.size,
-            added_at: new Date().toISOString(),
+            added_at: nowIso,
             storage_path,
-            local_state: is_oversized ? "error" : "pending_upload",
-            updated_at: new Date().toISOString(),
+            local_state: isLocalOnly
+              ? "synced"
+              : is_oversized
+                ? "error"
+                : "pending_upload",
+            updated_at: nowIso,
           };
 
-          // Save file to IndexedDB for later upload
-          const db = await get_db();
+          // Save file binary to local IndexedDB
           await db.put(DOCS_FILES_STORE_NAME, file, id);
 
           new_docs.push(new_doc);
         }
-        set_full_data((prev) => ({
-          ...prev,
-          documents: [...prev.documents, ...new_docs],
-        }));
+
+        if (isLocalOnly) {
+          set_data((prev) => ({
+            ...prev,
+            documents: [...prev.documents, ...new_docs],
+          }));
+        } else {
+          set_full_data((prev) => ({
+            ...prev,
+            documents: [...prev.documents, ...new_docs],
+          }));
+        }
+        return new_docs;
       } else {
-        set_full_data((prev) => ({
-          ...prev,
-          documents: [...prev.documents, ...files],
-        }));
+        const docList = files as CaseDocument[];
+        if (options?.localOnly) {
+          set_data((prev) => ({
+            ...prev,
+            documents: [...prev.documents, ...docList],
+          }));
+        } else {
+          set_full_data((prev) => ({
+            ...prev,
+            documents: [...prev.documents, ...docList],
+          }));
+        }
+        return docList;
       }
     },
     [effective_user_id, set_full_data],
   );
+
+  const update_document_file = React.useCallback(
+    async (
+      doc_id: string,
+      file: File,
+      options?: { localOnly?: boolean },
+    ): Promise<CaseDocument | null> => {
+      const db = await get_db();
+      await db.put(DOCS_FILES_STORE_NAME, file, doc_id);
+      const nowIso = new Date().toISOString();
+      const isLocalOnly = Boolean(options?.localOnly);
+      const is_oversized = !isLocalOnly && file.size > 5 * 1024 * 1024;
+      let updatedDoc: CaseDocument | null = null;
+
+      const applyUpdate = (prev: AppData) => ({
+        ...prev,
+        documents: prev.documents.map((d) => {
+          if (d.id !== doc_id) return d;
+          updatedDoc = {
+            ...d,
+            name: file.name || d.name,
+            type: file.type || d.type || "application/octet-stream",
+            size: file.size,
+            local_state: isLocalOnly
+              ? "synced"
+              : is_oversized
+                ? "error"
+                : "pending_upload",
+            updated_at: nowIso,
+          };
+          return updatedDoc;
+        }),
+      });
+
+      if (isLocalOnly) {
+        set_data(applyUpdate);
+      } else {
+        set_full_data(applyUpdate);
+      }
+
+      if (!updatedDoc) {
+        const existing = data_ref.current.documents.find((d) => d.id === doc_id);
+        if (existing) {
+          updatedDoc = {
+            ...existing,
+            name: file.name || existing.name,
+            type: file.type || existing.type || "application/octet-stream",
+            size: file.size,
+            local_state: isLocalOnly
+              ? "synced"
+              : is_oversized
+                ? "error"
+                : "pending_upload",
+            updated_at: nowIso,
+          };
+        }
+      }
+
+      return updatedDoc;
+    },
+    [set_full_data],
+  );
+
+  const move_document = React.useCallback(
+    async (
+      doc_id: string,
+      target_case_id: string,
+      file?: File,
+      options?: { localOnly?: boolean },
+    ): Promise<CaseDocument | null> => {
+      if (file) {
+        const db = await get_db();
+        await db.put(DOCS_FILES_STORE_NAME, file, doc_id);
+      }
+      const nowIso = new Date().toISOString();
+      const isLocalOnly = Boolean(options?.localOnly);
+      let movedDoc: CaseDocument | null = null;
+
+      const applyMove = (prev: AppData) => ({
+        ...prev,
+        documents: prev.documents.map((d) => {
+          if (d.id !== doc_id) return d;
+          movedDoc = {
+            ...d,
+            case_id: target_case_id,
+            name: file?.name || d.name,
+            type: file?.type || d.type || "application/octet-stream",
+            size: file ? file.size : d.size,
+            local_state: isLocalOnly ? "synced" : d.local_state,
+            updated_at: nowIso,
+          };
+          return movedDoc;
+        }),
+      });
+
+      if (isLocalOnly) {
+        set_data(applyMove);
+      } else {
+        set_full_data(applyMove);
+      }
+
+      if (!movedDoc) {
+        const existing = data_ref.current.documents.find((d) => d.id === doc_id);
+        if (existing) {
+          movedDoc = {
+            ...existing,
+            case_id: target_case_id,
+            name: file?.name || existing.name,
+            type: file?.type || existing.type || "application/octet-stream",
+            size: file ? file.size : existing.size,
+            local_state: isLocalOnly ? "synced" : existing.local_state,
+            updated_at: nowIso,
+          };
+        }
+      }
+
+      return movedDoc;
+    },
+    [set_full_data],
+  );
+
+  const data_ref = React.useRef(data);
+  data_ref.current = data;
+  const filtered_data_ref = React.useRef(filtered_data);
+  filtered_data_ref.current = filtered_data;
+  const deleted_ids_ref = React.useRef(deleted_ids);
+  deleted_ids_ref.current = deleted_ids;
+  const is_data_loading_ref = React.useRef(is_data_loading);
+  is_data_loading_ref.current = is_data_loading;
+  const is_archive_mutating_ref = React.useRef(false);
+  const suppress_auto_archive_until_ref = React.useRef(0);
+
+  const notify_archive_sync_completed = React.useCallback(
+    (summary: ArchiveSyncSummary | null, folderName?: string | null) => {
+      if (folderName !== undefined) {
+        set_auto_archive_folder_name(folderName);
+      }
+      set_last_auto_archive_sync_summary(summary);
+      if (!summary) {
+        if (folderName === null) {
+          set_auto_archive_sync_status("idle");
+        }
+        return;
+      }
+      set_last_auto_archive_sync_at(
+        summary.completedAt || new Date().toISOString(),
+      );
+      if (summary.abortedReason || summary.failedCount > 0) {
+        set_auto_archive_sync_status("error");
+      } else if (
+        summary.needsDeletionConfirmation ||
+        (summary.pendingDeletions && summary.pendingDeletions.length > 0)
+      ) {
+        set_auto_archive_sync_status("needs_confirmation");
+      } else if (summary.conflictCount > 0) {
+        set_auto_archive_sync_status("conflict");
+      } else {
+        set_auto_archive_sync_status("synced");
+      }
+    },
+    [],
+  );
+
+  const trigger_auto_archive_sync = React.useCallback(
+    async (options?: {
+      requestPermissionIfNeeded?: boolean;
+    }): Promise<ArchiveSyncSummary | null> => {
+      if (admin_viewing_user_id || is_data_loading_ref.current) {
+        return null;
+      }
+
+      if (!isFileSystemAccessSupported() || isEmbeddedIframe()) {
+        set_auto_archive_sync_status("unsupported");
+        return null;
+      }
+
+      const officeKey = effective_user_id || "local";
+      const savedHandle = await loadArchiveDirectoryHandle(officeKey);
+      if (!savedHandle) {
+        set_auto_archive_folder_name(null);
+        set_auto_archive_sync_status("idle");
+        return null;
+      }
+
+      set_auto_archive_folder_name(savedHandle.name);
+      const adapter = new BrowserFsaArchiveAdapter(savedHandle);
+      let perm = await adapter.checkPermission("readwrite");
+      if (perm !== "granted" && options?.requestPermissionIfNeeded) {
+        perm = await adapter.requestPermission("readwrite");
+      }
+      if (perm !== "granted") {
+        set_auto_archive_sync_status("needs_permission");
+        return null;
+      }
+
+      const lockOutcome = await runWithArchiveSyncLock(officeKey, async () => {
+        set_auto_archive_sync_status("syncing");
+        is_archive_mutating_ref.current = true;
+        try {
+          let docsShadow: CaseDocument[] = [...filtered_data_ref.current.documents];
+          const deletedShadow = [...(deleted_ids_ref.current?.documents || [])];
+
+          const appBridge: AppDocumentBridge = {
+            getClients: () => filtered_data_ref.current.clients,
+            getDocuments: () => docsShadow,
+            getDeletedDocIds: () => deletedShadow,
+            getDocumentFile: async (docId: string) => {
+              // Local-only read: NEVER re-download files from Supabase cloud during archive sync
+              return await get_document_file(docId);
+            },
+            addDocumentFromDisk: async (caseId: string, file: File) => {
+              const created = await add_documents(caseId, [file], {
+                localOnly: true,
+              });
+              const first = created[0];
+              if (!first) {
+                throw new Error("فشل إنشاء سجل الوثيقة داخل التطبيق.");
+              }
+              docsShadow = [...docsShadow, first];
+              return first;
+            },
+            updateDocumentFromDisk: async (docId: string, file: File) => {
+              const updated = await update_document_file(docId, file, {
+                localOnly: true,
+              });
+              if (updated) {
+                docsShadow = docsShadow.map((d) =>
+                  d.id === docId ? updated : d,
+                );
+              }
+              return updated;
+            },
+            moveOrRenameDocumentInApp: async (
+              docId: string,
+              targetCaseId: string,
+              file?: File,
+            ) => {
+              const moved = await move_document(docId, targetCaseId, file, {
+                localOnly: true,
+              });
+              if (moved) {
+                docsShadow = docsShadow.map((d) => (d.id === docId ? moved : d));
+              }
+              return moved;
+            },
+            deleteDocumentFromApp: async (doc: CaseDocument) => {
+              await delete_document(doc, { localOnly: true });
+              docsShadow = docsShadow.filter((d) => d.id !== doc.id);
+              if (!deletedShadow.includes(doc.id)) {
+                deletedShadow.push(doc.id);
+              }
+            },
+          };
+
+          const stateStore = new IndexedDbArchiveStateStore(officeKey);
+          const result = await runLocalArchiveSync({
+            adapter,
+            appBridge,
+            stateStore,
+            isAppDataLoading: is_data_loading_ref.current,
+            resumeIfPending: true,
+            confirmDeletions: true,
+          });
+          notify_archive_sync_completed(result, savedHandle.name);
+          return result;
+        } catch (err) {
+          console.error("Automatic archive sync failed:", err);
+          set_auto_archive_sync_status("error");
+          return null;
+        } finally {
+          suppress_auto_archive_until_ref.current = Date.now() + 1800;
+          is_archive_mutating_ref.current = false;
+        }
+      });
+
+      return lockOutcome.skipped ? null : lockOutcome.result;
+    },
+    [
+      admin_viewing_user_id,
+      effective_user_id,
+      get_document_file,
+      add_documents,
+      update_document_file,
+      move_document,
+      delete_document,
+      notify_archive_sync_completed,
+    ],
+  );
+
+  // Refresh saved archive folder name/permission state whenever office changes or auto-sync toggles
+  React.useEffect(() => {
+    let mounted = true;
+    const checkArchiveState = async () => {
+      if (!isFileSystemAccessSupported() || isEmbeddedIframe()) {
+        if (mounted) set_auto_archive_sync_status("unsupported");
+        return;
+      }
+      const officeKey = effective_user_id || "local";
+      const savedHandle = await loadArchiveDirectoryHandle(officeKey);
+      if (!mounted) return;
+      if (!savedHandle) {
+        set_auto_archive_folder_name(null);
+        set_auto_archive_sync_status("idle");
+        return;
+      }
+      set_auto_archive_folder_name(savedHandle.name);
+      const adapter = new BrowserFsaArchiveAdapter(savedHandle);
+      const perm = await adapter.checkPermission("readwrite");
+      if (!mounted) return;
+      if (perm !== "granted") {
+        set_auto_archive_sync_status("needs_permission");
+      } else {
+        set_auto_archive_sync_status((prev) =>
+          prev === "needs_permission" || prev === "unsupported" ? "idle" : prev,
+        );
+      }
+    };
+    checkArchiveState();
+    return () => {
+      mounted = false;
+    };
+  }, [effective_user_id, is_auto_archive_sync_enabled]);
+
+  // Signature of app documents & client/case folders for reactive auto-archive sync
+  const archive_watch_signature = React.useMemo(() => {
+    const folders = filtered_data.clients
+      .map(
+        (c) =>
+          `${c.id}:${c.name}[${(c.cases || []).map((cs) => `${cs.id}:${buildCaseArchiveFolderName(cs)}`).join(",")}]`,
+      )
+      .join("|");
+    const docs = filtered_data.documents
+      .map(
+        (d) =>
+          `${d.id}:${d.case_id}:${d.name}:${d.size}:${d.updated_at || ""}:${d.local_state || ""}`,
+      )
+      .join("|");
+    const deletedDocs = (deleted_ids.documents || []).join(",");
+    return `${folders}::${docs}::${deletedDocs}`;
+  }, [filtered_data.clients, filtered_data.documents, deleted_ids.documents]);
+
+  // Reactive sync when documents/cases change in the app (debounced)
+  React.useEffect(() => {
+    if (
+      !is_auto_archive_sync_enabled ||
+      is_data_loading ||
+      admin_viewing_user_id
+    ) {
+      return;
+    }
+    if (
+      is_archive_mutating_ref.current ||
+      Date.now() < suppress_auto_archive_until_ref.current
+    ) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      trigger_auto_archive_sync({ requestPermissionIfNeeded: false });
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [
+    is_auto_archive_sync_enabled,
+    is_data_loading,
+    admin_viewing_user_id,
+    archive_watch_signature,
+    trigger_auto_archive_sync,
+  ]);
+
+  // Periodic & window-focus sync to pick up manual file changes inside the local folder
+  React.useEffect(() => {
+    if (
+      !is_auto_archive_sync_enabled ||
+      is_data_loading ||
+      admin_viewing_user_id
+    ) {
+      return;
+    }
+
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSync = () => {
+      if (focusTimer) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        if (
+          typeof document === "undefined" ||
+          document.visibilityState === "visible"
+        ) {
+          trigger_auto_archive_sync({ requestPermissionIfNeeded: false });
+        }
+      }, 800);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        scheduleSync();
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      if (
+        typeof document === "undefined" ||
+        document.visibilityState === "visible"
+      ) {
+        trigger_auto_archive_sync({ requestPermissionIfNeeded: false });
+      }
+    }, 20000);
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", scheduleSync);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
+    }
+
+    return () => {
+      if (focusTimer) clearTimeout(focusTimer);
+      clearInterval(intervalId);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", scheduleSync);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
+      }
+    };
+  }, [
+    is_auto_archive_sync_enabled,
+    is_data_loading,
+    admin_viewing_user_id,
+    trigger_auto_archive_sync,
+  ]);
 
   const postpone_session = React.useCallback(
     (session_id: string, next_date: string, reason: string): string | null => {
@@ -1539,6 +2113,14 @@ export const useSupabaseData = (
     is_online: is_online,
     is_auto_sync_enabled: is_auto_sync_enabled,
     set_auto_sync_enabled: set_auto_sync_enabled,
+    is_auto_archive_sync_enabled,
+    set_auto_archive_sync_enabled,
+    auto_archive_sync_status,
+    auto_archive_folder_name,
+    last_auto_archive_sync_at,
+    last_auto_archive_sync_summary,
+    trigger_auto_archive_sync,
+    notify_archive_sync_completed,
     is_auto_backup_enabled: is_auto_backup_enabled,
     set_auto_backup_enabled: set_auto_backup_enabled,
     admin_tasks_layout: admin_tasks_layout,
@@ -1700,13 +2282,18 @@ export const useSupabaseData = (
           typeof assistants === "function"
             ? assistants(prev.assistants)
             : assistants;
-        // If we are adding a string, convert it to an object with user_id
-        const updated_assistants = next_assistants.map((a: any) => {
-          if (typeof a === "string") {
-            return { name: a, user_id: effective_user_id || "" };
+        const assistantMap = new Map<string, string | { name: string; user_id?: string }>();
+        for (const rawItem of next_assistants as any[]) {
+          const normalized: { name: string; user_id?: string } =
+            typeof rawItem === "string"
+              ? { name: rawItem, user_id: effective_user_id || "" }
+              : rawItem;
+          const name = String(normalized?.name || "بدون اسم");
+          if (!assistantMap.has(name)) {
+            assistantMap.set(name, normalized);
           }
-          return a;
-        });
+        }
+        const updated_assistants = Array.from(assistantMap.values());
         return { ...prev, assistants: updated_assistants };
       });
     },
@@ -2006,8 +2593,11 @@ export const useSupabaseData = (
     set_whatsapp_share_data,
     share_via_whatsapp,
     add_documents,
+    update_document_file,
+    move_document,
     download_document_file,
     get_document_file,
+    deleted_ids,
     postpone_session,
     toggle_case_hold: (case_id: string) => {
       let currentStatus: string = "active";
