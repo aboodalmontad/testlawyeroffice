@@ -50,7 +50,7 @@ interface Message {
 }
 
 const AiAssistant: React.FC = () => {
-  const { clients, admin_tasks, appointments, all_sessions } = useData();
+  const { clients, admin_tasks, all_sessions, permissions } = useData();
   const [isOpen, setIsOpen] = React.useState(false);
   const [input, setInput] = React.useState("");
   const [messages, setMessages] = React.useState<Message[]>([]);
@@ -65,24 +65,29 @@ const AiAssistant: React.FC = () => {
   }, [messages, isLoading]);
 
   const generateSystemContext = () => {
-    const client_summary = clients
-      .map((c) => `- ${c.name}: ${c.cases.length} قضايا`)
-      .join("\n");
-    const session_summary = all_sessions
-      .filter((s) => !is_before_today(s.date))
-      .slice(0, 5)
-      .map(
-        (s) =>
-          `- ${format_date(s.date)}: ${s.client_name} ضد ${s.opponent_name} (${s.court})`,
-      )
-      .join("\n");
-    const task_summary = admin_tasks
-      .filter((t) => !t.completed && (t.task_type || "admin") === "admin")
-      .slice(0, 5)
-      .map((t) => `- ${t.task} (${t.location})`)
-      .join("\n");
+    const client_summary =
+      permissions.can_view_clients && permissions.can_view_cases
+        ? clients.map((c) => `- ${c.name}: ${c.cases.length} قضايا`).join("\n")
+        : "غير مصرح بعرض بيانات الموكلين والقضايا";
+    const session_summary = permissions.can_view_sessions
+      ? all_sessions
+          .filter((s) => !is_before_today(s.date))
+          .slice(0, 5)
+          .map(
+            (s) =>
+              `- ${format_date(s.date)}: ${permissions.can_view_clients ? s.client_name : "موكل مقيد"}${permissions.can_view_cases && s.opponent_name ? ` ضد ${s.opponent_name}` : ""} (${s.court})`,
+          )
+          .join("\n")
+      : "غير مصرح بعرض الجلسات";
+    const task_summary = permissions.can_view_admin_tasks
+      ? admin_tasks
+          .filter((t) => !t.completed && (t.task_type || "admin") === "admin")
+          .slice(0, 5)
+          .map((t) => `- ${t.task} (${t.location})`)
+          .join("\n")
+      : "غير مصرح بعرض المهام";
 
-    return `أنت مساعد قانوني ذكي لمكتب محامي. لديك الصلاحية للاطلاع على البيانات التالية للمكتب:
+    return `أنت مساعد قانوني ذكي لمكتب محامي. لديك الصلاحية للاطلاع على البيانات التالية للمكتب فقط:
 الموكلون:
 ${client_summary}
 
@@ -92,7 +97,7 @@ ${session_summary}
 المهام الإدارية المعلقة:
 ${task_summary}
 
-يرجى تقديم إجابات دقيقة ومهنية باللغة العربية. إذا سألك المستخدم عن بحث قانوني أو معلومة عامة، استخدم البحث في جوجل. إذا سألك عن الموكلين أو القضايا، اعتمد على البيانات المقدمة أعلاه.`;
+يرجى تقديم إجابات دقيقة ومهنية باللغة العربية. إذا سألك المستخدم عن بحث قانوني أو معلومة عامة، استخدم البحث في جوجل. إذا سألك عن الموكلين أو القضايا، اعتمد على البيانات المصرح بها أعلاه فقط.`;
   };
 
   const ensureApiKey = async () => {

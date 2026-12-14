@@ -42,6 +42,8 @@ import { useDebounce } from "../hooks/useDebounce";
 import { useData } from "../context/DataContext";
 import { useFeedback } from "../context/FeedbackContext";
 import TrialReminderBanner from "../components/TrialReminderBanner";
+import TasksSessionsViewToggle from "../components/TasksSessionsViewToggle";
+import { canAccessSpecificRecord } from "../utils/visibilityControl";
 
 // ... (Constants importanceMap, importanceMapAdminTasks, formatTime, and AppointmentsTable remain the same)
 const importance_map: { [key: string]: { text: string; className: string } } = {
@@ -306,6 +308,9 @@ const HomePage: React.FC<HomePageProps> = ({
     effective_user_id, // Use effective_user_id
     share_via_whatsapp,
     current_user_profile,
+    assistant_view_mode,
+    set_assistant_view_mode,
+    visibility_state,
   } = useData();
   const { confirm, showFeedback } = useFeedback();
 
@@ -406,6 +411,10 @@ const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handle_toggle_case_hold = (session: Session) => {
+    if (!permissions.can_edit_case || !visibility_state.canViewCases || !visibility_state.canViewClients) {
+      showFeedback("ليس لديك صلاحية تعديل حالة متابعة القضية.", "error");
+      return;
+    }
     const context = find_session_context(session.id);
     if (!context || !context.caseItem) {
       showFeedback("لم يتم العثور على بيانات القضية.", "error");
@@ -487,6 +496,10 @@ const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handle_navigate_to_case = (session: Session) => {
+    if (!visibility_state.canViewCases || !visibility_state.canViewClients) {
+      showFeedback("ليس لديك صلاحية الاطلاع على تفاصيل الموكلين والقضايا.", "error");
+      return;
+    }
     const context = find_session_context(session.id);
     if (context && context.client && context.caseItem && on_navigate_to_case) {
       on_navigate_to_case(context.client.id, context.caseItem.id);
@@ -496,6 +509,10 @@ const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handle_edit_session = (session: Session) => {
+    if (!permissions.can_edit_session) {
+      showFeedback("ليس لديك صلاحية تعديل الجلسات.", "error");
+      return;
+    }
     const context = find_session_context(session.id);
     if (context) {
       set_session_modal({
@@ -747,6 +764,18 @@ const HomePage: React.FC<HomePageProps> = ({
   const handle_toggle_task_complete = (id: string) => {
     const taskToToggle = admin_tasks.find((t) => t.id === id);
     if (!taskToToggle) return;
+    if (
+      !canAccessSpecificRecord({
+        table: "admin_tasks",
+        record: taskToToggle,
+        permissions,
+        profile: current_user_profile,
+        expectedOfficeOwnerId: effective_user_id,
+      })
+    ) {
+      showFeedback("ليس لديك صلاحية الوصول إلى هذه المهمة.", "error");
+      return;
+    }
 
     const newCompletedStatus = !taskToToggle.completed;
 
@@ -761,6 +790,10 @@ const HomePage: React.FC<HomePageProps> = ({
           : t,
       ),
     );
+
+    if (!visibility_state.canViewCases || !visibility_state.canViewClients) {
+      return;
+    }
 
     // Sync with CaseTask
     let foundCaseId = taskToToggle.case_id;
@@ -800,6 +833,10 @@ const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handle_assignee_change = (taskId: string, newAssignee: string) => {
+    if (!permissions.can_edit_admin_task || visibility_state.isManagerRestricted) {
+      set_editing_assignee_task_id(null);
+      return;
+    }
     set_admin_tasks((prevTasks) =>
       prevTasks.map((t) =>
         t.id === taskId
@@ -1173,22 +1210,26 @@ const HomePage: React.FC<HomePageProps> = ({
     event: React.MouseEvent,
     session: Session,
   ) => {
+    const canSeeDetails =
+      visibility_state.canViewCases && visibility_state.canViewClients;
     let client, caseItem, stage;
-    for (const c of clients) {
-      for (const cs of c.cases) {
-        const s = cs.stages.find((st) => st.id === session.stage_id);
-        if (s) {
-          client = c;
-          caseItem = cs;
-          stage = s;
-          break;
+    if (canSeeDetails) {
+      for (const c of clients) {
+        for (const cs of c.cases) {
+          const s = cs.stages.find((st) => st.id === session.stage_id);
+          if (s) {
+            client = c;
+            caseItem = cs;
+            stage = s;
+            break;
+          }
         }
+        if (stage) break;
       }
-      if (stage) break;
     }
     let description = "";
     let message = "";
-    if (client && caseItem && stage) {
+    if (canSeeDetails && client && caseItem && stage) {
       const details = [
         `*الموكل:* ${client.name}`,
         `*الخصم:* ${caseItem.opponent_name}`,
@@ -1213,10 +1254,16 @@ const HomePage: React.FC<HomePageProps> = ({
       description = `متابعة جلسة قضائية:\n- ${details.join("\n- ")}`;
       message = `*ملخص جلسة قضائية:*\n${details.join("\n")}`;
     } else {
-      description = `متابعة جلسة قضية (${session.client_name} ضد ${session.opponent_name}) يوم ${format_date(session.date)} في محكمة ${session.court} (أساس: ${session.case_number}).\nسبب التأجيل السابق: ${session.postponement_reason || "لا يوجد"}.\nالمكلف بالحضور: ${session.assignee}.`;
+      const safeClientLabel = visibility_state.canViewClients
+        ? session.client_name
+        : "موكل مقيد";
+      const safePartiesLine = session.opponent_name
+        ? `${safeClientLabel} ضد ${session.opponent_name}`
+        : safeClientLabel;
+      description = `متابعة جلسة قضائية (${safePartiesLine}) يوم ${format_date(session.date)} في محكمة ${session.court} (أساس: ${session.case_number}).\nسبب التأجيل السابق: ${session.postponement_reason || "لا يوجد"}.\nالمكلف بالحضور: ${session.assignee}.`;
       message = [
         `*جلسة قضائية:*`,
-        `*القضية:* ${session.client_name} ضد ${session.opponent_name}`,
+        `*القضية:* ${safePartiesLine}`,
         `*المحكمة:* ${session.court} (أساس: ${session.case_number})`,
         `*التاريخ:* ${format_date(session.date)}`,
         `*المسؤول:* ${session.assignee || "غير محدد"}`,
@@ -1224,15 +1271,18 @@ const HomePage: React.FC<HomePageProps> = ({
       ].join("\n");
     }
     const isCaseOnHold = (session as any).case_status === "on_hold" || caseItem?.status === "on_hold";
-    const menuItems: MenuItem[] = [
-      {
+    const menuItems: MenuItem[] = [];
+    if (canSeeDetails && on_navigate_to_case) {
+      menuItems.push({
         label: "الانتقال إلى تفاصيل القضية",
         icon: <FolderOpenIcon className="w-4 h-4 text-blue-600" />,
         onClick: () => {
           handle_navigate_to_case(session);
         },
-      },
-      {
+      });
+    }
+    if (canSeeDetails && permissions.can_edit_case) {
+      menuItems.push({
         label: isCaseOnHold ? "استئناف متابعة القضية" : "وقف المتابعة للقضية",
         icon: isCaseOnHold ? (
           <PlayCircleIcon className="w-4 h-4 text-emerald-600" />
@@ -1242,25 +1292,29 @@ const HomePage: React.FC<HomePageProps> = ({
         onClick: () => {
           handle_toggle_case_hold(session);
         },
-      },
-      {
+      });
+    }
+    if (permissions.can_add_admin_task) {
+      menuItems.push({
         label: "إرسال إلى المهام الإدارية",
         icon: <BuildingLibraryIcon className="w-4 h-4" />,
         onClick: () => {
           on_open_admin_task_modal({
             task: description,
-            assignee: session.assignee,
+            assignee: visibility_state.isManagerRestricted
+              ? current_user_profile?.full_name || session.assignee
+              : session.assignee,
           });
         },
+      });
+    }
+    menuItems.push({
+      label: "مشاركة عبر واتساب",
+      icon: <ShareIcon className="w-4 h-4" />,
+      onClick: () => {
+        share_via_whatsapp(message);
       },
-      {
-        label: "مشاركة عبر واتساب",
-        icon: <ShareIcon className="w-4 h-4" />,
-        onClick: () => {
-          share_via_whatsapp(message);
-        },
-      },
-    ];
+    });
     show_context_menu(event, menuItems);
   };
 
@@ -1428,10 +1482,15 @@ const HomePage: React.FC<HomePageProps> = ({
       cleanTaskText = cleanTaskText.replace(/<!--IMG:[\s\S]*?-->/g, "").trim();
     }
 
+    const canEditAssigneeInline =
+      active_task_tab === "pending" &&
+      Boolean(permissions.can_edit_admin_task) &&
+      !visibility_state.isManagerRestricted;
+
     return (
       <div
         key={task.id}
-        draggable={active_task_tab === "pending" || active_task_tab === "office_pending"}
+        draggable={(active_task_tab === "pending" || active_task_tab === "office_pending") && Boolean(permissions.can_edit_admin_task)}
         onDragStart={(e) => handle_drag_start(e, "task", task.id)}
         onDragEnd={handle_drag_end}
         onDragOver={(e) => {
@@ -1463,7 +1522,7 @@ const HomePage: React.FC<HomePageProps> = ({
         onTouchStart={(e) => handle_admin_task_touch_start(e, task)}
         onTouchEnd={handle_admin_task_touch_end}
         onTouchMove={handle_admin_task_touch_end}
-        className={`relative p-3 border rounded-lg transition-all duration-150 ${dragged_task_id.current === task.id ? "opacity-40 scale-95" : "opacity-100 scale-100"} ${task.completed ? "bg-green-50/70 border-green-200" : "bg-white border-gray-200 hover:bg-gray-50 hover:shadow-sm"} ${active_task_tab === "pending" || active_task_tab === "office_pending" ? "cursor-move" : ""}`}
+        className={`relative p-3 border rounded-lg transition-all duration-150 ${dragged_task_id.current === task.id ? "opacity-40 scale-95" : "opacity-100 scale-100"} ${task.completed ? "bg-green-50/70 border-green-200" : "bg-white border-gray-200 hover:bg-gray-50 hover:shadow-sm"} ${(active_task_tab === "pending" || active_task_tab === "office_pending") && permissions.can_edit_admin_task ? "cursor-move" : ""}`}
       >
         {drag_over_task_id === task.id && drop_position === "before" && (
           <div className="absolute top-0 left-0 right-0 h-1 bg-blue-500 rounded-full z-10"></div>
@@ -1491,7 +1550,7 @@ const HomePage: React.FC<HomePageProps> = ({
                 </span>
               )}
             </div>
-            {task.case_id && (
+            {task.case_id && visibility_state.canViewCases && visibility_state.canViewClients && (
               <div className="text-xs text-blue-800 bg-blue-100 rounded-full px-2 py-0.5 mt-1 flex items-center gap-1 w-fit font-medium">
                 <ScaleIcon className="w-3 h-3" />
                 <span>
@@ -1530,13 +1589,13 @@ const HomePage: React.FC<HomePageProps> = ({
             <div
               className="flex items-center gap-1.5"
               onClick={() =>
-                active_task_tab === "pending" &&
+                canEditAssigneeInline &&
                 set_editing_assignee_task_id(task.id)
               }
             >
               {" "}
               <UserIcon className="w-4 h-4 text-gray-400" />{" "}
-              {editing_assignee_task_id === task.id ? (
+              {canEditAssigneeInline && editing_assignee_task_id === task.id ? (
                 <select
                   value={task.assignee}
                   onChange={(e) =>
@@ -1559,7 +1618,7 @@ const HomePage: React.FC<HomePageProps> = ({
               ) : (
                 <span
                   className={
-                    active_task_tab === "pending"
+                    canEditAssigneeInline
                       ? "cursor-pointer hover:text-blue-600"
                       : ""
                   }
@@ -1682,8 +1741,16 @@ const HomePage: React.FC<HomePageProps> = ({
 
           <div className="lg:col-span-2 space-y-5 sm:space-y-6">
             <div id="print-section">
-              <div className="mb-3 sm:mb-4">
-                <h2 className="text-lg sm:text-2xl font-bold text-gray-800">{get_title()}</h2>
+              <div className="mb-3 sm:mb-4 flex flex-col gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <h2 className="text-lg sm:text-2xl font-bold text-gray-800">{get_title()}</h2>
+                  <TasksSessionsViewToggle
+                    context="agenda"
+                    viewMode={assistant_view_mode}
+                    visibilityState={visibility_state}
+                    onChange={set_assistant_view_mode}
+                  />
+                </div>
               </div>
               <div className="space-y-6">
                 {view_mode === "daily" && (
@@ -1692,35 +1759,45 @@ const HomePage: React.FC<HomePageProps> = ({
                       <h3 className="text-lg font-bold p-4 bg-gray-50 border-b">
                         جدول الجلسات
                       </h3>
-                      <SessionsTable
-                        sessions={daily_data.daily_sessions}
-                        onPostpone={
-                          permissions.can_postpone_session
-                            ? handle_postpone_session
-                            : undefined
-                        }
-                        onUpdate={
-                          permissions.can_edit_session
-                            ? handle_update_session
-                            : undefined
-                        }
-                        onEdit={
-                          permissions.can_edit_session
-                            ? handle_edit_session
-                            : undefined
-                        }
-                        onDecide={
-                          permissions.can_decide_session
-                            ? handle_open_decide_modal
-                            : undefined
-                        }
-                        assistants={assistants.map((a) =>
-                          typeof a === "string" ? a : a.name,
-                        )}
-                        allowPostponingPastSessions={true}
-                        onContextMenu={handle_session_context_menu}
-                        onNavigateToCase={handle_navigate_to_case}
-                      />
+                      {visibility_state.canViewSessions ? (
+                        <SessionsTable
+                          sessions={daily_data.daily_sessions}
+                          onPostpone={
+                            permissions.can_postpone_session
+                              ? handle_postpone_session
+                              : undefined
+                          }
+                          onUpdate={
+                            permissions.can_edit_session && visibility_state.canViewCases && visibility_state.canViewClients
+                              ? handle_update_session
+                              : undefined
+                          }
+                          onEdit={
+                            permissions.can_edit_session && visibility_state.canViewCases && visibility_state.canViewClients
+                              ? handle_edit_session
+                              : undefined
+                          }
+                          onDecide={
+                            permissions.can_decide_session && visibility_state.canViewCases && visibility_state.canViewClients
+                              ? handle_open_decide_modal
+                              : undefined
+                          }
+                          assistants={assistants.map((a) =>
+                            typeof a === "string" ? a : a.name,
+                          )}
+                          allowPostponingPastSessions={true}
+                          onContextMenu={handle_session_context_menu}
+                          onNavigateToCase={
+                            visibility_state.canViewCases && visibility_state.canViewClients
+                              ? handle_navigate_to_case
+                              : undefined
+                          }
+                        />
+                      ) : (
+                        <p className="p-6 text-center text-sm text-gray-500">
+                          ليس لديك صلاحية الاطلاع على الجلسات.
+                        </p>
+                      )}
                     </div>
                     <AppointmentsTable
                       appointments={daily_data.daily_appointments}
@@ -1728,8 +1805,7 @@ const HomePage: React.FC<HomePageProps> = ({
                         permissions.can_add_admin_task
                           ? handle_open_add_appointment_modal
                           : () => {}
-                      } // Using general task permission or add a new one for appointments
-                      // Note: Appointments currently don't have distinct permissions in the interface, using Admin Task ones as proxy or keep basic
+                      }
                       on_edit={
                         permissions.can_edit_admin_task
                           ? handle_open_edit_appointment_modal
@@ -1747,69 +1823,89 @@ const HomePage: React.FC<HomePageProps> = ({
                 )}
                 {view_mode === "unpostponed" && (
                   <div className="bg-white rounded-lg shadow overflow-hidden print:overflow-visible">
-                    <SessionsTable
-                      sessions={overdue_sessions}
-                      onPostpone={
-                        permissions.can_postpone_session
-                          ? handle_postpone_session
-                          : undefined
-                      }
-                      onUpdate={
-                        permissions.can_edit_session
-                          ? handle_update_session
-                          : undefined
-                      }
-                      onEdit={
-                        permissions.can_edit_session
-                          ? handle_edit_session
-                          : undefined
-                      }
-                      onDecide={
-                        permissions.can_decide_session
-                          ? handle_open_decide_modal
-                          : undefined
-                      }
-                      assistants={assistants.map((a) =>
-                        typeof a === "string" ? a : a.name,
-                      )}
-                      allowPostponingPastSessions={true}
-                      showSessionDate={true}
-                      onContextMenu={handle_session_context_menu}
-                      onNavigateToCase={handle_navigate_to_case}
-                    />
+                    {visibility_state.canViewSessions ? (
+                      <SessionsTable
+                        sessions={overdue_sessions}
+                        onPostpone={
+                          permissions.can_postpone_session
+                            ? handle_postpone_session
+                            : undefined
+                        }
+                        onUpdate={
+                          permissions.can_edit_session && visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_update_session
+                            : undefined
+                        }
+                        onEdit={
+                          permissions.can_edit_session && visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_edit_session
+                            : undefined
+                        }
+                        onDecide={
+                          permissions.can_decide_session && visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_open_decide_modal
+                            : undefined
+                        }
+                        assistants={assistants.map((a) =>
+                          typeof a === "string" ? a : a.name,
+                        )}
+                        allowPostponingPastSessions={true}
+                        showSessionDate={true}
+                        onContextMenu={handle_session_context_menu}
+                        onNavigateToCase={
+                          visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_navigate_to_case
+                            : undefined
+                        }
+                      />
+                    ) : (
+                      <p className="p-6 text-center text-sm text-gray-500">
+                        ليس لديك صلاحية الاطلاع على الجلسات.
+                      </p>
+                    )}
                   </div>
                 )}
                 {view_mode === "upcoming" && (
                   <div className="bg-white rounded-lg shadow overflow-hidden print:overflow-visible">
-                    <SessionsTable
-                      sessions={upcoming_sessions}
-                      onPostpone={
-                        permissions.can_postpone_session
-                          ? handle_postpone_session
-                          : undefined
-                      }
-                      onUpdate={
-                        permissions.can_edit_session
-                          ? handle_update_session
-                          : undefined
-                      }
-                      onEdit={
-                        permissions.can_edit_session
-                          ? handle_edit_session
-                          : undefined
-                      }
-                      onDecide={
-                        permissions.can_decide_session
-                          ? handle_open_decide_modal
-                          : undefined
-                      }
-                      assistants={assistants.map((a) =>
-                        typeof a === "string" ? a : a.name,
-                      )}
-                      showSessionDate={true}
-                      onContextMenu={handle_session_context_menu}
-                      onNavigateToCase={handle_navigate_to_case}
-                    />
+                    {visibility_state.canViewSessions ? (
+                      <SessionsTable
+                        sessions={upcoming_sessions}
+                        onPostpone={
+                          permissions.can_postpone_session
+                            ? handle_postpone_session
+                            : undefined
+                        }
+                        onUpdate={
+                          permissions.can_edit_session && visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_update_session
+                            : undefined
+                        }
+                        onEdit={
+                          permissions.can_edit_session && visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_edit_session
+                            : undefined
+                        }
+                        onDecide={
+                          permissions.can_decide_session && visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_open_decide_modal
+                            : undefined
+                        }
+                        assistants={assistants.map((a) =>
+                          typeof a === "string" ? a : a.name,
+                        )}
+                        showSessionDate={true}
+                        onContextMenu={handle_session_context_menu}
+                        onNavigateToCase={
+                          visibility_state.canViewCases && visibility_state.canViewClients
+                            ? handle_navigate_to_case
+                            : undefined
+                        }
+                      />
+                    ) : (
+                      <p className="p-6 text-center text-sm text-gray-500">
+                        ليس لديك صلاحية الاطلاع على الجلسات.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1818,7 +1914,16 @@ const HomePage: React.FC<HomePageProps> = ({
         </div>
       )}
 
-      {main_view === "admin_tasks" && (
+      {main_view === "admin_tasks" && !visibility_state.canViewTasks && (
+        <div className="bg-white p-8 rounded-lg shadow text-center space-y-2 no-print">
+          <h2 className="text-lg font-bold text-gray-800">المهام</h2>
+          <p className="text-sm text-gray-500">
+            ليس لديك صلاحية الاطلاع على المهام الإدارية.
+          </p>
+        </div>
+      )}
+
+      {main_view === "admin_tasks" && visibility_state.canViewTasks && (
         <div className="bg-white p-3 sm:p-6 rounded-lg shadow space-y-4 no-print animate-fade-in">
           <div className="md:sticky md:-top-4 z-20 bg-white pt-2 sm:pt-4 pb-3 space-y-3 sm:space-y-4 -mx-3 px-3 sm:-mx-6 sm:px-6 shadow-sm border-b border-gray-200 rounded-t-lg">
             <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 sm:gap-4">
@@ -1873,6 +1978,13 @@ const HomePage: React.FC<HomePageProps> = ({
                 </div>
               </div>
             </div>
+
+            <TasksSessionsViewToggle
+              context="admin_tasks"
+              viewMode={assistant_view_mode}
+              visibilityState={visibility_state}
+              onChange={set_assistant_view_mode}
+            />
 
              <div className="border-b border-gray-100 pt-1 space-y-3">
                <div className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto p-1 bg-gray-100 rounded-xl gap-1.5 sm:gap-2 shadow-inner">
@@ -2495,39 +2607,43 @@ const HomePage: React.FC<HomePageProps> = ({
           >
              <h2 className="text-xl font-bold mb-4">تعديل الجلسة (جميع البيانات)</h2>
             <form onSubmit={handle_submit_session_edit} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  اسم الموكل
-                </label>
-                <input
-                  type="text"
-                  value={session_form_data.client_name || ""}
-                  onChange={(e) =>
-                    set_session_form_data((p: any) => ({
-                      ...p,
-                      client_name: e.target.value,
-                    }))
-                  }
-                  className="w-full p-2 border rounded mt-1"
-                />
-              </div>
+              {visibility_state.canViewClients && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700">
+                    اسم الموكل
+                  </label>
+                  <input
+                    type="text"
+                    value={session_form_data.client_name || ""}
+                    onChange={(e) =>
+                      set_session_form_data((p: any) => ({
+                        ...p,
+                        client_name: e.target.value,
+                      }))
+                    }
+                    className="w-full p-2 border rounded mt-1"
+                  />
+                </div>
+              )}
 
-              <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  اسم الخصم
-                </label>
-                <input
-                  type="text"
-                  value={session_form_data.opponent_name || ""}
-                  onChange={(e) =>
-                    set_session_form_data((p: any) => ({
-                      ...p,
-                      opponent_name: e.target.value,
-                    }))
-                  }
-                  className="w-full p-2 border rounded mt-1"
-                />
-              </div>
+              {visibility_state.canViewCases && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700">
+                    اسم الخصم
+                  </label>
+                  <input
+                    type="text"
+                    value={session_form_data.opponent_name || ""}
+                    onChange={(e) =>
+                      set_session_form_data((p: any) => ({
+                        ...p,
+                        opponent_name: e.target.value,
+                      }))
+                    }
+                    className="w-full p-2 border rounded mt-1"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-sm font-medium text-gray-700">
@@ -2586,27 +2702,40 @@ const HomePage: React.FC<HomePageProps> = ({
                   المكلف بالحضور
                 </label>
                 <select
-                  value={session_form_data.assignee || "بدون تخصيص"}
+                  value={
+                    visibility_state.isManagerRestricted
+                      ? current_user_profile?.full_name || session_form_data.assignee || "بدون تخصيص"
+                      : session_form_data.assignee || "بدون تخصيص"
+                  }
+                  disabled={visibility_state.isManagerRestricted}
                   onChange={(e) =>
                     set_session_form_data((p: any) => ({
                       ...p,
                       assignee: e.target.value,
                     }))
                   }
-                  className="w-full p-2 border rounded mt-1"
+                  className="w-full p-2 border rounded mt-1 disabled:bg-gray-100 disabled:text-gray-600"
                 >
-                  <option value="بدون تخصيص">بدون تخصيص</option>
-                  {Array.from(
-                    new Set(
-                      assistants.map((a) => (typeof a === "string" ? a : a.name)),
-                    ),
-                  )
-                    .filter((name) => name !== "بدون تخصيص")
-                    .map((name) => (
-                      <option key={name} value={name}>
-                        {name}
-                      </option>
-                    ))}
+                  {visibility_state.isManagerRestricted && current_user_profile?.full_name ? (
+                    <option value={current_user_profile.full_name}>
+                      {current_user_profile.full_name}
+                    </option>
+                  ) : (
+                    <>
+                      <option value="بدون تخصيص">بدون تخصيص</option>
+                      {Array.from(
+                        new Set(
+                          assistants.map((a) => (typeof a === "string" ? a : a.name)),
+                        ),
+                      )
+                        .filter((name) => name !== "بدون تخصيص")
+                        .map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                    </>
+                  )}
                 </select>
               </div>
 
@@ -2661,7 +2790,10 @@ const HomePage: React.FC<HomePageProps> = ({
                 ></textarea>
               </div>
 
-              {session_modal.caseItem && (
+              {session_modal.caseItem &&
+                permissions.can_edit_case &&
+                visibility_state.canViewCases &&
+                visibility_state.canViewClients && (
                 <div className="pt-2 border-t border-gray-100">
                   {session_modal.caseItem.status === "on_hold" ? (
                     <button

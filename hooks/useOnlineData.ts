@@ -14,6 +14,14 @@ import {
 } from "../types";
 import type { User } from "@supabase/supabase-js";
 import { safe_revive_date, to_input_date_string } from "../utils/dateUtils";
+import {
+  canAccessSpecificRecord,
+  canAssistantAccessOffice,
+  enforceVisibilityOnFlatData,
+  getTaskAndSessionVisibilityState,
+  isAssistantProfile,
+  normalizePermissions,
+} from "../utils/visibilityControl";
 
 export type FlatData = {
   clients: Omit<Client, "cases">[];
@@ -128,20 +136,22 @@ export const fetch_data_from_supabase = async (
   const supabase = get_supabase_client();
   if (!supabase) throw new Error("Supabase client not available.");
 
-  // 1. Determine if the REQUESTER is an admin
+  // 1. Determine if the REQUESTER is an admin or restricted assistant
   const {
     data: { session },
   } = await supabase.auth.getSession();
   const currentUser = session?.user;
   let is_admin_user = false;
   let lawyer_id: string | null = null;
+  let requesterProfile: any = null;
 
   if (currentUser) {
     const { data: profile } = await supabase
       .from("profiles")
-      .select("role, lawyer_id")
+      .select("id, full_name, role, lawyer_id, permissions, is_approved, is_active")
       .eq("id", currentUser.id)
       .maybeSingle();
+    requesterProfile = profile;
     is_admin_user = profile?.role === "admin";
     lawyer_id = profile?.lawyer_id;
 
@@ -158,6 +168,50 @@ export const fetch_data_from_supabase = async (
       is_admin_user = true;
     }
   }
+
+  // Cross-office protection: non-admin users cannot fetch another office's data
+  if (!is_admin_user && user_id && currentUser) {
+    const allowedOfficeOwnerId = lawyer_id || currentUser.id;
+    if (user_id !== currentUser.id && user_id !== allowedOfficeOwnerId) {
+      throw new Error("غير مصرح بالوصول إلى بيانات مكتب آخر.");
+    }
+  }
+
+  const requesterPermissions = normalizePermissions(
+    requesterProfile?.permissions,
+    requesterProfile,
+  );
+  if (
+    !is_admin_user &&
+    isAssistantProfile(requesterProfile) &&
+    !canAssistantAccessOffice(requesterProfile, requesterPermissions)
+  ) {
+    return {
+      clients: [],
+      cases: [],
+      stages: [],
+      sessions: [],
+      admin_tasks: [],
+      appointments: [],
+      accounting_entries: [],
+      assistants: [],
+      invoices: [],
+      invoice_items: [],
+      case_documents: [],
+      profiles: requesterProfile ? [requesterProfile] : [],
+      site_finances: [],
+      sync_deletions: [],
+      voice_tasks: [],
+      voice_task_recipients: [],
+    };
+  }
+  const requesterVisibility = getTaskAndSessionVisibilityState({
+    permissions: requesterPermissions,
+    profile: requesterProfile,
+    requestedViewMode: "all",
+  });
+  const enforceAssistantScope =
+    !is_admin_user && isAssistantProfile(requesterProfile);
 
   // If a user_id is provided AND it's different from the requester,
   // it's likely a specific backup request (e.g. from AdminPage).
@@ -201,7 +255,7 @@ export const fetch_data_from_supabase = async (
       }
     } else if (!effective_is_admin) {
       // Not admin and no user_id? Use passed user_id, or lawyer_id if available (for assistants), otherwise currentUser.id
-      const user_id_to_query = user_id || lawyer_id || currentUser?.id;
+      const user_id_to_query = lawyer_id || user_id || currentUser?.id;
       if (user_id_to_query) {
         if (
           table !== "profiles" &&
@@ -226,11 +280,41 @@ export const fetch_data_from_supabase = async (
           q = q.eq("recipient_id", user_id_to_query);
         }
       }
+      if (
+        enforceAssistantScope &&
+        requesterVisibility.isManagerRestricted &&
+        (table === "admin_tasks" || table === "sessions")
+      ) {
+        q = q
+          .not("assignee", "is", null)
+          .neq("assignee", "بدون تخصيص")
+          .neq("assignee", "الجميع");
+      }
     }
     return q;
   };
 
   const fetch_table = async (table: string, all_user_ids?: string[]) => {
+    if (enforceAssistantScope) {
+      if (table === "clients" && !requesterVisibility.canViewClients) return [];
+      if ((table === "cases" || table === "stages") && !requesterVisibility.canViewCases) {
+        return [];
+      }
+      if (table === "admin_tasks" && !requesterVisibility.canViewTasks) return [];
+      if (table === "sessions" && !requesterVisibility.canViewSessions) return [];
+      if (
+        (table === "accounting_entries" || table === "invoices" || table === "invoice_items") &&
+        !requesterPermissions.can_view_finance
+      ) {
+        return [];
+      }
+      if (
+        table === "case_documents" &&
+        (!requesterPermissions.can_view_documents || !requesterVisibility.canViewCases)
+      ) {
+        return [];
+      }
+    }
     let all_data: any[] = [];
     let from = 0;
     const PAGE_SIZE = 1000;
@@ -422,7 +506,7 @@ export const fetch_data_from_supabase = async (
         profiles = await fetch_table("profiles");
       }
 
-      return {
+      const rawPayload = {
         clients,
         cases,
         stages,
@@ -440,6 +524,18 @@ export const fetch_data_from_supabase = async (
         voice_tasks,
         voice_task_recipients,
       };
+
+      if (enforceAssistantScope) {
+        const officeOwnerId = lawyer_id || currentUser?.id;
+        return enforceVisibilityOnFlatData(
+          rawPayload,
+          requesterPermissions,
+          requesterProfile,
+          officeOwnerId,
+        );
+      }
+
+      return rawPayload;
     } catch (err: any) {
       attempt++;
       const message = String(err.message || "").toLowerCase();
@@ -576,9 +672,23 @@ export const delete_data_from_supabase = async (
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("lawyer_id")
+    .select("id, full_name, role, lawyer_id, permissions, is_approved, is_active")
     .eq("id", user.id)
     .maybeSingle();
+
+  const is_admin_user = profile?.role === "admin";
+  if (!is_admin_user && effective_user_id) {
+    const allowedOfficeId = profile?.lawyer_id || user.id;
+    if (effective_user_id !== user.id && effective_user_id !== allowedOfficeId) {
+      throw new Error("غير مصرح بحذف سجلات مكتب آخر.");
+    }
+  }
+
+  const requesterPerms = normalizePermissions(profile?.permissions, profile);
+  const isAssistant = !is_admin_user && isAssistantProfile(profile);
+  if (isAssistant && !canAssistantAccessOffice(profile, requesterPerms)) {
+    throw new Error("غير مصرح بتنفيذ الحذف قبل موافقة مدير المكتب وتحديد الصلاحيات.");
+  }
 
   const max_retries = 3;
   const deletion_order: (keyof FlatData)[] = [
@@ -599,13 +709,39 @@ export const delete_data_from_supabase = async (
     "profiles",
   ];
 
-  const user_id_to_use = effective_user_id || profile?.lawyer_id || user.id;
+  const user_id_to_use =
+    is_admin_user && effective_user_id
+      ? effective_user_id
+      : profile?.lawyer_id || user.id;
 
   for (const table of deletion_order) {
     const items_to_delete = (deletions as any)[table];
     if (items_to_delete && items_to_delete.length > 0) {
+      if (isAssistant) {
+        if (table === "admin_tasks" && !requesterPerms.can_delete_admin_task) continue;
+        if (table === "sessions" && !requesterPerms.can_delete_session) continue;
+        if (table === "clients" && !requesterPerms.can_delete_client) continue;
+        if (table === "cases" && !requesterPerms.can_delete_case) continue;
+      }
+
       const primary_key_column = table === "assistants" ? "name" : "id";
-      const ids = items_to_delete.map((i: any) => i[primary_key_column]);
+      const filtered_items_to_delete =
+        isAssistant &&
+        (table === "admin_tasks" || table === "sessions") &&
+        requesterPerms.only_assigned_tasks_and_sessions
+          ? items_to_delete.filter((item: any) =>
+              canAccessSpecificRecord({
+                table: table as "admin_tasks" | "sessions",
+                record: item,
+                permissions: requesterPerms,
+                profile,
+                expectedOfficeOwnerId: user_id_to_use,
+              }),
+            )
+          : items_to_delete;
+
+      if (filtered_items_to_delete.length === 0) continue;
+      const ids = filtered_items_to_delete.map((i: any) => i[primary_key_column]);
 
       let attempt = 0;
       while (attempt < max_retries) {
@@ -635,10 +771,19 @@ export const delete_data_from_supabase = async (
               console.warn(`[SyncDeletions Log] Non-fatal log warning for ${table}:`, log_error.message);
             }
           }
-          const { error } = await supabase
+          let delQuery = supabase
             .from(table)
             .delete()
             .in(primary_key_column, ids);
+          if (
+            !is_admin_user &&
+            table !== "profiles" &&
+            table !== "voice_tasks" &&
+            table !== "voice_task_recipients"
+          ) {
+            delQuery = delQuery.eq("user_id", user_id_to_use);
+          }
+          const { error } = await delQuery;
           if (error) throw error;
           break; // Success
         } catch (err: any) {
@@ -702,14 +847,37 @@ export const upsert_data_to_supabase = async (
   // Fetch profile to determine the correct user_id (lawyer_id if assistant) and role
   const { data: profile, error: profile_error } = await supabase
     .from("profiles")
-    .select("lawyer_id, role")
+    .select("id, full_name, lawyer_id, role, permissions, is_approved, is_active")
     .eq("id", user.id)
     .maybeSingle();
   if (profile_error) throw profile_error;
 
-  // Priority: 1. effective_user_id (passed from context, e.g. admin viewing user), 2. lawyer_id (if assistant), 3. user.id
-  const user_id_to_use = effective_user_id || profile?.lawyer_id || user.id;
   const is_admin_user = profile?.role === "admin";
+  if (!is_admin_user && effective_user_id) {
+    const allowedOfficeId = profile?.lawyer_id || user.id;
+    if (effective_user_id !== user.id && effective_user_id !== allowedOfficeId) {
+      throw new Error("غير مصرح بحفظ سجلات لمكتب آخر.");
+    }
+  }
+
+  // Priority: 1. effective_user_id (if admin), 2. lawyer_id (if assistant), 3. user.id
+  const user_id_to_use =
+    is_admin_user && effective_user_id
+      ? effective_user_id
+      : profile?.lawyer_id || user.id;
+
+  if (!is_admin_user && isAssistantProfile(profile)) {
+    const requesterPerms = normalizePermissions(profile?.permissions, profile);
+    if (!canAssistantAccessOffice(profile, requesterPerms)) {
+      throw new Error("غير مصرح بحفظ البيانات قبل موافقة مدير المكتب وتحديد الصلاحيات.");
+    }
+    data = enforceVisibilityOnFlatData(
+      data,
+      requesterPerms,
+      profile,
+      user_id_to_use,
+    );
+  }
 
   const DESIGNATED_ADMIN_EMAILS = [
     "nahwiabdo@gmail.com",
@@ -1482,4 +1650,63 @@ export const transform_remote_to_local = (remote: any): Partial<FlatData> => {
     voice_tasks: remote.voice_tasks || [],
     voice_task_recipients: remote.voice_task_recipients || [],
   };
+};
+
+export const fetch_guarded_record_from_supabase = async (
+  table: "admin_tasks" | "sessions" | "clients" | "cases" | "stages",
+  recordId: string,
+) => {
+  const supabase = get_supabase_client();
+  if (!supabase) throw new Error("Supabase client not available.");
+
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const currentUser = session?.user;
+  if (!currentUser) {
+    throw new Error("يجب تسجيل الدخول أولاً.");
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("id, full_name, role, lawyer_id, permissions, is_approved, is_active")
+    .eq("id", currentUser.id)
+    .maybeSingle();
+  if (profileError) throw profileError;
+
+  const isAdminUser = profile?.role === "admin";
+  const expectedOfficeOwnerId = profile?.lawyer_id || currentUser.id;
+
+  if (!isAdminUser && isAssistantProfile(profile)) {
+    const perms = normalizePermissions(profile?.permissions, profile);
+    if (!canAssistantAccessOffice(profile, perms)) {
+      throw new Error("غير مصرح بالوصول إلى بيانات المكتب قبل موافقة المدير وتحديد الصلاحيات.");
+    }
+  }
+
+  let q = supabase.from(table).select("*").eq("id", recordId);
+  if (!isAdminUser) {
+    q = q.eq("user_id", expectedOfficeOwnerId);
+  }
+  const { data: record, error } = await q.maybeSingle();
+  if (error) throw error;
+  if (!record) {
+    throw new Error("السجل غير موجود أو غير مصرح بالوصول إليه.");
+  }
+
+  if (!isAdminUser) {
+    const perms = normalizePermissions(profile?.permissions, profile);
+    const allowed = canAccessSpecificRecord({
+      table,
+      record,
+      permissions: perms,
+      profile,
+      expectedOfficeOwnerId,
+    });
+    if (!allowed) {
+      throw new Error("غير مصرح بالوصول إلى هذا السجل وفق صلاحيات المكتب المعتمدة.");
+    }
+  }
+
+  return record;
 };

@@ -960,7 +960,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
             <span>
               جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية
             </span>
-            <span>الإصدار: 12-12-2026</span>
+            <span>الإصدار: 13-12-2026</span>
           </div>
         </div>
       </footer>

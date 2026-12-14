@@ -23,6 +23,12 @@ import {
   PencilIcon,
 } from "./icons";
 import { renderAsync } from "docx-preview";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+import { isAssistantProfile, normalizePermissions } from "../utils/visibilityControl";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface CaseDocumentsProps {
   caseId: string;
@@ -180,10 +186,20 @@ const FilePreview: React.FC<{
   );
 };
 
-const TextPreview: React.FC<{ file: File; name: string }> = ({
-  file,
-  name,
-}) => {
+const preventRestrictedInteraction = (
+  e: React.SyntheticEvent,
+  canDownload: boolean,
+) => {
+  if (!canDownload) {
+    e.preventDefault();
+  }
+};
+
+const TextPreview: React.FC<{
+  file: File;
+  name: string;
+  canDownload?: boolean;
+}> = ({ file, name: _name, canDownload = true }) => {
   const [content, setContent] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -195,7 +211,15 @@ const TextPreview: React.FC<{ file: File; name: string }> = ({
   }, [file]);
 
   return (
-    <div className="w-full h-full bg-white p-4 overflow-auto rounded text-right">
+    <div
+      className={`w-full h-full bg-white p-4 overflow-auto rounded text-right ${
+        canDownload ? "" : "select-none [&_*]:!select-none"
+      }`}
+      onCopy={(e) => preventRestrictedInteraction(e, canDownload)}
+      onCut={(e) => preventRestrictedInteraction(e, canDownload)}
+      onContextMenu={(e) => preventRestrictedInteraction(e, canDownload)}
+      onDragStart={(e) => preventRestrictedInteraction(e, canDownload)}
+    >
       {content === null && !error && (
         <div className="text-center p-8 text-gray-600">
           جاري تحميل المحتوى...
@@ -203,7 +227,11 @@ const TextPreview: React.FC<{ file: File; name: string }> = ({
       )}
       {error && <div className="text-center p-8 text-red-600">{error}</div>}
       {content && (
-        <pre className="text-sm whitespace-pre-wrap text-gray-800 font-mono">
+        <pre
+          className={`text-sm whitespace-pre-wrap text-gray-800 font-mono ${
+            canDownload ? "" : "select-none"
+          }`}
+        >
           {content}
         </pre>
       )}
@@ -211,15 +239,21 @@ const TextPreview: React.FC<{ file: File; name: string }> = ({
   );
 };
 
-const DocxPreview: React.FC<{ file: File; name: string }> = ({
-  file,
-  name,
-}) => {
+const DocxPreview: React.FC<{
+  file: File;
+  name: string;
+  canDownload?: boolean;
+}> = ({ file, name, canDownload = true }) => {
   const previewerRef = React.useRef<HTMLDivElement>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
+  const [fallbackUrl, setFallbackUrl] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    let isMounted = true;
+    setIsLoading(true);
+    setError(null);
+
     if (!previewerRef.current) {
       setIsLoading(false);
       return;
@@ -227,17 +261,43 @@ const DocxPreview: React.FC<{ file: File; name: string }> = ({
 
     renderAsync(file, previewerRef.current)
       .then(() => {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       })
       .catch((e) => {
         console.error("Docx-preview error:", e);
-        setError("حدث خطأ أثناء عرض المستند. قد يكون الملف تالفاً.");
-        setIsLoading(false);
+        if (isMounted) {
+          setError("حدث خطأ أثناء عرض المستند. قد يكون الملف تالفاً.");
+          setIsLoading(false);
+        }
       });
+
+    return () => {
+      isMounted = false;
+    };
   }, [file]);
 
+  React.useEffect(() => {
+    if (!error || !canDownload) {
+      setFallbackUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setFallbackUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [error, canDownload, file]);
+
   return (
-    <div className="w-full h-full bg-white p-8 overflow-auto rounded relative">
+    <div
+      className={`w-full h-full bg-white p-8 overflow-auto rounded relative ${
+        canDownload ? "" : "select-none [&_*]:!select-none"
+      }`}
+      onCopy={(e) => preventRestrictedInteraction(e, canDownload)}
+      onCut={(e) => preventRestrictedInteraction(e, canDownload)}
+      onContextMenu={(e) => preventRestrictedInteraction(e, canDownload)}
+      onDragStart={(e) => preventRestrictedInteraction(e, canDownload)}
+    >
       {isLoading && (
         <div className="absolute inset-0 flex items-center justify-center bg-white/70 z-10">
           <ArrowPathIcon className="w-8 h-8 text-blue-600 animate-spin" />
@@ -248,29 +308,235 @@ const DocxPreview: React.FC<{ file: File; name: string }> = ({
           <ExclamationCircleIcon className="w-12 h-12 text-red-500 mb-4" />
           <h4 className="text-lg font-bold text-red-800">فشل العرض</h4>
           <p className="text-gray-600 mt-2 mb-6">{error}</p>
-          <a
-            href={URL.createObjectURL(file)}
-            download={name}
-            className="flex items-center gap-2 px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            <ArrowDownTrayIcon className="w-5 h-5" />
-            <span>تنزيل الملف لفتحه يدوياً</span>
-          </a>
+          {canDownload && fallbackUrl ? (
+            <a
+              href={fallbackUrl}
+              download={name}
+              className="flex items-center gap-2 px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+            >
+              <ArrowDownTrayIcon className="w-5 h-5" />
+              <span>تنزيل الملف لفتحه يدوياً</span>
+            </a>
+          ) : (
+            <p className="text-sm text-amber-700 bg-amber-50 border border-amber-200 px-4 py-2 rounded-lg">
+              ليس لديك صلاحية تنزيل هذا الملف.
+            </p>
+          )}
         </div>
       ) : (
         <div
           ref={previewerRef}
-          className="docx-container bg-white shadow-sm p-4 min-h-[500px]"
+          className={`docx-container bg-white shadow-sm p-4 min-h-[500px] ${
+            canDownload ? "" : "select-none [&_*]:!select-none"
+          }`}
         />
       )}
     </div>
   );
 };
 
-const ImageViewer: React.FC<{ src: string; name: string }> = ({
-  src,
+const PdfCanvasPage: React.FC<{
+  pdfDoc: pdfjsLib.PDFDocumentProxy;
+  pageNum: number;
+  scale: number;
+}> = ({ pdfDoc, pageNum, scale }) => {
+  const canvasRef = React.useRef<HTMLCanvasElement>(null);
+
+  React.useEffect(() => {
+    let isCancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+
+    const renderPage = async () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      try {
+        const page = await pdfDoc.getPage(pageNum);
+        if (isCancelled) return;
+
+        const viewport = page.getViewport({ scale });
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+
+        renderTask = page.render({
+          canvas,
+          viewport,
+        });
+        await renderTask.promise;
+      } catch (err: any) {
+        if (err?.name !== "RenderingCancelledException") {
+          console.error(`Error rendering PDF page ${pageNum}:`, err);
+        }
+      }
+    };
+
+    renderPage();
+
+    return () => {
+      isCancelled = true;
+      if (renderTask) {
+        renderTask.cancel();
+      }
+    };
+  }, [pdfDoc, pageNum, scale]);
+
+  return (
+    <div className="flex flex-col items-center gap-2 select-none">
+      <canvas
+        ref={canvasRef}
+        className="block max-w-full h-auto bg-white shadow-xl rounded select-none pointer-events-none"
+      />
+      <span className="text-xs text-gray-400 select-none">
+        صفحة {pageNum}
+      </span>
+    </div>
+  );
+};
+
+const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
+  file,
   name,
 }) => {
+  const [pdfDoc, setPdfDoc] = React.useState<pdfjsLib.PDFDocumentProxy | null>(
+    null,
+  );
+  const [numPages, setNumPages] = React.useState(0);
+  const [scale, setScale] = React.useState(1.25);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    let isCancelled = false;
+    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+
+    const loadPdf = async () => {
+      setIsLoading(true);
+      setError(null);
+      setPdfDoc(null);
+      setNumPages(0);
+
+      try {
+        const buffer = await file.arrayBuffer();
+        if (isCancelled) return;
+
+        loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+        loadedDoc = await loadingTask.promise;
+        if (isCancelled) {
+          await loadedDoc.cleanup().catch(() => {});
+          return;
+        }
+
+        setPdfDoc(loadedDoc);
+        setNumPages(loadedDoc.numPages);
+      } catch (err) {
+        console.error("Failed to load protected PDF preview:", err);
+        if (!isCancelled) {
+          setError("تعذر عرض ملف PDF في وضع القراءة المحمي.");
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    loadPdf();
+
+    return () => {
+      isCancelled = true;
+      if (loadedDoc) {
+        loadedDoc.cleanup().catch(() => {});
+      }
+      if (loadingTask) {
+        loadingTask.destroy().catch(() => {});
+      }
+    };
+  }, [file]);
+
+  const handleZoomOut = () =>
+    setScale((prev) => Math.max(0.6, Number((prev - 0.2).toFixed(2))));
+  const handleZoomIn = () =>
+    setScale((prev) => Math.min(2.4, Number((prev + 0.2).toFixed(2))));
+  const handleReset = () => setScale(1.25);
+
+  return (
+    <div
+      className="w-full h-full bg-gray-800 flex flex-col select-none [&_*]:!select-none"
+      onCopy={(e) => e.preventDefault()}
+      onCut={(e) => e.preventDefault()}
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-gray-900/90 border-b border-gray-700 text-xs text-gray-300">
+        <span className="truncate max-w-xs sm:max-w-md" title={name}>
+          {numPages > 0 ? `عدد الصفحات: ${numPages}` : "وضع العرض المحمي"}
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleZoomOut}
+            className="p-1.5 rounded bg-gray-800 hover:bg-gray-700 text-white transition-colors"
+            title="تصغير"
+          >
+            <MagnifyingGlassMinusIcon className="w-4 h-4" />
+          </button>
+          <span className="font-mono min-w-[3rem] text-center">
+            {Math.round(scale * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={handleZoomIn}
+            className="p-1.5 rounded bg-gray-800 hover:bg-gray-700 text-white transition-colors"
+            title="تكبير"
+          >
+            <MagnifyingGlassPlusIcon className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 transition-colors"
+            title="إعادة الحجم الافتراضي"
+          >
+            إعادة تعيين
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-grow overflow-auto p-4 sm:p-6 space-y-6 select-none">
+        {isLoading && (
+          <div className="flex flex-col items-center justify-center h-full text-white">
+            <ArrowPathIcon className="w-8 h-8 animate-spin mb-3 text-blue-400" />
+            <p className="text-sm">جاري تجهيز المعاينة المحمية...</p>
+          </div>
+        )}
+        {error && (
+          <div className="flex flex-col items-center justify-center h-full text-red-400 text-center p-6">
+            <ExclamationCircleIcon className="w-10 h-10 mb-3" />
+            <p>{error}</p>
+          </div>
+        )}
+        {!isLoading &&
+          !error &&
+          pdfDoc &&
+          Array.from({ length: numPages }, (_, index) => (
+            <PdfCanvasPage
+              key={index + 1}
+              pdfDoc={pdfDoc}
+              pageNum={index + 1}
+              scale={scale}
+            />
+          ))}
+      </div>
+    </div>
+  );
+};
+
+const ImageViewer: React.FC<{
+  src: string;
+  name: string;
+  canDownload?: boolean;
+}> = ({ src, name, canDownload = true }) => {
   const [scale, setScale] = React.useState(1);
   const [rotation, setRotation] = React.useState(0);
   const [isDragging, setIsDragging] = React.useState(false);
@@ -287,7 +553,11 @@ const ImageViewer: React.FC<{ src: string; name: string }> = ({
   };
 
   return (
-    <div className="relative w-full h-full bg-black/90 flex items-center justify-center overflow-hidden rounded-md">
+    <div
+      className="relative w-full h-full bg-black/90 flex items-center justify-center overflow-hidden rounded-md select-none"
+      onContextMenu={(e) => preventRestrictedInteraction(e, canDownload)}
+      onDragStart={(e) => preventRestrictedInteraction(e, canDownload)}
+    >
       {/* Image Container with Transforms */}
       <div
         className="transition-transform duration-200 ease-out"
@@ -301,6 +571,7 @@ const ImageViewer: React.FC<{ src: string; name: string }> = ({
           alt={name}
           className="max-h-[85vh] max-w-[85vw] object-contain select-none"
           draggable={false}
+          onContextMenu={(e) => preventRestrictedInteraction(e, canDownload)}
         />
       </div>
 
@@ -347,13 +618,62 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
   doc,
   onClose,
 }) => {
-  const { get_document_file, download_document_file, documents } = useData();
+  const { get_document_file, download_document_file, documents, permissions, current_user_profile } = useData();
+  const { showFeedback } = useFeedback();
   const [file, setFile] = React.useState<File | null>(null);
   const [objectUrl, setObjectUrl] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
+  const contentContainerRef = React.useRef<HTMLDivElement>(null);
 
   const currentDoc = documents.find((d) => d.id === doc.id) || doc;
+  const normalizedPerms = normalizePermissions(permissions, current_user_profile);
+  const canDownload = !isAssistantProfile(current_user_profile) || Boolean(normalizedPerms.can_download_documents);
+
+  React.useEffect(() => {
+    if (canDownload) return;
+
+    window.getSelection()?.removeAllRanges();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && ["c", "x", "a", "s", "p"].includes(key)) {
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+      }
+    };
+
+    const handleSelectionChange = () => {
+      window.getSelection()?.removeAllRanges();
+    };
+
+    const container = contentContainerRef.current;
+    const blockEvent = (e: Event) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener("keydown", handleKeyDown, true);
+    document.addEventListener("selectionchange", handleSelectionChange);
+    if (container) {
+      container.addEventListener("selectstart", blockEvent);
+      container.addEventListener("copy", blockEvent);
+      container.addEventListener("cut", blockEvent);
+      container.addEventListener("contextmenu", blockEvent);
+      container.addEventListener("dragstart", blockEvent);
+    }
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      document.removeEventListener("selectionchange", handleSelectionChange);
+      if (container) {
+        container.removeEventListener("selectstart", blockEvent);
+        container.removeEventListener("copy", blockEvent);
+        container.removeEventListener("cut", blockEvent);
+        container.removeEventListener("contextmenu", blockEvent);
+        container.removeEventListener("dragstart", blockEvent);
+      }
+    };
+  }, [canDownload]);
 
   React.useEffect(() => {
     let url: string | null = null;
@@ -403,6 +723,10 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
   }, [doc.id, get_document_file, download_document_file]);
 
   const handleDownload = () => {
+    if (!canDownload) {
+      showFeedback("عذراً، ليس لديك صلاحية تنزيل الملفات والوثائق.", "error");
+      return;
+    }
     if (objectUrl) {
       const a = document.createElement("a");
       a.href = objectUrl;
@@ -414,8 +738,12 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
   };
 
   const handleOpenExternal = () => {
+    if (!canDownload) {
+      showFeedback("عذراً، ليس لديك صلاحية فتح أو تنزيل الملفات والوثائق.", "error");
+      return;
+    }
     if (objectUrl) {
-      window.open(objectUrl, "_blank");
+      window.open(objectUrl, "_blank", "noopener,noreferrer");
     }
   };
 
@@ -448,10 +776,22 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
     }
 
     if (file.type.startsWith("image/")) {
-      return <ImageViewer src={objectUrl} name={doc.name} />;
+      return (
+        <ImageViewer
+          src={objectUrl}
+          name={doc.name}
+          canDownload={canDownload}
+        />
+      );
     }
 
-    if (file.type === "application/pdf") {
+    if (
+      file.type === "application/pdf" ||
+      doc.name.toLowerCase().endsWith(".pdf")
+    ) {
+      if (!canDownload) {
+        return <PdfCanvasViewer file={file} name={doc.name} />;
+      }
       return (
         <div className="w-full h-full bg-gray-800 flex flex-col">
           <iframe
@@ -464,14 +804,26 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
     }
 
     if (file.type.startsWith("text/")) {
-      return <TextPreview file={file} name={doc.name} />;
+      return (
+        <TextPreview
+          file={file}
+          name={doc.name}
+          canDownload={canDownload}
+        />
+      );
     }
 
     if (
       doc.name.toLowerCase().endsWith(".docx") ||
       doc.name.toLowerCase().endsWith(".doc")
     ) {
-      return <DocxPreview file={file} name={doc.name} />;
+      return (
+        <DocxPreview
+          file={file}
+          name={doc.name}
+          canDownload={canDownload}
+        />
+      );
     }
 
     return (
@@ -481,13 +833,19 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
         <p className="text-gray-400 mb-6">
           نوع الملف ({doc.type}) غير مدعوم للمعاينة داخل التطبيق.
         </p>
-        <button
-          onClick={handleDownload}
-          className="flex items-center gap-2 px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-        >
-          <ArrowDownTrayIcon className="w-5 h-5" />
-          <span>تنزيل الملف</span>
-        </button>
+        {canDownload ? (
+          <button
+            onClick={handleDownload}
+            className="flex items-center gap-2 px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+          >
+            <ArrowDownTrayIcon className="w-5 h-5" />
+            <span>تنزيل الملف</span>
+          </button>
+        ) : (
+          <p className="text-sm text-amber-300 bg-amber-900/40 border border-amber-700/50 px-4 py-2 rounded-lg">
+            ليس لديك صلاحية تنزيل هذا الملف.
+          </p>
+        )}
       </div>
     );
   };
@@ -518,26 +876,48 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {!canDownload && (
+              <span className="hidden md:inline-block text-xs text-amber-300 bg-amber-900/40 border border-amber-700/50 px-2.5 py-1 rounded">
+                عرض فقط — الفتح والنسخ والتنزيل مقيّدة
+              </span>
+            )}
             {!isLoading && !error && file && (
               <>
                 <button
-                  onClick={handleOpenExternal}
-                  className="flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs sm:text-sm rounded-lg transition-colors"
-                  title="فتح في نافذة جديدة"
+                  type="button"
+                  onClick={canDownload ? handleOpenExternal : undefined}
+                  disabled={!canDownload}
+                  aria-disabled={!canDownload}
+                  className={`flex items-center gap-2 px-3 py-1.5 text-xs sm:text-sm rounded-lg transition-colors ${
+                    canDownload
+                      ? "bg-gray-700 hover:bg-gray-600 text-white"
+                      : "bg-gray-700/40 text-gray-400 opacity-50 cursor-not-allowed border border-gray-600/50"
+                  }`}
+                  title={
+                    canDownload
+                      ? "فتح في نافذة جديدة"
+                      : "مقيّد — يتطلب صلاحية تنزيل الملفات والوثائق"
+                  }
                 >
                   <ArrowTopRightOnSquareIcon className="w-4 h-4" />
-                  <span className="hidden sm:inline">فتح</span>
+                  <span className="hidden sm:inline">
+                    {canDownload ? "فتح" : "فتح (مقيّد)"}
+                  </span>
                 </button>
-                <button
-                  onClick={handleDownload}
-                  className="flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs sm:text-sm rounded-lg transition-colors"
-                >
-                  <ArrowDownTrayIcon className="w-4 h-4" />
-                  <span className="hidden sm:inline">تنزيل</span>
-                </button>
+                {canDownload && (
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs sm:text-sm rounded-lg transition-colors"
+                  >
+                    <ArrowDownTrayIcon className="w-4 h-4" />
+                    <span className="hidden sm:inline">تنزيل</span>
+                  </button>
+                )}
               </>
             )}
             <button
+              type="button"
               onClick={onClose}
               className="p-2 text-gray-400 hover:text-white hover:bg-gray-700 rounded-full transition-colors"
             >
@@ -547,7 +927,16 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
         </div>
 
         {/* Content Area */}
-        <div className="flex-grow overflow-hidden bg-gray-950 relative">
+        <div
+          ref={contentContainerRef}
+          className={`flex-grow overflow-hidden bg-gray-950 relative ${
+            canDownload ? "" : "select-none [&_*]:!select-none"
+          }`}
+          onCopy={(e) => preventRestrictedInteraction(e, canDownload)}
+          onCut={(e) => preventRestrictedInteraction(e, canDownload)}
+          onContextMenu={(e) => preventRestrictedInteraction(e, canDownload)}
+          onDragStart={(e) => preventRestrictedInteraction(e, canDownload)}
+        >
           {renderContent()}
         </div>
       </div>

@@ -56,6 +56,8 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     postpone_session,
     permissions, // Destructure permissions
     effective_user_id, // Use effective_user_id instead of user_id
+    current_user_profile,
+    visibility_state,
   } = useData();
   const { showFeedback } = useFeedback();
   const [modal, set_modal] = React.useState<{
@@ -82,10 +84,12 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
   const [target_case_id, set_target_case_id] = React.useState<{ client_id: string; case_id: string } | null>(selected_case_id || null);
 
   React.useEffect(() => {
-    if (selected_case_id) {
+    if (selected_case_id && permissions.can_view_cases && permissions.can_view_clients) {
       set_target_case_id(selected_case_id);
+    } else if (!permissions.can_view_cases || !permissions.can_view_clients) {
+      set_target_case_id(null);
     }
-  }, [selected_case_id]);
+  }, [selected_case_id, permissions.can_view_cases, permissions.can_view_clients]);
 
   // State for printing logic
   const [is_print_choice_modal_open, set_is_print_choice_modal_open] =
@@ -196,12 +200,22 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     is_editing = false,
     context: any = {},
   ) => {
+    if (type === "client" && (is_editing ? !permissions.can_edit_client : !permissions.can_add_client)) return;
+    if ((type === "case" || type === "stage") && (!permissions.can_view_cases || (is_editing ? !permissions.can_edit_case : !permissions.can_add_case))) return;
+    if (type === "session" && (!permissions.can_view_sessions || (is_editing ? !permissions.can_edit_session : !permissions.can_add_session))) return;
+
+    const restrictedAssignee =
+      visibility_state.isManagerRestricted && current_user_profile?.full_name
+        ? current_user_profile.full_name
+        : undefined;
+
     set_modal({ type, context, is_editing });
     if (is_editing && context.item) {
       const item = context.item;
       if (type === "session") {
         set_form_data({
           ...item,
+          assignee: restrictedAssignee || item.assignee,
           date: to_input_date_string(item.date),
           next_session_date: to_input_date_string(item.next_session_date),
         });
@@ -216,7 +230,10 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
         set_form_data(item);
       }
     } else {
-      set_form_data(context.id ? { id: context.id } : {});
+      set_form_data({
+        ...(context.id ? { id: context.id } : {}),
+        ...(type === "session" && restrictedAssignee ? { assignee: restrictedAssignee } : {}),
+      });
     }
   };
 
@@ -633,7 +650,14 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
       }
     } else if (type === "session") {
       if (is_editing) {
-        const session_data = { ...form_data };
+        const restrictedAssignee =
+          visibility_state.isManagerRestricted && current_user_profile?.full_name
+            ? current_user_profile.full_name
+            : undefined;
+        const session_data = {
+          ...form_data,
+          ...(restrictedAssignee ? { assignee: restrictedAssignee } : {}),
+        };
         const parsed_date = parse_input_date_string(session_data.date);
         if (!parsed_date) {
           showFeedback("تاريخ الجلسة غير صالح.", "error");
@@ -705,6 +729,10 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
           (st) => st.id === context.stage_id,
         );
         if (client && case_item && stage) {
+          const restrictedAssignee =
+            visibility_state.isManagerRestricted && current_user_profile?.full_name
+              ? current_user_profile.full_name
+              : undefined;
           const new_session: Session = {
             id: `session-${Date.now()}`,
             date: to_input_date_string(parsed_date),
@@ -713,7 +741,7 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
             client_name: client.name,
             opponent_name: case_item.opponent_name,
             is_postponed: false,
-            assignee: form_data.assignee || "بدون تخصيص",
+            assignee: restrictedAssignee || form_data.assignee || "بدون تخصيص",
             updated_at: new Date().toISOString(),
             user_id: effective_user_id,
             stage_id: stage.id,
@@ -931,6 +959,17 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
         return "";
     }
   };
+
+  if (!permissions.can_view_clients) {
+    return (
+      <div className="bg-white p-8 rounded-lg shadow text-center space-y-2">
+        <h1 className="text-xl font-bold text-gray-800">الموكلين والقضايا</h1>
+        <p className="text-sm text-gray-500">
+          ليس لديك صلاحية الاطلاع على بيانات الموكلين والقضايا.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -1554,21 +1593,32 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                     </label>
                     <select
                       name="assignee"
-                      value={form_data.assignee || "بدون تخصيص"}
+                      value={
+                        visibility_state.isManagerRestricted && current_user_profile?.full_name
+                          ? current_user_profile.full_name
+                          : form_data.assignee || "بدون تخصيص"
+                      }
+                      disabled={visibility_state.isManagerRestricted}
                       onChange={handle_form_change}
-                      className="w-full p-2 border rounded"
+                      className="w-full p-2 border rounded disabled:bg-gray-100 disabled:text-gray-600"
                     >
-                      {Array.from(
-                        new Set(
-                          assistants.map((a) =>
-                            typeof a === "string" ? a : a.name,
-                          ),
-                        ),
-                      ).map((name) => (
-                        <option key={name} value={name}>
-                          {name}
+                      {visibility_state.isManagerRestricted && current_user_profile?.full_name ? (
+                        <option value={current_user_profile.full_name}>
+                          {current_user_profile.full_name}
                         </option>
-                      ))}
+                      ) : (
+                        Array.from(
+                          new Set(
+                            assistants.map((a) =>
+                              typeof a === "string" ? a : a.name,
+                            ),
+                          ),
+                        ).map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </div>
                 </>

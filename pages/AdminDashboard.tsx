@@ -55,7 +55,7 @@ const NavLink: React.FC<{
       {icon}
       <span className="font-semibold">{label}</span>
     </div>
-    {badge_count && badge_count > 0 && (
+    {Boolean(badge_count && badge_count > 0) && (
       <span className="flex h-6 w-6 items-center justify-center rounded-full bg-red-500 text-xs font-bold text-white animate-pulse">
         {badge_count}
       </span>
@@ -128,7 +128,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [admin_viewing_user_id, unfiltered_data]);
 
   const pending_users_count = React.useMemo(() => {
-    return profiles.filter((p) => !p.is_approved && p.role !== "admin").length;
+    return profiles.filter(
+      (p) => p.role !== "admin" && !p.is_approved && p.is_active !== false,
+    ).length;
   }, [profiles]);
 
   const handle_admin_backup = async () => {
@@ -186,7 +188,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
               await caches.delete(name);
             }
           }
-          localStorage.setItem("app_version", "12-12-2026");
+          localStorage.setItem("app_version", "13-12-2026");
           window.location.reload();
         } catch (error) {
           console.error("Error clearing cache:", error);
@@ -317,7 +319,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   {item.icon}
                   <span>{item.label}</span>
-                  {item.badge && item.badge > 0 && (
+                  {Boolean(item.badge && item.badge > 0) && (
                     <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">
                       {item.badge}
                     </span>
@@ -365,7 +367,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   title="تحديث النظام ومسح الكاش"
                 >
                   <ArrowPathIcon className="w-3 h-3" />
-                  تحديث (12-12-2026)
+                  تحديث (13-12-2026)
                 </button>
               )}
               <div className={`hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold ${is_online ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>
@@ -433,7 +435,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {item.icon}
                   <span className="font-bold">{item.label}</span>
                 </div>
-                {item.badge && item.badge > 0 && (
+                {Boolean(item.badge && item.badge > 0) && (
                   <span className="flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">
                     {item.badge}
                   </span>
@@ -528,7 +530,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Footer / Info */}
       <footer className="bg-white border-t border-slate-200 py-3 px-6 text-center no-print">
         <p className="text-[10px] text-slate-400 font-medium">
-          نظام إدارة المحاماة - الإصدار: 12-12-2026
+          نظام إدارة المحاماة - الإصدار: 13-12-2026
         </p>
       </footer>
     </div>

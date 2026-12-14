@@ -32,6 +32,7 @@ import {
   isFileSystemAccessSupported,
   loadArchiveDirectoryHandle,
 } from "../utils/localArchiveAdapter";
+import { isAssistantAcceptedByLawyer, isAssistantProfile, normalizePermissions } from "../utils/visibilityControl";
 
 interface SettingsPageProps {
   onNavigate?: (page: string) => void;
@@ -63,7 +64,33 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
     export_data,
     permissions,
     is_update_available,
+    profiles,
+    current_user_profile,
   } = useData();
+
+  const officeOwnerId = effective_user_id || user_id;
+  const isOfficeManager = !current_user_profile?.lawyer_id;
+  const pendingAssistantsCount = React.useMemo(
+    () =>
+      (profiles || []).filter(
+        (p) =>
+          p.lawyer_id === officeOwnerId &&
+          p.is_approved &&
+          p.is_active !== false &&
+          !isAssistantAcceptedByLawyer(p, p.permissions),
+      ).length,
+    [profiles, officeOwnerId],
+  );
+  const platformPendingAssistantsCount = React.useMemo(
+    () =>
+      (profiles || []).filter(
+        (p) =>
+          p.lawyer_id === officeOwnerId &&
+          !p.is_approved &&
+          p.is_active !== false,
+      ).length,
+    [profiles, officeOwnerId],
+  );
 
   // Password change state
   const [currentPassword, setCurrentPassword] = React.useState("");
@@ -194,6 +221,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
       show_feedback("فشل تصدير البيانات.", "error");
     }
   };
+
+  const handleOpenArchiveSync = () => {
+    const normalizedPerms = normalizePermissions(permissions, current_user_profile);
+    if (isAssistantProfile(current_user_profile) && !normalizedPerms.can_sync_archive) {
+      show_feedback("عذراً، ليس لديك صلاحية مزامنة الأرشيف. يرجى مراجعة مدير المكتب.", "error");
+      return;
+    }
+    set_is_archive_sync_open(true);
+  };
   const handle_import_data = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -321,7 +357,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "12-12-2026");
+        localStorage.setItem("app_version", "13-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -383,15 +419,33 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         </button>
       </div>
 
-      {permissions?.can_delete_client && (
+      {isOfficeManager && permissions?.can_delete_client && (
         <div className="bg-white p-6 rounded-lg shadow space-y-4">
-          <h2 className="text-xl font-bold text-gray-800 border-b pb-3 flex items-center gap-2">
-            <UserGroupIcon className="w-6 h-6 text-blue-600" />
-            إدارة المساعدين والصلاحيات
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+            <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+              <UserGroupIcon className="w-6 h-6 text-blue-600" />
+              إدارة المساعدين والصلاحيات
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              {pendingAssistantsCount > 0 && (
+                <span className="px-3 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full border border-amber-200">
+                  يرغبون بدخول المكتب: {pendingAssistantsCount}
+                </span>
+              )}
+              {platformPendingAssistantsCount > 0 && (
+                <span className="px-3 py-1 bg-slate-100 text-slate-700 text-xs font-semibold rounded-full border border-slate-200">
+                  بانتظار تفعيل المنصة: {platformPendingAssistantsCount}
+                </span>
+              )}
+            </div>
+          </div>
+          {pendingAssistantsCount > 0 && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 font-medium">
+              يوجد مساعد جديد تم تفعيل حسابه من إدارة المنصة ويرغب بالدخول إلى مكتبك. افتح لوحة المساعدين لقبوله ومنحه الصلاحيات وإضافته للمكتب.
+            </div>
+          )}
           <p className="text-gray-600 text-sm">
-            هنا يمكنك استعراض المساعدين الذين انضموا لمكتبك، تفعيل حساباتهم،
-            وتحديد صلاحيات الوصول الخاصة بهم بشكل دقيق.
+            هنا يمكنك استعراض المساعدين الذين سجلوا في مكتبك، وقبول من تم تفعيلهم من إدارة المنصة ومنحهم الصلاحيات وإضافتهم إلى المكتب.
           </p>
           <button
             onClick={() => set_is_assistants_manager_open(true)}
@@ -399,6 +453,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           >
             <UserGroupIcon className="w-5 h-5" />
             <span>فتح لوحة تعريف المساعدين</span>
+            {pendingAssistantsCount > 0 && (
+              <span className="px-2 py-0.5 text-xs font-bold bg-amber-400 text-slate-900 rounded-full">
+                {pendingAssistantsCount}
+              </span>
+            )}
           </button>
         </div>
       )}
@@ -441,7 +500,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
             </div>
             <button
               type="button"
-              onClick={() => set_is_archive_sync_open(true)}
+              onClick={handleOpenArchiveSync}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors shrink-0"
             >
               <FolderOpenIcon className="w-5 h-5" />
@@ -468,7 +527,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
                     "تم تفعيل الخيار. لربط مجلد الجهاز، افتح التطبيق في تبويب مستقل ثم حدد المجلد.",
                     "success",
                   );
-                  set_is_archive_sync_open(true);
+                  handleOpenArchiveSync();
                   return;
                 }
 
@@ -479,7 +538,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
                     "يرجى تحديد مجلد الأرشيف لتشغيل المزامنة التلقائية.",
                     "success",
                   );
-                  set_is_archive_sync_open(true);
+                  handleOpenArchiveSync();
                   return;
                 }
 
@@ -540,7 +599,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
                   </span>
                   <button
                     type="button"
-                    onClick={() => set_is_archive_sync_open(true)}
+                    onClick={handleOpenArchiveSync}
                     className="px-2.5 py-1 bg-rose-600 text-white rounded font-semibold hover:bg-rose-700 transition-colors"
                   >
                     مراجعة الحذف وتأكيده
@@ -554,7 +613,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
                   </span>
                   <button
                     type="button"
-                    onClick={() => set_is_archive_sync_open(true)}
+                    onClick={handleOpenArchiveSync}
                     className="px-2.5 py-1 bg-amber-600 text-white rounded font-semibold hover:bg-amber-700 transition-colors"
                   >
                     مراجعة التعارضات

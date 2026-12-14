@@ -47,8 +47,12 @@ import {
 import { printElement } from "./utils/printUtils";
 import SyncStatusIndicator from "./components/SyncStatusIndicator";
 import NotificationCenter from "./components/RealtimeNotifier";
-import { AdminTask } from "./types";
+import { AdminTask, EMPTY_ASSISTANT_PERMISSIONS } from "./types";
 import { fetchSiteLogo } from "./utils/landingConfig";
+import {
+  canAssistantAccessOffice,
+  isAssistantAcceptedByLawyer,
+} from "./utils/visibilityControl";
 
 type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs" | "guide";
 
@@ -67,6 +71,7 @@ interface NavbarProps {
   permissions: any;
   sync_log?: any[];
   on_clear_log?: () => void;
+  pending_assistants_count?: number;
 }
 
 const Navbar: React.FC<NavbarProps> = ({
@@ -84,6 +89,7 @@ const Navbar: React.FC<NavbarProps> = ({
   permissions,
   sync_log,
   on_clear_log,
+  pending_assistants_count = 0,
 }) => {
   const navItems = [
     {
@@ -160,11 +166,20 @@ const Navbar: React.FC<NavbarProps> = ({
         />
         <button
           onClick={() => onNavigate("settings")}
-          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-gray-500 hover:bg-gray-100"
-          title="الإعدادات"
+          className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-gray-500 hover:bg-gray-100"
+          title={
+            pending_assistants_count > 0
+              ? `الإعدادات — يوجد ${pending_assistants_count} طلب انضمام لمساعد`
+              : "الإعدادات"
+          }
           aria-label="الإعدادات"
         >
           <Cog6ToothIcon className="w-5 h-5" />
+          {pending_assistants_count > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[1rem] px-1 items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-white shadow-sm">
+              {pending_assistants_count}
+            </span>
+          )}
         </button>
         <button
           onClick={onLogout}
@@ -316,7 +331,33 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     }
   };
 
+  const supabase = get_supabase_client();
+  const data = useSupabaseData(session?.user ?? null, isAuthLoading);
+
+  const canAccessPage = (page: Page) => {
+    switch (page) {
+      case "home":
+        return Boolean(data.permissions.can_view_agenda);
+      case "admin-tasks":
+        return Boolean(data.permissions.can_view_admin_tasks);
+      case "clients":
+        return Boolean(data.permissions.can_view_clients);
+      case "accounting":
+        return Boolean(data.permissions.can_view_finance);
+      case "logs":
+        return Boolean(data.permissions.can_view_reports);
+      case "settings":
+      case "guide":
+        return true;
+      default:
+        return false;
+    }
+  };
+
   const handleNavigatePage = (page: Page) => {
+    if (!canAccessPage(page)) {
+      return;
+    }
     if (page !== "guide") {
       setLastAppPage(page);
     }
@@ -324,15 +365,36 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   };
 
   const handleNavigateToCase = (clientId: string, caseId: string) => {
+    if (!data.permissions.can_view_clients || !data.permissions.can_view_cases) {
+      return;
+    }
     setSelectedCaseForView({ client_id: clientId, case_id: caseId });
     handleNavigatePage("clients");
   };
 
-  const supabase = get_supabase_client();
-  const data = useSupabaseData(session?.user ?? null, isAuthLoading);
+  useEffect(() => {
+    if (!data.permissions.can_view_clients || !data.permissions.can_view_cases) {
+      setSelectedCaseForView(null);
+    }
+    if (!canAccessPage(currentPage)) {
+      const fallbackOrder: Page[] = ["home", "admin-tasks", "clients", "accounting", "settings"];
+      const nextAllowed = fallbackOrder.find((p) => canAccessPage(p)) || "settings";
+      setCurrentPage(nextAllowed);
+    }
+  }, [
+    currentPage,
+    data.permissions.can_view_agenda,
+    data.permissions.can_view_admin_tasks,
+    data.permissions.can_view_clients,
+    data.permissions.can_view_cases,
+    data.permissions.can_view_finance,
+    data.permissions.can_view_reports,
+  ]);
 
   const handle_generate_agenda = (event: React.MouseEvent) => {
-    const pending_tasks = data.admin_tasks.filter((t) => !t.completed && (t.task_type || "admin") === "admin");
+    const pending_tasks = data.permissions.can_view_admin_tasks
+      ? data.admin_tasks.filter((t) => !t.completed && (t.task_type || "admin") === "admin")
+      : [];
     const grouped_pending: Record<string, AdminTask[]> = pending_tasks.reduce(
       (acc, task) => {
         const location = task.location || "غير محدد";
@@ -343,9 +405,11 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       {} as Record<string, AdminTask[]>,
     );
 
-    const sessions = data.all_sessions.filter((s) =>
-      is_same_day(safe_revive_date(s.date), selectedDate),
-    );
+    const sessions = data.permissions.can_view_sessions
+      ? data.all_sessions.filter((s) =>
+          is_same_day(safe_revive_date(s.date), selectedDate),
+        )
+      : [];
     const appts = data.appointments.filter((a) =>
       is_same_day(safe_revive_date(a.date), selectedDate),
     );
@@ -548,15 +612,20 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         now.getDate()
       );
 
+      const isAssistantMeta = Boolean(
+        user.user_metadata?.lawyer_id || user.user_metadata?.lawyer_mobile_number,
+      );
       const newProfile = {
         id: user.id,
         full_name: user.user_metadata?.full_name || "مستخدم جديد",
         mobile_number: user.user_metadata?.mobile_number || "",
-        role: is_admin ? "admin" : user.user_metadata?.role || "user",
-        is_approved: is_admin,
+        role: is_admin ? "admin" : "user",
+        is_approved: is_admin && !isAssistantMeta,
         is_active: true,
-        mobile_verified: is_admin,
-        trial_used: !is_admin,
+        mobile_verified: is_admin || isAssistantMeta,
+        trial_used: !is_admin && !isAssistantMeta,
+        lawyer_id: user.user_metadata?.lawyer_id || null,
+        permissions: isAssistantMeta ? { ...EMPTY_ASSISTANT_PERMISSIONS } : null,
         subscription_start_date: to_input_date_string(now),
         subscription_end_date: is_admin
           ? to_input_date_string(oneYearLater)
@@ -645,25 +714,34 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     ].includes(session.user.email);
 
   // Effective Display Name Logic
+  const matchedProfile = session
+    ? data.profiles.find((p) => p.id === session.user.id)
+    : undefined;
+  const fallbackHasAssistantMeta = Boolean(
+    session?.user?.user_metadata?.lawyer_id ||
+      session?.user?.user_metadata?.lawyer_mobile_number,
+  );
   const profile = session
-    ? (data.profiles.find((p) => p.id === session.user.id) || {
+    ? matchedProfile || {
         id: session.user.id,
         full_name:
           session.user.user_metadata?.full_name ||
           session.user.email ||
           "مستخدم",
         mobile_number: session.user.user_metadata?.mobile_number || "",
-        role: (is_admin_email
-          ? "admin"
-          : session.user.user_metadata?.role || "user") as "user" | "admin",
-        is_approved: true,
+        role: (is_admin_email ? "admin" : "user") as "user" | "admin",
+        is_approved: is_admin_email || !fallbackHasAssistantMeta,
         is_active: true,
-        mobile_verified: true,
+        mobile_verified: is_admin_email || fallbackHasAssistantMeta,
+        lawyer_id: session.user.user_metadata?.lawyer_id || null,
+        permissions: fallbackHasAssistantMeta
+          ? { ...EMPTY_ASSISTANT_PERMISSIONS }
+          : null,
         subscription_start_date: new Date().toISOString(),
         subscription_end_date: new Date(
           Date.now() + 365 * 24 * 60 * 60 * 1000,
         ).toISOString(),
-      })
+      }
     : null;
 
   // Admin Role Sync Watchdog: Ensure designated emails always have admin role in DB
@@ -962,6 +1040,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   if (
     session &&
     !is_admin_email &&
+    !profile?.lawyer_id &&
+    !fallbackHasAssistantMeta &&
     ((profile && !profile.mobile_verified && profile.role !== "admin") ||
       (!profile && has_metadata_mobile))
   ) {
@@ -986,12 +1066,38 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     );
   }
 
+  const isAssistantAccount =
+    Boolean(profile?.lawyer_id) || fallbackHasAssistantMeta;
+  const assistantStage = !isAssistantAccount
+    ? "admin_review"
+    : profile?.is_active === false
+      ? "deactivated"
+      : !profile?.is_approved
+        ? "platform_activation"
+        : "lawyer_acceptance";
+
   if (
     profile &&
     profile.role !== "admin" &&
-    (!profile.is_approved || !profile.is_active)
-  )
-    return <PendingApprovalPage onLogout={handleLogout} />;
+    (!profile.is_approved ||
+      !profile.is_active ||
+      !canAssistantAccessOffice(profile, data.permissions))
+  ) {
+    const linkedLawyer = profile.lawyer_id
+      ? data.profiles.find((p) => p.id === profile.lawyer_id)
+      : undefined;
+    return (
+      <PendingApprovalPage
+        onLogout={handleLogout}
+        isAssistant={isAssistantAccount}
+        needsPermissionsOnly={assistantStage === "lawyer_acceptance"}
+        stage={assistantStage}
+        lawyerName={linkedLawyer?.full_name}
+        onRefreshStatus={() => data.fetch_and_refresh()}
+        isRefreshing={data.sync_status === "syncing"}
+      />
+    );
+  }
   if (
     profile &&
     profile.subscription_end_date &&
@@ -1058,6 +1164,17 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           permissions={data.permissions}
           sync_log={syncLog}
           on_clear_log={clearSyncLog}
+          pending_assistants_count={
+            profile && !profile.lawyer_id && profile.role !== "admin"
+              ? (data.profiles || []).filter(
+                  (p) =>
+                    p.lawyer_id === profile.id &&
+                    p.is_approved &&
+                    p.is_active !== false &&
+                    !isAssistantAcceptedByLawyer(p, p.permissions),
+                ).length
+              : 0
+          }
         />
         <main className="flex-grow p-3 sm:p-4 overflow-y-auto print:overflow-visible print:p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-4 print:pb-0">
           {data.is_data_loading && (
@@ -1145,8 +1262,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
                     : t,
                 ),
               );
-              // Sync with CaseTask if case_id exists
-              if ((taskData as any).case_id) {
+              // Sync with CaseTask if case_id exists and user has case/client access
+              if ((taskData as any).case_id && data.permissions.can_view_cases && data.permissions.can_view_clients) {
                 data.set_clients((prev: any[]) => prev.map(client => ({
                     ...client,
                     cases: client.cases.map((c: any) => c.id === (taskData as any).case_id ? {
@@ -1187,7 +1304,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
                 }
               }
 
-              if ((taskData as any).case_id) {
+              if ((taskData as any).case_id && data.permissions.can_view_cases && data.permissions.can_view_clients) {
                 data.set_clients((prev: any[]) =>
                   prev.map((client) => ({
                     ...client,
@@ -1220,6 +1337,11 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           assistants={data.assistants.map((a) =>
             typeof a === "string" ? a : a.name,
           )}
+          restrictedAssigneeName={
+            data.visibility_state?.isManagerRestricted
+              ? data.current_user_profile?.full_name
+              : undefined
+          }
         />
         <ContextMenu
           isOpen={contextMenu.isOpen}

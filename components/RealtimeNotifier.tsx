@@ -335,10 +335,40 @@ const NotificationCenter: React.FC<NotificationCenterProps> = ({
   React.useEffect(() => {
     const prev = prevAlertCountRef.current;
     if (userApprovalAlerts.length > prev.userApproval) {
-      playNotificationChime("userApproval");
+      let playedCustom = false;
+      try {
+        const rawCustom = localStorage.getItem("customUserApprovalSound");
+        const customSrc = rawCustom ? JSON.parse(rawCustom) : null;
+        if (typeof customSrc === "string" && customSrc.startsWith("data:audio/")) {
+          const audio = new Audio(customSrc);
+          audio.play().catch(() => {});
+          playedCustom = true;
+        }
+      } catch (e) {}
+      if (!playedCustom) {
+        playNotificationChime("userApproval");
+      }
+
+      if (
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        Notification.permission === "granted"
+      ) {
+        const newestAlerts = userApprovalAlerts.slice(prev.userApproval);
+        newestAlerts.forEach((alert) => {
+          try {
+            new Notification("طلب انضمام جديد", {
+              body: alert.message,
+              icon: "/favicon.ico",
+              dir: "rtl",
+              lang: "ar",
+            });
+          } catch (e) {}
+        });
+      }
     }
     prevAlertCountRef.current.userApproval = userApprovalAlerts.length;
-  }, [userApprovalAlerts.length]);
+  }, [userApprovalAlerts]);
 
   const formatTime = (time: string) => {
     if (!time) return "";

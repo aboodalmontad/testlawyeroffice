@@ -24,8 +24,10 @@ export interface Permissions {
 
   // Documents (الوثائق)
   can_view_documents: boolean;
+  can_download_documents: boolean;
   can_add_document: boolean;
   can_delete_document: boolean;
+  can_sync_archive: boolean;
 
   // Finance (المالية)
   can_view_finance: boolean;
@@ -41,6 +43,12 @@ export interface Permissions {
 
   // Reports (التقارير)
   can_view_reports: boolean;
+
+  // Scope Restriction (تقييد نطاق عرض المهام والجلسات)
+  only_assigned_tasks_and_sessions?: boolean;
+
+  // Office Join Approval (موافقة مدير المكتب على انضمام المساعد وإضافته للمكتب)
+  office_approved?: boolean;
 }
 
 export const default_permissions: Permissions = {
@@ -65,8 +73,10 @@ export const default_permissions: Permissions = {
   can_decide_session: false,
 
   can_view_documents: true,
+  can_download_documents: true,
   can_add_document: true,
   can_delete_document: false,
+  can_sync_archive: false,
 
   can_view_finance: false,
   can_add_financial_entry: false,
@@ -79,6 +89,49 @@ export const default_permissions: Permissions = {
   can_delete_admin_task: false,
 
   can_view_reports: false,
+  only_assigned_tasks_and_sessions: false,
+  office_approved: true,
+};
+
+export const EMPTY_ASSISTANT_PERMISSIONS: Permissions = {
+  can_view_agenda: false,
+
+  can_view_clients: false,
+  can_add_client: false,
+  can_edit_client: false,
+  can_delete_client: false,
+
+  can_view_cases: false,
+  can_add_case: false,
+  can_edit_case: false,
+  can_delete_case: false,
+
+  can_view_sessions: false,
+  can_add_session: false,
+  can_edit_session: false,
+  can_delete_session: false,
+  can_postpone_session: false,
+  can_decide_session: false,
+
+  can_view_documents: false,
+  can_download_documents: false,
+  can_add_document: false,
+  can_delete_document: false,
+  can_sync_archive: false,
+
+  can_view_finance: false,
+  can_add_financial_entry: false,
+  can_delete_financial_entry: false,
+  can_manage_invoices: false,
+
+  can_view_admin_tasks: false,
+  can_add_admin_task: false,
+  can_edit_admin_task: false,
+  can_delete_admin_task: false,
+
+  can_view_reports: false,
+  only_assigned_tasks_and_sessions: false,
+  office_approved: false,
 };
 
 export interface Profile {
@@ -323,6 +376,7 @@ export interface AppData {
   audit_logs: AuditLogEntry[];
   voice_tasks: VoiceTask[];
   voice_task_recipients: VoiceTaskRecipient[];
+  standalone_sessions?: Session[];
 }
 
 export interface DeletedIds {

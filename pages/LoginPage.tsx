@@ -30,6 +30,12 @@ import {
 } from "../utils/mobileUtils";
 import { to_input_date_string } from "../utils/dateUtils";
 import type { User } from "@supabase/supabase-js";
+import { EMPTY_ASSISTANT_PERMISSIONS } from "../types";
+import {
+  canAssistantAccessOffice,
+  isAssistantAcceptedByLawyer,
+  normalizePermissions,
+} from "../utils/visibilityControl";
 
 interface auth_page_props {
   on_force_setup: () => void;
@@ -205,11 +211,26 @@ const LoginPage: React.FC<auth_page_props> = ({
         invoice_item_map.get(invoice_id)!.push(item);
       });
 
+      const clients_built = (remote_flat_data.clients || []).map((c) => ({
+        ...c,
+        cases: case_map.get(c.id) || [],
+      }));
+      const included_session_ids = new Set<string>();
+      clients_built.forEach((c: any) =>
+        (c.cases || []).forEach((cs: any) =>
+          (cs.stages || []).forEach((st: any) =>
+            (st.sessions || []).forEach((s: any) => included_session_ids.add(s.id)),
+          ),
+        ),
+      );
+      const standalone_sessions = (remote_flat_data.sessions || []).filter(
+        (s: any) => s && !included_session_ids.has(s.id),
+      );
+
       const full_data = {
-        clients: (remote_flat_data.clients || []).map((c) => ({
-          ...c,
-          cases: case_map.get(c.id) || [],
-        })),
+        clients: clients_built,
+        standalone_sessions:
+          standalone_sessions.length > 0 ? standalone_sessions : undefined,
         admin_tasks: remote_flat_data.admin_tasks || [],
         appointments: remote_flat_data.appointments || [],
         accounting_entries: remote_flat_data.accounting_entries || [],
@@ -507,6 +528,81 @@ const LoginPage: React.FC<auth_page_props> = ({
     }
   };
 
+  const resolve_lawyer_by_mobile = async (raw_lawyer_mobile: string) => {
+    if (!supabase) return null;
+    const normalized = normalize_mobile_for_db(raw_lawyer_mobile);
+    const e164 = normalize_mobile_to_e164(raw_lawyer_mobile);
+    const candidates = Array.from(
+      new Set([normalized, raw_lawyer_mobile.trim(), e164].filter(Boolean)),
+    ) as string[];
+    const digitsOnly = raw_lawyer_mobile.replace(/\D/g, "");
+    const lastNine = digitsOnly.length >= 9 ? digitsOnly.slice(-9) : "";
+
+    for (const candidate of candidates) {
+      const { data: lawyerRow } = await supabase
+        .from("profiles")
+        .select("id, full_name, mobile_number, role, lawyer_id, subscription_end_date")
+        .eq("mobile_number", candidate)
+        .is("lawyer_id", null)
+        .maybeSingle();
+      if (lawyerRow?.id) return lawyerRow;
+    }
+
+    for (const candidate of candidates) {
+      const { data: viewRow } = await supabase
+        .from("public_profiles_view")
+        .select("id, full_name, mobile_number, role")
+        .eq("mobile_number", candidate)
+        .maybeSingle();
+      if (viewRow?.id) return viewRow;
+    }
+
+    if (lastNine) {
+      const { data: fuzzyViewRow } = await supabase
+        .from("public_profiles_view")
+        .select("id, full_name, mobile_number, role")
+        .ilike("mobile_number", `%${lastNine}`)
+        .limit(1)
+        .maybeSingle();
+      if (fuzzyViewRow?.id) return fuzzyViewRow;
+    }
+
+    return null;
+  };
+
+  const register_assistant_in_dropdown = async (
+    assistant_name: string,
+    lawyer_id: string,
+  ) => {
+    if (!supabase) return;
+    const trimmed = assistant_name.trim();
+    if (!trimmed || trimmed === "بدون تخصيص" || !lawyer_id) return;
+    const nowIso = new Date().toISOString();
+    try {
+      const { error: upsertErr } = await supabase
+        .from("assistants")
+        .upsert(
+          [{ name: trimmed, user_id: lawyer_id, updated_at: nowIso }],
+          { onConflict: "name,user_id" },
+        );
+      if (upsertErr) {
+        const { data: existing } = await supabase
+          .from("assistants")
+          .select("name")
+          .eq("user_id", lawyer_id)
+          .eq("name", trimmed)
+          .maybeSingle();
+        if (!existing) {
+          await supabase
+            .from("assistants")
+            .insert([{ name: trimmed, user_id: lawyer_id, updated_at: nowIso }]);
+        }
+      }
+    } catch (e) {
+      console.warn("Notice: register_assistant_in_dropdown:", e);
+    }
+  };
+
   const handle_otp_submit = async (e: React.FormEvent) => {
     e.preventDefault();
     set_loading(true);
@@ -529,6 +625,63 @@ const LoginPage: React.FC<auth_page_props> = ({
           .select("*")
           .or(`mobile_number.eq.${normalized_mobile},mobile_number.eq.${form.mobile},mobile_number.eq.${e164_phone}`)
           .maybeSingle();
+
+        const isAssistantAccount = Boolean(
+          profileData?.lawyer_id ||
+            profileData?.lawyerId ||
+            current_user?.user_metadata?.lawyer_id ||
+            current_user?.user_metadata?.lawyer_mobile_number ||
+            is_assistant_signup ||
+            form.lawyer_mobile.trim(),
+        );
+
+        if (isAssistantAccount) {
+          const assistantUpdatePayload = {
+            mobile_verified: true,
+            trial_used: true,
+            updated_at: new Date().toISOString(),
+          };
+          if (profileData?.id) {
+            await supabase
+              .from("profiles")
+              .update(assistantUpdatePayload)
+              .eq("id", profileData.id);
+          }
+
+          const assistantPerms = normalizePermissions(
+            profileData?.permissions,
+            profileData,
+          );
+          if (profileData && canAssistantAccessOffice(profileData, assistantPerms)) {
+            set_message("تم تأكيد كود التحقق بنجاح. جاري تسجيل الدخول...");
+            if (on_verification_success) {
+              on_verification_success();
+            } else if (form.password) {
+              const phone = normalize_mobile_to_e164(form.mobile);
+              const email = `sy${phone!.substring(1)}@email.com`;
+              const { data: sign_in_data } =
+                await supabase.auth.signInWithPassword({
+                  email,
+                  password: form.password,
+                });
+              if (sign_in_data.user) {
+                sessionStorage.setItem(
+                  `just_logged_in_user_${sign_in_data.user.id}`,
+                  "true",
+                );
+                on_login_success(sign_in_data.user);
+              }
+            }
+          } else {
+            set_message(
+              !profileData?.is_approved
+                ? "تم التحقق من رقم جوالك بنجاح. حسابك بانتظار التفعيل من إدارة المنصة أولاً، وبعد التفعيل سيتم إعلام المحامي المدير للبت في دخولك ومنحك الصلاحيات."
+                : "تم تفعيل حسابك من إدارة المنصة وإعلام المحامي المدير برغبتك في الدخول إلى مكتبه. بانتظار قبول المحامي ومنحك الصلاحيات وإضافتك للمكتب.",
+            );
+            set_waiting_approval(true);
+          }
+          return;
+        }
 
         const hasUsedTrial = Boolean(
           profileData?.trial_used || profileData?.trialUsed
@@ -719,7 +872,16 @@ const LoginPage: React.FC<auth_page_props> = ({
               now.getMonth(),
               now.getDate(),
             );
-            const new_profile = {
+            const metaLawyerMobile =
+              sign_in_data.user.user_metadata?.lawyer_mobile_number;
+            let metaLawyerId =
+              sign_in_data.user.user_metadata?.lawyer_id || null;
+            if (!metaLawyerId && metaLawyerMobile) {
+              const resolved = await resolve_lawyer_by_mobile(metaLawyerMobile);
+              metaLawyerId = resolved?.id || null;
+            }
+            const isMetaAssistant = Boolean(metaLawyerId || metaLawyerMobile);
+            const new_profile: any = {
               id: sign_in_data.user.id,
               full_name: sign_in_data.user.user_metadata?.full_name || "مستخدم",
               mobile_number: normalized_mobile,
@@ -729,9 +891,13 @@ const LoginPage: React.FC<auth_page_props> = ({
                 email === "sy963958932922@email.com"
                   ? "admin"
                   : "user",
-              is_approved: true,
+              is_approved: !isMetaAssistant,
               is_active: true,
               mobile_verified: true,
+              lawyer_id: metaLawyerId,
+              permissions: isMetaAssistant
+                ? { ...EMPTY_ASSISTANT_PERMISSIONS, office_approved: false }
+                : null,
               subscription_start_date: to_input_date_string(now),
               subscription_end_date: to_input_date_string(oneYearLater),
             };
@@ -741,24 +907,66 @@ const LoginPage: React.FC<auth_page_props> = ({
                 .upsert([new_profile])
                 .select()
                 .single();
-            if (!create_error) profile = created_profile;
-            else console.error("Error creating profile:", create_error);
+            if (!create_error) {
+              profile = created_profile;
+            } else {
+              console.warn("Direct profile upsert on login failed, trying RPC:", create_error);
+              await supabase.rpc("register_pending_profile", {
+                target_user_id: sign_in_data.user.id,
+                expected_email: email,
+                p_full_name: new_profile.full_name,
+                p_mobile_number: normalized_mobile,
+                p_lawyer_id: metaLawyerId,
+              });
+              const { data: rpcFetched } = await supabase
+                .from("profiles")
+                .select("*")
+                .eq("id", sign_in_data.user.id)
+                .maybeSingle();
+              if (rpcFetched) profile = rpcFetched;
+            }
+          }
+
+          if (profile && profile.lawyer_id) {
+            if (profile.is_active === false) {
+              set_error(
+                "تم تعطيل حسابك. يرجى التواصل مع المحامي المدير أو إدارة المنصة.",
+              );
+              set_loading(false);
+              await supabase.auth.signOut();
+              return;
+            }
+            if (!profile.is_approved) {
+              set_error(
+                "حسابك بانتظار التفعيل من إدارة المنصة أولاً، وبعد التفعيل سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات.",
+              );
+              set_loading(false);
+              await supabase.auth.signOut();
+              return;
+            }
+            const assistantPerms = normalizePermissions(
+              profile.permissions,
+              profile,
+            );
+            if (!isAssistantAcceptedByLawyer(profile, assistantPerms)) {
+              set_error(
+                "تم تفعيل حسابك من إدارة المنصة وإعلام المحامي المدير برغبتك في الدخول إلى مكتبه. بانتظار موافقة المحامي ومنحك الصلاحيات وإضافتك للمكتب.",
+              );
+              set_loading(false);
+              await supabase.auth.signOut();
+              return;
+            }
           }
 
           if (
             profile &&
+            !profile.lawyer_id &&
             profile.mobile_verified === false &&
             profile.role !== "admin"
           ) {
             set_message("يرجى تأكيد رقم الجوال للمتابعة.");
             set_auth_step("otp");
             set_loading(false);
-            return;
-          }
-          if (profile && profile.lawyer_id && !profile.is_approved) {
-            set_error("حسابك بانتظار موافقة المحامي الرئيسي.");
-            set_loading(false);
-            await supabase.auth.signOut();
             return;
           }
           localStorage.setItem(
@@ -836,11 +1044,13 @@ const LoginPage: React.FC<auth_page_props> = ({
           return;
         }
 
+        const trimmed_name = form.full_name.trim();
         let meta_data: any = {
-          full_name: form.full_name,
+          full_name: trimmed_name,
           mobile_number: form.mobile,
         };
 
+        let target_lawyer: any = null;
         if (is_assistant_signup) {
           const normalized_lawyer_mobile = normalize_mobile_for_db(
             form.lawyer_mobile,
@@ -850,7 +1060,17 @@ const LoginPage: React.FC<auth_page_props> = ({
             set_loading(false);
             return;
           }
+          target_lawyer = await resolve_lawyer_by_mobile(form.lawyer_mobile);
+          if (!target_lawyer?.id) {
+            set_error(
+              "لم يتم العثور على مكتب محامٍ مسجل بهذا الرقم. يرجى التأكد من رقم جوال المحامي الرئيسي.",
+            );
+            set_loading(false);
+            return;
+          }
           meta_data.lawyer_mobile_number = normalized_lawyer_mobile;
+          meta_data.lawyer_id = target_lawyer.id;
+          meta_data.role = "user";
         }
 
         const { data, error: sign_up_error } =
@@ -860,6 +1080,9 @@ const LoginPage: React.FC<auth_page_props> = ({
             email_confirm: true,
             user_metadata: meta_data,
           });
+
+        let created_user = data?.user || null;
+        let has_signup_session = false;
 
         if (sign_up_error) {
           // If admin.createUser fails, try standard signUp as fallback
@@ -874,85 +1097,110 @@ const LoginPage: React.FC<auth_page_props> = ({
               options: { data: meta_data },
             });
           if (standard_error) throw standard_error;
-          if (standard_data.user) {
-            // Create profile manually since trigger might be missing
-            const now = new Date();
-            const fortyFiveDaysLater = new Date(
-              now.getFullYear(),
-              now.getMonth(),
-              now.getDate() + 45
-            );
-            await supabase.from("profiles").upsert([
+          if (
+            standard_data?.user &&
+            Array.isArray(standard_data.user.identities) &&
+            standard_data.user.identities.length === 0
+          ) {
+            throw new Error("رقم الجوال هذا مسجل مسبقاً. يرجى تسجيل الدخول أو استعادة كلمة المرور.");
+          }
+          created_user = standard_data.user;
+          has_signup_session = Boolean(standard_data?.session);
+        }
+
+        if (created_user) {
+          const now = new Date();
+          const fortyFiveDaysLater = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 45,
+          );
+          const is_admin_signup_email =
+            email === "nahwiabdo@gmail.com" ||
+            email === "avocat.nahwi@gmail.com" ||
+            email === "sy963958932922@email.com";
+
+          let profilePersisted = false;
+          if (has_signup_session) {
+            const { error: upsertErr } = await supabase.from("profiles").upsert([
               {
-                id: standard_data.user.id,
-                full_name: form.full_name,
+                id: created_user.id,
+                full_name: trimmed_name,
                 mobile_number: normalized_mobile,
-                role: is_assistant_signup
-                  ? "assistant"
-                  : email === "nahwiabdo@gmail.com" ||
-                      email === "avocat.nahwi@gmail.com" ||
-                      email === "sy963958932922@email.com"
-                    ? "admin"
-                    : "user",
-                is_approved: false, // All new users must enter verification code to activate
+                role: is_admin_signup_email ? "admin" : "user",
+                is_approved: false,
                 is_active: true,
-                mobile_verified: false,
+                mobile_verified: is_assistant_signup,
                 trial_used: false,
-                lawyer_id: null,
+                lawyer_id: target_lawyer?.id || null,
+                permissions: is_assistant_signup
+                  ? { ...EMPTY_ASSISTANT_PERMISSIONS, office_approved: false }
+                  : null,
                 subscription_start_date: to_input_date_string(now),
-                subscription_end_date: to_input_date_string(fortyFiveDaysLater),
+                subscription_end_date:
+                  target_lawyer?.subscription_end_date ||
+                  to_input_date_string(fortyFiveDaysLater),
               },
             ]);
+            if (!upsertErr) {
+              profilePersisted = true;
+            } else {
+              console.warn("Direct profile upsert after signUp failed, falling back to RPC:", upsertErr.message);
+            }
+          }
 
+          if (!profilePersisted) {
+            const { error: rpcErr } = await supabase.rpc("register_pending_profile", {
+              target_user_id: created_user.id,
+              expected_email: email,
+              p_full_name: trimmed_name,
+              p_mobile_number: normalized_mobile,
+              p_lawyer_id: target_lawyer?.id || null,
+            });
+            if (!rpcErr) {
+              profilePersisted = true;
+            } else {
+              // Check if handle_new_user database trigger already created the profile (readable when session exists)
+              if (has_signup_session) {
+                const { data: existingProfile } = await supabase
+                  .from("profiles")
+                  .select("id")
+                  .eq("id", created_user.id)
+                  .maybeSingle();
+                if (existingProfile?.id) {
+                  profilePersisted = true;
+                }
+              }
+              if (!profilePersisted) {
+                console.error("register_pending_profile failed:", rpcErr);
+                throw new Error(
+                  "تم إنشاء حساب الدخول لكن تعذر تسجيل الملف الشخصي في قاعدة البيانات. يرجى من مدير المنصة تشغيل سكربت تحديث قاعدة البيانات أو المحاولة مجدداً.",
+                );
+              }
+            }
+          }
+
+          if (is_assistant_signup && target_lawyer?.id) {
+            try {
+              await supabase.auth.signOut();
+            } catch (e) {}
+            set_message(
+              `تم تسجيل حسابك بنجاح للانضمام إلى مكتب (${target_lawyer.full_name || "المحامي الرئيسي"}). المرحلة الأولى: بانتظار تفعيل الحساب من إدارة المنصة، وبعدها سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات وإضافتك إلى مكتبه.`,
+            );
+            set_waiting_approval(true);
+            set_auth_step("otp");
+          } else {
             try {
               await supabase.rpc("generate_mobile_otp", {
-                target_user_id: standard_data.user.id,
+                target_user_id: created_user.id,
               });
             } catch (e) {}
             set_message(
               "تم إنشاء الحساب بنجاح. يرجى طلب كود التفعيل من المدير عبر واتساب.",
             );
+            set_waiting_approval(false);
             set_auth_step("otp");
           }
-        } else if (data.user) {
-          const now = new Date();
-          const fortyFiveDaysLater = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            now.getDate() + 45
-          );
-          // Create profile manually for admin-created user
-          await supabase.from("profiles").upsert([
-            {
-              id: data.user.id,
-              full_name: form.full_name,
-              mobile_number: normalized_mobile,
-              role: is_assistant_signup
-                ? "assistant"
-                : email === "nahwiabdo@gmail.com" ||
-                    email === "avocat.nahwi@gmail.com" ||
-                    email === "sy963958932922@email.com"
-                  ? "admin"
-                  : "user",
-              is_approved: false, // All new users must enter verification code to activate
-              is_active: true,
-              mobile_verified: false, // Set to false so they go through activation
-              trial_used: false,
-              lawyer_id: null,
-              subscription_start_date: to_input_date_string(now),
-              subscription_end_date: to_input_date_string(fortyFiveDaysLater),
-            },
-          ]);
-
-          try {
-            await supabase.rpc("generate_mobile_otp", {
-              target_user_id: data.user.id,
-            });
-          } catch (e) {}
-          set_message(
-            "تم إنشاء الحساب بنجاح. يرجى طلب كود التفعيل من المدير عبر واتساب.",
-          );
-          set_auth_step("otp");
         }
       } catch (err: any) {
         let error_message = err.message || "حدث خطأ أثناء إنشاء الحساب.";
@@ -983,7 +1231,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "12-12-2026");
+        localStorage.setItem("app_version", "13-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -1197,14 +1445,19 @@ const LoginPage: React.FC<auth_page_props> = ({
                     <ClockIcon className="w-10 h-10" />
                   </div>
                   <h3 className="text-xl font-bold text-gray-800">
-                    بانتظار تفعيل الحساب
+                    {is_assistant_signup
+                      ? "بانتظار تفعيل الحساب من إدارة المنصة"
+                      : "بانتظار تفعيل الحساب"}
                   </h3>
                   <p className="text-gray-600">
-                    تم التحقق من رقم جوالك. يرجى الانتظار حتى يقوم المدير
-                    بمراجعة وتفعيل حسابك بشكل نهائي.
+                    {is_assistant_signup
+                      ? "تم إرسال طلب تسجيلك إلى إدارة المنصة. بعد تفعيل حسابك من الإدارة، سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات وإضافتك إلى مكتبه."
+                      : "تم التحقق من رقم جوالك. يرجى الانتظار حتى يقوم المدير بمراجعة وتفعيل حسابك بشكل نهائي."}
                   </p>
                   <p className="text-sm text-gray-500">
-                    ستتمكن من تسجيل الدخول فور تفعيل الحساب.
+                    {is_assistant_signup
+                      ? "ستتمكن من الدخول للمكتب فور إتمام المرحلتين (تفعيل المنصة ثم موافقة المحامي المدير)."
+                      : "ستتمكن من تسجيل الدخول فور تفعيل الحساب."}
                   </p>
                 </div>
               )}
@@ -1466,7 +1719,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         </div>
 
         <div className="mt-8 text-center">
-          <p className="text-xs text-gray-400 mb-1">الإصدار: 12-12-2026</p>
+          <p className="text-xs text-gray-400 mb-1">الإصدار: 13-12-2026</p>
           <p className="text-xs text-gray-400">
             جميع حقوق الملكية محفوظة لشركة الحلول التقنية ©{" "}
             {new Date().getFullYear()}

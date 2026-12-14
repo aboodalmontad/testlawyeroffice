@@ -57,6 +57,22 @@ import type {
   AppDocumentBridge,
   ArchiveSyncSummary,
 } from "../utils/localArchiveTypes";
+import {
+  FULL_OWNER_PERMISSIONS,
+  TasksAndSessionsViewMode,
+  canAccessSpecificRecord,
+  canAssistantAccessOffice,
+  enforceVisibilityOnAppData,
+  filterAdminTasksForUser,
+  filterSessionsForUser,
+  getTaskAndSessionVisibilityState,
+  isAssistantAcceptedByLawyer,
+  isAssistantProfile,
+  mergeRegisteredAssistantsIntoDropdown,
+  normalizePermissions,
+  sanitizeClientsHierarchyForUser,
+} from "../utils/visibilityControl";
+import { fetch_guarded_record_from_supabase } from "./useOnlineData";
 
 export type AutoArchiveSyncStatus =
   | "idle"
@@ -69,7 +85,7 @@ export type AutoArchiveSyncStatus =
   | "unsupported";
 
 export const APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
-export const APP_VERSION = "12-12-2026";
+export const APP_VERSION = "13-12-2026";
 export const get_app_data_key = (user_id: string | null) =>
   user_id ? `${APP_DATA_KEY_PREFIX}_${user_id}` : APP_DATA_KEY_PREFIX;
 
@@ -371,6 +387,9 @@ const migrate_data = (old_data: any): AppData => {
     audit_logs: old_data.audit_logs || [],
     voice_tasks: old_data.voice_tasks || [],
     voice_task_recipients: old_data.voice_task_recipients || [],
+    standalone_sessions: Array.isArray(old_data.standalone_sessions)
+      ? old_data.standalone_sessions.map(migrate_session)
+      : undefined,
   };
 };
 
@@ -498,7 +517,7 @@ export const useSupabaseData = (
               if ('caches' in window) {
                   const cacheNames = await caches.keys();
                   for (let name of cacheNames) {
-                      if (name !== 'lawyer-app-cache-v2026-12-12') { // Keep specific versions if needed, or clear all
+                      if (name !== 'lawyer-app-cache-v2026-12-13') { // Keep specific versions if needed, or clear all
                           await caches.delete(name);
                       }
                   }
@@ -539,19 +558,150 @@ export const useSupabaseData = (
 
   const is_admin = React.useMemo(() => {
     if (!user) return false;
+    const adminEmails = [
+      "nahwiabdo@gmail.com",
+      "avocat.nahwi@gmail.com",
+      "sy963958932922@email.com",
+    ];
+    if (user.email && adminEmails.includes(user.email)) return true;
     const current_user_profile = data.profiles.find((p) => p.id === user.id);
     return current_user_profile?.role === "admin";
   }, [user, data.profiles]);
 
+  const current_user_profile: Profile | null = React.useMemo(() => {
+    if (!user) return null;
+    return data.profiles.find((p) => p.id === user.id) || null;
+  }, [user, data.profiles]);
+
+  const current_user_permissions: Permissions = React.useMemo(() => {
+    if (!user) return default_permissions;
+    if (isAssistantProfile(current_user_profile)) {
+      return normalizePermissions(
+        current_user_profile?.permissions,
+        current_user_profile,
+      );
+    }
+    return FULL_OWNER_PERMISSIONS;
+  }, [user, current_user_profile]);
+
+  const [assistant_view_mode, set_assistant_view_mode_state] =
+    React.useState<TasksAndSessionsViewMode>(() => {
+      try {
+        const saved = localStorage.getItem("assistant_view_mode");
+        if (saved === "assigned" || saved === "all") return saved;
+      } catch (e) {}
+      return "all";
+    });
+
+  const visibility_state = React.useMemo(
+    () =>
+      getTaskAndSessionVisibilityState({
+        permissions: current_user_permissions,
+        profile: current_user_profile,
+        requestedViewMode: assistant_view_mode,
+      }),
+    [current_user_permissions, current_user_profile, assistant_view_mode],
+  );
+
+  const set_assistant_view_mode = React.useCallback(
+    (mode: TasksAndSessionsViewMode) => {
+      const nextMode: TasksAndSessionsViewMode =
+        mode === "assigned" ? "assigned" : "all";
+      if (visibility_state.isManagerRestricted && nextMode === "all") {
+        set_assistant_view_mode_state("assigned");
+        return;
+      }
+      set_assistant_view_mode_state(nextMode);
+      try {
+        localStorage.setItem("assistant_view_mode", nextMode);
+        if (user?.id) {
+          localStorage.setItem(`assistant_view_mode_${user.id}`, nextMode);
+        }
+      } catch (e) {
+        console.error("Error persisting assistant view mode:", e);
+      }
+    },
+    [user?.id, visibility_state.isManagerRestricted],
+  );
+
+  React.useEffect(() => {
+    if (visibility_state.isManagerRestricted && assistant_view_mode !== "assigned") {
+      set_assistant_view_mode_state("assigned");
+    }
+  }, [visibility_state.isManagerRestricted, assistant_view_mode]);
+
   const filtered_data = React.useMemo(() => {
-    // If not admin, we always use the full data (which is already filtered by user_id in useSync/useOnlineData)
-    if (!is_admin) return data;
+    if (!is_admin) {
+      if (isAssistantProfile(current_user_profile)) {
+        if (
+          !canAssistantAccessOffice(
+            current_user_profile,
+            current_user_permissions,
+          )
+        ) {
+          return {
+            ...get_initial_data(),
+            profiles: data.profiles,
+          };
+        }
+        const scopedData = enforceVisibilityOnAppData(
+          data,
+          current_user_permissions,
+          current_user_profile,
+          "all",
+          effective_user_id,
+        );
+        return {
+          ...scopedData,
+          assistants: mergeRegisteredAssistantsIntoDropdown(
+            scopedData.assistants,
+            data.profiles,
+            effective_user_id,
+            deleted_ids.assistants,
+          ),
+        };
+      }
+      return {
+        ...data,
+        assistants: mergeRegisteredAssistantsIntoDropdown(
+          data.assistants,
+          data.profiles,
+          effective_user_id,
+          deleted_ids.assistants,
+        ),
+      };
+    }
 
     // If admin but NOT viewing a specific user, default to viewing ONLY their own data
     // This prevents admins from seeing everyone's data mixed together by default.
     const target_user_id = admin_viewing_user_id || user?.id;
 
     if (!target_user_id) return data;
+
+    const scopedAdminAssistants = Array.from(
+      data.assistants
+        .filter((a: any) => {
+          if (typeof a === "string") {
+            return a === "بدون تخصيص";
+          }
+          if (typeof a === "object" && a !== null && "user_id" in a) {
+            if (is_admin && !admin_viewing_user_id) {
+              return a.user_id === user?.id;
+            }
+            return a.user_id === target_user_id;
+          }
+          return false;
+        })
+        .reduce((acc: Map<string, any>, a: any) => {
+          const name = typeof a === "string" ? a : String(a.name || "بدون اسم");
+          const existing = acc.get(name);
+          if (!existing || (typeof existing === "string" && typeof a === "object")) {
+            acc.set(name, a);
+          }
+          return acc;
+        }, new Map<string, any>())
+        .values(),
+    );
 
     return {
       ...data,
@@ -568,83 +718,57 @@ export const useSupabaseData = (
       site_finances: data.site_finances.filter(
         (f) => f.user_id === target_user_id,
       ),
-      assistants: Array.from(
-        data.assistants
-          .filter((a: any) => {
-            if (typeof a === "string") {
-              return a === "بدون تخصيص";
-            }
-            if (typeof a === "object" && a !== null && "user_id" in a) {
-              if (is_admin && !admin_viewing_user_id) {
-                return a.user_id === user?.id;
-              }
-              return a.user_id === target_user_id;
-            }
-            return false;
-          })
-          .reduce((acc: Map<string, any>, a: any) => {
-            const name = typeof a === "string" ? a : String(a.name || "بدون اسم");
-            const existing = acc.get(name);
-            if (!existing || (typeof existing === "string" && typeof a === "object")) {
-              acc.set(name, a);
-            }
-            return acc;
-          }, new Map<string, any>())
-          .values(),
+      assistants: mergeRegisteredAssistantsIntoDropdown(
+        scopedAdminAssistants,
+        data.profiles,
+        target_user_id,
+        deleted_ids.assistants,
       ),
     };
-  }, [data, is_admin, admin_viewing_user_id, user?.id]);
+  }, [
+    data,
+    is_admin,
+    admin_viewing_user_id,
+    user?.id,
+    current_user_profile,
+    current_user_permissions,
+    effective_user_id,
+    deleted_ids.assistants,
+  ]);
 
-  const current_user_profile: Profile | null = React.useMemo(() => {
-    if (!user) return null;
-    return data.profiles.find((p) => p.id === user.id) || null;
-  }, [user, data.profiles]);
-
-  const current_user_permissions: Permissions = React.useMemo(() => {
-    if (!user) return default_permissions;
-    if (current_user_profile?.lawyer_id) {
-      const perms = current_user_profile.permissions;
-      if (perms && typeof perms === "object") {
-        // If it's the assistant object from the database, the actual flags are in the 'permissions' field
-        const actual_perms = (perms as any).permissions || perms;
-        return { ...default_permissions, ...actual_perms };
-      }
-      return { ...default_permissions, ...(perms || {}) };
-    }
-    return {
-      can_view_agenda: true,
-      can_view_clients: true,
-      can_add_client: true,
-      can_edit_client: true,
-      can_delete_client: true,
-      can_view_cases: true,
-      can_add_case: true,
-      can_edit_case: true,
-      can_delete_case: true,
-      can_view_sessions: true,
-      can_add_session: true,
-      can_edit_session: true,
-      can_delete_session: true,
-      can_postpone_session: true,
-      can_decide_session: true,
-      can_view_documents: true,
-      can_add_document: true,
-      can_delete_document: true,
-      can_view_finance: true,
-      can_add_financial_entry: true,
-      can_delete_financial_entry: true,
-      can_manage_invoices: true,
-      can_view_admin_tasks: true,
-      can_add_admin_task: true,
-      can_edit_admin_task: true,
-      can_delete_admin_task: true,
-      can_view_reports: true,
-    };
-  }, [user, data.profiles]);
+  const view_filtered_admin_tasks = React.useMemo(
+    () =>
+      filterAdminTasksForUser(
+        filtered_data.admin_tasks,
+        current_user_permissions,
+        current_user_profile,
+        visibility_state.effectiveViewMode,
+        effective_user_id,
+      ),
+    [
+      filtered_data.admin_tasks,
+      current_user_permissions,
+      current_user_profile,
+      visibility_state.effectiveViewMode,
+      effective_user_id,
+    ],
+  );
 
   const filtered_clients = React.useMemo(() => {
-    return filtered_data.clients;
-  }, [filtered_data.clients]);
+    return sanitizeClientsHierarchyForUser(
+      filtered_data.clients,
+      current_user_permissions,
+      current_user_profile,
+      visibility_state.effectiveViewMode,
+      effective_user_id,
+    );
+  }, [
+    filtered_data.clients,
+    current_user_permissions,
+    current_user_profile,
+    visibility_state.effectiveViewMode,
+    effective_user_id,
+  ]);
 
   // Load initial data from IndexedDB on mount or when user changes
   React.useEffect(() => {
@@ -680,12 +804,31 @@ export const useSupabaseData = (
 
           // Migration: Rename camelCase to snake_case and handle old structures
           const migrated = migrate_data(cached_data);
-          set_data(migrated);
-          has_local_data = 
-            migrated.clients.length > 0 || 
-            migrated.admin_tasks.length > 0 || 
-            migrated.appointments.length > 0 || 
-            migrated.accounting_entries.length > 0;
+          const localProfile = migrated.profiles.find((p) => p.id === user?.id);
+          const sanitizedLocal = isAssistantProfile(localProfile)
+            ? !canAssistantAccessOffice(
+                localProfile,
+                normalizePermissions(localProfile?.permissions, localProfile),
+              )
+              ? {
+                  ...get_initial_data(),
+                  profiles: migrated.profiles,
+                }
+              : enforceVisibilityOnAppData(
+                  migrated,
+                  normalizePermissions(localProfile?.permissions, localProfile),
+                  localProfile,
+                  "all",
+                  localProfile?.lawyer_id,
+                )
+            : migrated;
+          set_data(sanitizedLocal);
+          has_local_data =
+            sanitizedLocal.clients.length > 0 ||
+            sanitizedLocal.admin_tasks.length > 0 ||
+            sanitizedLocal.appointments.length > 0 ||
+            sanitizedLocal.accounting_entries.length > 0 ||
+            (sanitizedLocal.standalone_sessions?.length || 0) > 0;
         } else {
           // Reset to initial data if no cache for this specific user
           set_data(get_initial_data());
@@ -788,6 +931,12 @@ export const useSupabaseData = (
       const layoutSaved = localStorage.getItem(layoutKey);
       if (layoutSaved === "horizontal" || layoutSaved === "vertical") {
         set_admin_tasks_layout_state(layoutSaved as "horizontal" | "vertical");
+      }
+
+      const viewModeKey = `assistant_view_mode_${user.id}`;
+      const viewModeSaved = localStorage.getItem(viewModeKey);
+      if (viewModeSaved === "assigned" || viewModeSaved === "all") {
+        set_assistant_view_mode_state(viewModeSaved);
       }
     } catch (e) {
       console.error("Error loading user settings from localStorage:", e);
@@ -932,6 +1081,7 @@ export const useSupabaseData = (
         const profile_id = new_data?.id || old_data?.id;
 
         if (
+          is_admin ||
           lawyer_id === effective_user_id ||
           profile_id === user.id ||
           profile_id === effective_user_id
@@ -952,9 +1102,88 @@ export const useSupabaseData = (
     };
   }, [
     user?.id,
+    is_admin,
     is_online,
     is_auth_loading,
     effective_user_id,
+    fetch_and_refresh,
+  ]);
+
+  // Initial cloud refresh + periodic background sync for Admin & Office Managers
+  // Ensures new registrations / Stage 1 activations appear immediately even if local cache existed or Realtime missed an event
+  const initial_cloud_refresh_key_ref = React.useRef<string>("");
+  React.useEffect(() => {
+    if (!user?.id || !is_online || is_auth_loading) return;
+    const sessionRefreshKey = `${user.id}:${admin_viewing_user_id || "self"}`;
+    if (initial_cloud_refresh_key_ref.current === sessionRefreshKey) return;
+    initial_cloud_refresh_key_ref.current = sessionRefreshKey;
+
+    const timer = setTimeout(() => {
+      fetch_and_refresh();
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [
+    user?.id,
+    is_online,
+    is_auth_loading,
+    admin_viewing_user_id,
+    fetch_and_refresh,
+  ]);
+
+  React.useEffect(() => {
+    if (!user?.id || !is_online || is_auth_loading || admin_viewing_user_id) {
+      return;
+    }
+    const isAdminOrOfficeManager =
+      is_admin || !current_user_profile?.lawyer_id;
+    if (!isAdminOrOfficeManager) return;
+
+    const runBackgroundRefresh = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      if (is_dirty || sync_status === "syncing") return;
+      fetch_and_refresh();
+    };
+
+    const intervalId = setInterval(runBackgroundRefresh, 20000);
+    const handleVisibilityOrFocus = () => {
+      if (
+        typeof document === "undefined" ||
+        document.visibilityState === "visible"
+      ) {
+        runBackgroundRefresh();
+      }
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleVisibilityOrFocus);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    }
+
+    return () => {
+      clearInterval(intervalId);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleVisibilityOrFocus);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      }
+    };
+  }, [
+    user?.id,
+    is_online,
+    is_auth_loading,
+    admin_viewing_user_id,
+    is_admin,
+    current_user_profile?.lawyer_id,
+    is_dirty,
+    sync_status,
     fetch_and_refresh,
   ]);
 
@@ -1036,7 +1265,37 @@ export const useSupabaseData = (
 
     try {
       const dataStr = JSON.stringify(data, null, 2);
-      localStorage.setItem(`auto_backup_data_${userKey}`, dataStr);
+      try {
+        localStorage.setItem(`auto_backup_data_${userKey}`, dataStr);
+      } catch (storageErr: any) {
+        if (
+          storageErr?.name === "QuotaExceededError" ||
+          String(storageErr).includes("QuotaExceededError") ||
+          String(storageErr).includes("Exceeded")
+        ) {
+          console.warn("LocalStorage quota exceeded for auto backup, clearing old backups...");
+          for (let i = localStorage.length - 1; i >= 0; i--) {
+            const key = localStorage.key(i);
+            if (key && key.startsWith("auto_backup_data_") && key !== `auto_backup_data_${userKey}`) {
+              localStorage.removeItem(key);
+            }
+          }
+          try {
+            const slimData = {
+              ...data,
+              documents: (data.documents || []).map((d: any) => ({
+                ...d,
+                storage_path: d.storage_path ? "[stored]" : undefined,
+              })),
+            };
+            localStorage.setItem(`auto_backup_data_${userKey}`, JSON.stringify(slimData));
+          } catch (e2) {
+            console.warn("Auto backup storage skipped due to browser storage limits.");
+          }
+        } else {
+          throw storageErr;
+        }
+      }
       localStorage.setItem(`last_auto_backup_date_${userKey}`, todayStr);
       localStorage.setItem(`last_auto_backup_time_${userKey}`, new Date().toISOString());
 
@@ -1149,7 +1408,7 @@ export const useSupabaseData = (
   }, [data]);
 
   const all_sessions = React.useMemo(() => {
-    return filtered_data.clients.flatMap((c) =>
+    const hierarchical = filtered_clients.flatMap((c) =>
       c.cases.flatMap((cs) =>
         cs.stages.flatMap((st) =>
           st.sessions.map((s) => ({
@@ -1169,7 +1428,29 @@ export const useSupabaseData = (
         ),
       ),
     );
-  }, [filtered_data.clients]);
+    const seenIds = new Set(hierarchical.map((s) => s.id));
+    const standalone = (filtered_data.standalone_sessions || [])
+      .filter((s) => !seenIds.has(s.id))
+      .map((s) => ({
+        ...s,
+        court: s.court || "غير محدد",
+        is_postponed: Boolean(s.is_postponed),
+      }));
+    return filterSessionsForUser(
+      [...hierarchical, ...standalone],
+      current_user_permissions,
+      current_user_profile,
+      visibility_state.effectiveViewMode,
+      effective_user_id,
+    );
+  }, [
+    filtered_clients,
+    filtered_data.standalone_sessions,
+    current_user_permissions,
+    current_user_profile,
+    visibility_state.effectiveViewMode,
+    effective_user_id,
+  ]);
 
   const unpostponed_sessions = React.useMemo(() => {
     return all_sessions.filter(
@@ -1241,6 +1522,79 @@ export const useSupabaseData = (
     const intervalId = setInterval(check_unpostponed_today_sessions, 60000);
     return () => clearInterval(intervalId);
   }, [unpostponed_sessions]);
+
+  const notified_approval_keys_ref = React.useRef<Set<string>>(new Set());
+
+  React.useEffect(() => {
+    notified_approval_keys_ref.current.clear();
+    set_user_approval_alerts([]);
+  }, [user?.id]);
+
+  // Notify Platform Admin on pending account activations and Office Manager on activated assistants wanting to join office
+  React.useEffect(() => {
+    if (!user?.id || is_data_loading || (!is_admin && !current_user_profile)) return;
+
+    const newAlerts: RealtimeAlert[] = [];
+    const activeKeys = new Set<string>();
+    const baseId = Date.now() * 100;
+
+    if (is_admin) {
+      const pendingPlatform = (data.profiles || []).filter(
+        (p) => p.role !== "admin" && !p.is_approved && p.is_active !== false,
+      );
+      pendingPlatform.forEach((p, idx) => {
+        const key = `admin:${p.id}`;
+        activeKeys.add(key);
+        if (!notified_approval_keys_ref.current.has(key)) {
+          notified_approval_keys_ref.current.add(key);
+          newAlerts.push({
+            id: baseId + idx,
+            type: "userApproval",
+            message: p.lawyer_id
+              ? `مساعد جديد (${p.full_name}) سجل للانضمام لمكتب محامٍ وبانتظار تفعيل حسابه من إدارة المنصة.`
+              : `حساب جديد (${p.full_name}) بانتظار التفعيل من إدارة المنصة.`,
+          });
+        }
+      });
+    } else if (current_user_profile && !current_user_profile.lawyer_id) {
+      const waitingOfficeAcceptance = (data.profiles || []).filter(
+        (p) =>
+          p.lawyer_id === current_user_profile.id &&
+          p.is_approved &&
+          p.is_active !== false &&
+          !isAssistantAcceptedByLawyer(p, p.permissions),
+      );
+      waitingOfficeAcceptance.forEach((p, idx) => {
+        const key = `lawyer:${p.id}`;
+        activeKeys.add(key);
+        if (!notified_approval_keys_ref.current.has(key)) {
+          notified_approval_keys_ref.current.add(key);
+          newAlerts.push({
+            id: baseId + idx,
+            type: "userApproval",
+            message: `المساعد الجديد (${p.full_name}) تم تفعيل حسابه ويرغب الدخول إلى مكتبك. يمكنك قبوله ومنحه الصلاحيات وإضافته للمكتب من الإعدادات ← إدارة المساعدين.`,
+          });
+        }
+      });
+    }
+
+    // Prune resolved keys so future re-requests can notify again cleanly
+    for (const trackedKey of Array.from(notified_approval_keys_ref.current)) {
+      if (!activeKeys.has(trackedKey)) {
+        notified_approval_keys_ref.current.delete(trackedKey);
+      }
+    }
+
+    if (newAlerts.length > 0) {
+      set_user_approval_alerts((prev) => [...prev, ...newAlerts]);
+    }
+  }, [
+    user?.id,
+    is_admin,
+    is_data_loading,
+    current_user_profile,
+    data.profiles,
+  ]);
 
   // Check for appointment reminders and trigger alerts
   React.useEffect(() => {
@@ -2002,6 +2356,10 @@ export const useSupabaseData = (
 
   const postpone_session = React.useCallback(
     (session_id: string, next_date: string, reason: string): string | null => {
+      if (!current_user_permissions.can_postpone_session) {
+        return "ليس لديك صلاحية ترحيل الجلسات.";
+      }
+
       if (is_holiday(safe_revive_date(next_date))) {
         return "تحذير: التاريخ المختار يصادف عطلة رسمية أو نهاية أسبوع.";
       }
@@ -2033,9 +2391,56 @@ export const useSupabaseData = (
           if (found_session) break;
         }
 
-        if (!found_session) return prev;
+        const standalone_match =
+          !found_session && Array.isArray(prev.standalone_sessions)
+            ? prev.standalone_sessions.find((s) => s.id === session_id) || null
+            : null;
+        const target_session = found_session || standalone_match;
+
+        if (!target_session) return prev;
+
+        if (
+          !canAccessSpecificRecord({
+            table: "sessions",
+            record: target_session,
+            permissions: current_user_permissions,
+            profile: current_user_profile,
+            expectedOfficeOwnerId: effective_user_id,
+          })
+        ) {
+          return prev;
+        }
 
         const now = new Date().toISOString();
+
+        if (!found_session && standalone_match) {
+          return {
+            ...prev,
+            standalone_sessions: (prev.standalone_sessions || []).flatMap((s) =>
+              s.id === session_id
+                ? [
+                    {
+                      ...s,
+                      is_postponed: true,
+                      next_session_date: normalized_next_date,
+                      next_postponement_reason: reason,
+                      updated_at: now,
+                    },
+                    {
+                      ...s,
+                      id: generateId("session"),
+                      date: normalized_next_date,
+                      is_postponed: false,
+                      postponement_reason: reason,
+                      next_session_date: undefined,
+                      next_postponement_reason: undefined,
+                      updated_at: now,
+                    } as Session,
+                  ]
+                : [s],
+            ),
+          };
+        }
 
         return {
           ...prev,
@@ -2091,12 +2496,28 @@ export const useSupabaseData = (
       });
       return null;
     },
-    [set_full_data],
+    [set_full_data, current_user_permissions, current_user_profile, effective_user_id],
   );
 
   return {
     ...filtered_data,
+    admin_tasks: view_filtered_admin_tasks,
     clients: filtered_clients,
+    assistant_view_mode,
+    set_assistant_view_mode,
+    visibility_state,
+    fetch_guarded_record: fetch_guarded_record_from_supabase,
+    can_access_record: (
+      table: "admin_tasks" | "sessions" | "clients" | "cases" | "stages",
+      record: any,
+    ) =>
+      canAccessSpecificRecord({
+        table,
+        record,
+        permissions: current_user_permissions,
+        profile: current_user_profile,
+        expectedOfficeOwnerId: effective_user_id,
+      }),
     sync_status: sync_status,
     manual_sync: manual_sync,
     last_sync_error: last_sync_error,
@@ -2318,7 +2739,14 @@ export const useSupabaseData = (
     unpostponed_sessions,
     export_data: () => {
       try {
-        const data_str = JSON.stringify(data, null, 2);
+        const exportPayload = isAssistantProfile(current_user_profile)
+          ? {
+              ...filtered_data,
+              clients: filtered_clients,
+              admin_tasks: view_filtered_admin_tasks,
+            }
+          : filtered_data;
+        const data_str = JSON.stringify(exportPayload, null, 2);
         const blob = new Blob([data_str], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
@@ -2394,11 +2822,24 @@ export const useSupabaseData = (
       stage_id: string,
       session_id: string,
     ) => {
+      if (!current_user_permissions.can_delete_session) return;
       // 1. Audit log
       const client = data.clients.find((c) => c.id === client_id);
       const caseItem = client?.cases.find((cs) => cs.id === case_id);
       const stage = caseItem?.stages.find((st) => st.id === stage_id);
       const session = stage?.sessions.find((s) => s.id === session_id);
+      if (
+        session &&
+        !canAccessSpecificRecord({
+          table: "sessions",
+          record: session,
+          permissions: current_user_permissions,
+          profile: current_user_profile,
+          expectedOfficeOwnerId: effective_user_id,
+        })
+      ) {
+        return;
+      }
       if (session && user?.id) {
         logActivity(
           user.id,

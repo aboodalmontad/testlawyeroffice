@@ -447,7 +447,11 @@ const ClientCard: React.FC<{
               </button>
             </div>
           </div>
-          {client.cases.length > 0 ? (
+          {!permissions?.can_view_cases ? (
+            <p className="text-center text-gray-500 py-3">
+              ليس لديك صلاحية الاطلاع على قضايا هذا الموكل.
+            </p>
+          ) : client.cases.length > 0 ? (
             client.cases.map((caseItem) => (
               <div
                 key={caseItem.id}
@@ -532,24 +536,30 @@ const ClientCard: React.FC<{
                       >
                         المراحل والجلسات
                       </button>
-                      <button
-                        onClick={() => set_active_tab("accounting")}
-                        className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "accounting" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
-                      >
-                        المحاسبة
-                      </button>
-                      <button
-                        onClick={() => set_active_tab("documents")}
-                        className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "documents" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
-                      >
-                        الوثائق
-                      </button>
-                      <button
-                        onClick={() => set_active_tab("tasks")}
-                        className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "tasks" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
-                      >
-                        مهام القضية
-                      </button>
+                      {permissions?.can_view_finance && (
+                        <button
+                          onClick={() => set_active_tab("accounting")}
+                          className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "accounting" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
+                        >
+                          المحاسبة
+                        </button>
+                      )}
+                      {permissions?.can_view_documents && (
+                        <button
+                          onClick={() => set_active_tab("documents")}
+                          className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "documents" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
+                        >
+                          الوثائق
+                        </button>
+                      )}
+                      {permissions?.can_view_admin_tasks && (
+                        <button
+                          onClick={() => set_active_tab("tasks")}
+                          className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "tasks" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
+                        >
+                          مهام القضية
+                        </button>
+                      )}
                       <button
                         onClick={() => set_active_tab("notes")}
                         className={`px-3 sm:px-4 min-h-[42px] py-2 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 ${active_tab === "notes" ? "border-b-2 border-blue-500 text-blue-600 font-bold" : "text-gray-500"}`}
@@ -707,61 +717,67 @@ const ClientCard: React.FC<{
                                 <CalendarDaysIcon className="w-4 h-4 text-gray-400" />
                                 الجلسات
                               </h5>
-                              <SessionsTable
-                                sessions={stage.sessions
-                                  .map((s) => ({
-                                    ...s,
-                                    stage_id: stage.id,
-                                    stage_decision_date: stage.decision_date,
-                                  }))
-                                  .sort(
-                                    (a, b) =>
-                                      safe_revive_date(a.date).getTime() -
-                                      safe_revive_date(b.date).getTime(),
-                                  )}
-                                onPostpone={props.on_postpone_session}
-                                onEdit={
-                                  permissions?.can_edit_session
-                                    ? (session) =>
-                                        props.on_edit_session(
-                                          session,
-                                          stage,
-                                          caseItem,
-                                          client,
-                                        )
-                                    : undefined
-                                }
-                                onDelete={
-                                  permissions?.can_delete_session
-                                    ? (sessionId) =>
-                                        props.on_delete_session(
-                                          sessionId,
-                                          stage.id,
-                                          caseItem.id,
-                                          client.id,
-                                        )
-                                    : undefined
-                                }
-                                onUpdate={props.on_update_session}
-                                assistants={props.assistants}
-                                onDecide={props.on_decide}
-                                stage={stage}
-                                showSessionDate={true}
-                                onContextMenu={(e, session) =>
-                                  handleSessionContextMenu(
-                                    e,
-                                    session,
-                                    caseItem,
-                                    stage,
-                                  )
-                                }
-                              />
+                              {permissions?.can_view_sessions ? (
+                                <SessionsTable
+                                  sessions={stage.sessions
+                                    .map((s) => ({
+                                      ...s,
+                                      stage_id: stage.id,
+                                      stage_decision_date: stage.decision_date,
+                                    }))
+                                    .sort(
+                                      (a, b) =>
+                                        safe_revive_date(a.date).getTime() -
+                                        safe_revive_date(b.date).getTime(),
+                                    )}
+                                  onPostpone={props.on_postpone_session}
+                                  onEdit={
+                                    permissions?.can_edit_session
+                                      ? (session) =>
+                                          props.on_edit_session(
+                                            session,
+                                            stage,
+                                            caseItem,
+                                            client,
+                                          )
+                                      : undefined
+                                  }
+                                  onDelete={
+                                    permissions?.can_delete_session
+                                      ? (sessionId) =>
+                                          props.on_delete_session(
+                                            sessionId,
+                                            stage.id,
+                                            caseItem.id,
+                                            client.id,
+                                          )
+                                      : undefined
+                                  }
+                                  onUpdate={props.on_update_session}
+                                  assistants={props.assistants}
+                                  onDecide={props.on_decide}
+                                  stage={stage}
+                                  showSessionDate={true}
+                                  onContextMenu={(e, session) =>
+                                    handleSessionContextMenu(
+                                      e,
+                                      session,
+                                      caseItem,
+                                      stage,
+                                    )
+                                  }
+                                />
+                              ) : (
+                                <p className="p-3 text-center text-xs text-gray-500">
+                                  ليس لديك صلاحية الاطلاع على الجلسات.
+                                </p>
+                              )}
                             </div>
                           </div>
                         ))}
                       </div>
                     )}
-                    {active_tab === "accounting" && (
+                    {active_tab === "accounting" && permissions?.can_view_finance && (
                       <CaseAccounting
                         case_data={caseItem}
                         client={client}
@@ -774,10 +790,10 @@ const ClientCard: React.FC<{
                         }
                       />
                     )}
-                    {active_tab === "documents" && (
+                    {active_tab === "documents" && permissions?.can_view_documents && (
                       <CaseDocuments caseId={caseItem.id} />
                     )}
-                    {active_tab === "tasks" && (
+                    {active_tab === "tasks" && permissions?.can_view_admin_tasks && (
                       <CaseTasks
                         caseItem={caseItem}
                         clientName={client.name}

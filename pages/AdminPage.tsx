@@ -28,6 +28,11 @@ import { useData } from "../context/DataContext";
 import UserDetailsModal from "../components/UserDetailsModal";
 import { fetch_data_from_supabase } from "../hooks/useOnlineData";
 import { useFeedback } from "../context/FeedbackContext";
+import {
+  canAssistantAccessOffice,
+  groupUsersForAdminTable,
+  isAssistantAcceptedByLawyer,
+} from "../utils/visibilityControl";
 
 const formatSubscriptionDateRange = (user: Profile): string => {
   const { subscription_start_date, subscription_end_date } = user;
@@ -195,7 +200,30 @@ const UserRow: React.FC<UserRowProps> = ({
               )}
               {is_assistant && (
                 <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                  مساعد
+                  مساعد{lawyer?.full_name ? ` (${lawyer.full_name})` : ""}
+                </span>
+              )}
+              {is_assistant && (
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    !user.is_approved
+                      ? "bg-amber-100 text-amber-800"
+                      : user.is_active === false
+                        ? "bg-red-100 text-red-700"
+                        : !isAssistantAcceptedByLawyer(user, user.permissions)
+                          ? "bg-blue-100 text-blue-800"
+                          : canAssistantAccessOffice(user, user.permissions)
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {!user.is_approved
+                    ? "بانتظار تفعيل المنصة"
+                    : user.is_active === false
+                      ? "معطّل"
+                      : !isAssistantAcceptedByLawyer(user, user.permissions)
+                        ? "مفعّل من المنصة — بانتظار قبول المحامي"
+                        : "مفعّل داخل المكتب"}
                 </span>
               )}
               {is_assistant && !is_parent_active && (
@@ -516,9 +544,10 @@ const AdminPage: React.FC = () => {
 
   const toggle_user_approval = async (user: Profile) => {
     if (!supabase || user.role === "admin") return;
+    const nextApproved = !user.is_approved;
     const updatedUser = {
       ...user,
-      is_approved: !user.is_approved,
+      is_approved: nextApproved,
       updated_at: new Date().toISOString(),
     };
     setUsers((prev) => prev.map((u) => (u.id === user.id ? updatedUser : u)));
@@ -529,6 +558,14 @@ const AdminPage: React.FC = () => {
         .update({ is_approved: updatedUser.is_approved })
         .eq("id", user.id);
       if (error) throw error;
+      if (user.lawyer_id) {
+        showFeedback(
+          nextApproved
+            ? "تم تفعيل حساب المساعد من إدارة المنصة، وسيتم إشعار المحامي المدير لقبول دخوله ومنحه الصلاحيات."
+            : "تم إلغاء تفعيل حساب المساعد من المنصة.",
+          "success",
+        );
+      }
       fetch_and_refresh();
     } catch (err: any) {
       console.error("Failed to toggle approval:", err);
@@ -726,10 +763,23 @@ const AdminPage: React.FC = () => {
     }
   };
 
+  const pendingApprovalUsers = React.useMemo(() => {
+    return users
+      .filter(
+        (u) => u.role !== "admin" && !u.is_approved && u.is_active !== false,
+      )
+      .sort((a, b) => {
+        const dateA = a.created_at ? safe_revive_date(a.created_at).getTime() : 0;
+        const dateB = b.created_at ? safe_revive_date(b.created_at).getTime() : 0;
+        return dateB - dateA;
+      });
+  }, [users]);
+
   const filtered_users = React.useMemo(() => {
     return users.filter((u) => {
+      const q = search_query.toLowerCase();
       const matches_search =
-        u.full_name.toLowerCase().includes(search_query.toLowerCase()) ||
+        (u.full_name || "").toLowerCase().includes(q) ||
         (u.mobile_number || "").includes(search_query);
 
       const matches_status =
@@ -742,38 +792,12 @@ const AdminPage: React.FC = () => {
     });
   }, [users, search_query, filter_status]);
 
-  // Organize users into hierarchy: Lawyers (and admins) at top, their assistants nested
-  const grouped_users = React.useMemo(() => {
-    // 1. Find all users who are NOT assistants (Lawyers/Admins)
-    const lawyers = filtered_users.filter((u) => !u.lawyer_id);
-
-    // 2. Create a map of lawyer_id -> [assistants]
-    const assistantMap = new Map<string, Profile[]>();
-    filtered_users
-      .filter((u) => u.lawyer_id)
-      .forEach((assistant) => {
-        const lawyerId = assistant.lawyer_id!;
-        if (!assistantMap.has(lawyerId)) {
-          assistantMap.set(lawyerId, []);
-        }
-        assistantMap.get(lawyerId)!.push(assistant);
-      });
-
-    // 3. Sort lawyers: Admins first, then by newest
-    const sortedLawyers = [...lawyers].sort((a, b) => {
-      if (a.role === "admin" && b.role !== "admin") return -1;
-      if (a.role !== "admin" && b.role === "admin") return 1;
-      const dateA = a.created_at ? safe_revive_date(a.created_at).getTime() : 0;
-      const dateB = b.created_at ? safe_revive_date(b.created_at).getTime() : 0;
-      return dateB - dateA;
-    });
-
-    // 4. Return structure for rendering
-    return sortedLawyers.map((lawyer) => ({
-      lawyer,
-      assistants: assistantMap.get(lawyer.id) || [],
-    }));
-  }, [filtered_users]);
+  // Organize users into hierarchy without ever dropping pending/searched or orphaned assistants
+  const grouped_result = React.useMemo(() => {
+    return groupUsersForAdminTable(users, filtered_users, (d) =>
+      d ? safe_revive_date(d).getTime() : 0,
+    );
+  }, [users, filtered_users]);
 
   const stats = React.useMemo(() => {
     let total = 0;
@@ -903,6 +927,71 @@ const AdminPage: React.FC = () => {
         </div>
       </div>
 
+      {pendingApprovalUsers.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <ExclamationTriangleIcon className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-bold text-amber-900 text-sm sm:text-base">
+                  يوجد {pendingApprovalUsers.length} حساب بانتظار التفعيل من إدارة المنصة
+                </h3>
+                <p className="text-xs text-amber-700">
+                  عند تفعيل حساب المساعد من المنصة، سيتم إعلام المحامي المدير تلقائياً لقبوله ومنحه الصلاحيات.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                set_filter_status(filter_status === "pending" ? "all" : "pending")
+              }
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-colors shrink-0"
+            >
+              {filter_status === "pending"
+                ? "عرض جميع المستخدمين"
+                : `عرض المعلّقين (${pendingApprovalUsers.length})`}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {pendingApprovalUsers.slice(0, 4).map((pendingUser) => {
+              const parentLawyer = pendingUser.lawyer_id
+                ? users.find((u) => u.id === pendingUser.lawyer_id)
+                : undefined;
+              return (
+                <div
+                  key={pendingUser.id}
+                  className="bg-white border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 text-sm truncate">
+                      {pendingUser.full_name}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
+                      {pendingUser.lawyer_id
+                        ? `مساعد في مكتب: ${parentLawyer?.full_name || "محامٍ مسجل"}`
+                        : "محامٍ جديد"}
+                      {pendingUser.mobile_number
+                        ? ` • ${getDisplayPhoneNumber(pendingUser.mobile_number)}`
+                        : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => toggle_user_approval(pendingUser)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shrink-0 transition-colors"
+                  >
+                    تفعيل الحساب
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Search and Filters */}
       <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row gap-4">
         <div className="flex-grow relative">
@@ -922,7 +1011,9 @@ const AdminPage: React.FC = () => {
             className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-bold"
           >
             <option value="all">جميع الحالات</option>
-            <option value="pending">بانتظار الموافقة</option>
+            <option value="pending">
+              بانتظار الموافقة ({pendingApprovalUsers.length})
+            </option>
             <option value="active">نشط</option>
             <option value="inactive">غير نشط</option>
           </select>
@@ -953,7 +1044,7 @@ const AdminPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {grouped_users.map(({ lawyer, assistants }) => (
+              {grouped_result.groups.map(({ lawyer, assistants }) => (
                 <React.Fragment key={lawyer.id}>
                   {/* Lawyer Row */}
                   <UserRow
@@ -1004,9 +1095,43 @@ const AdminPage: React.FC = () => {
                     ))}
                 </React.Fragment>
               ))}
-              {grouped_users.length === 0 && (
+              {grouped_result.orphanAssistants.map((assistant) => (
+                <UserRow
+                  key={assistant.id}
+                  user={assistant}
+                  lawyer={{
+                    id: assistant.lawyer_id || "",
+                    full_name: "مكتب غير مرتبط",
+                    mobile_number: "",
+                    is_approved: true,
+                    is_active: true,
+                    mobile_verified: true,
+                    subscription_start_date: null,
+                    subscription_end_date: null,
+                    role: "user",
+                  }}
+                  on_view={() => set_viewing_user(assistant)}
+                  on_edit={() => set_editing_user(assistant)}
+                  on_delete={() => set_user_to_delete(assistant)}
+                  on_toggle_approval={() => toggle_user_approval(assistant)}
+                  on_toggle_active={() => toggle_user_active_status(assistant)}
+                  on_toggle_verification={() =>
+                    toggle_user_verification(assistant)
+                  }
+                  on_generate_otp={() =>
+                    handle_generate_and_send_otp(assistant)
+                  }
+                  on_view_office={(u) => set_admin_viewing_user_id(u.id)}
+                  on_download_backup={handle_download_single_backup}
+                  generating_otp_for={generating_otp_for}
+                  current_admin_id={user_id}
+                  unfiltered_data={unfiltered_data}
+                />
+              ))}
+              {grouped_result.groups.length === 0 &&
+                grouped_result.orphanAssistants.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="text-center py-20">
+                  <td colSpan={8} className="text-center py-20">
                     <div className="flex flex-col items-center gap-2">
                       <UserGroupIcon className="w-12 h-12 text-slate-200" />
                       <p className="text-slate-400 font-medium">

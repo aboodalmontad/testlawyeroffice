@@ -24,6 +24,13 @@ import {
 } from "../types";
 import { get_db, DOCS_FILES_STORE_NAME } from "../utils/db";
 import { safe_revive_date } from "../utils/dateUtils";
+import {
+  canAssistantAccessOffice,
+  enforceVisibilityOnFlatData,
+  isAssistantProfile,
+  mergeRegisteredAssistantsIntoDropdown,
+  normalizePermissions,
+} from "../utils/visibilityControl";
 
 export type SyncStatus =
   | "loading"
@@ -91,7 +98,11 @@ const dedupeAssistantsList = (items: any[]): any[] => {
   return Array.from(byName.values());
 };
 
-const construct_data = (flat_data: Partial<FlatData>): AppData => {
+const construct_data = (
+  flat_data: Partial<FlatData>,
+  officeOwnerId?: string | null,
+  deletedAssistantNames?: Set<string> | string[] | null,
+): AppData => {
   const session_map = new Map<string, Session[]>();
   (flat_data.sessions || []).forEach((s) => {
     const stage_id = s.stage_id;
@@ -186,10 +197,24 @@ const construct_data = (flat_data: Partial<FlatData>): AppData => {
     }
   });
 
-  return {
-    clients: (flat_data.clients || []).map(
-      (c) => ({ ...c, cases: case_map.get(c.id) || [] }) as Client,
+  const builtClients = (flat_data.clients || []).map(
+    (c) => ({ ...c, cases: case_map.get(c.id) || [] }) as Client,
+  );
+  const includedSessionIds = new Set<string>();
+  builtClients.forEach((c) =>
+    (c.cases || []).forEach((cs) =>
+      (cs.stages || []).forEach((st) =>
+        (st.sessions || []).forEach((s) => includedSessionIds.add(s.id)),
+      ),
     ),
+  );
+  const orphanSessions = (flat_data.sessions || []).filter(
+    (s: any) => s && !includedSessionIds.has(s.id),
+  ) as Session[];
+
+  return {
+    clients: builtClients,
+    standalone_sessions: orphanSessions.length > 0 ? orphanSessions : undefined,
     admin_tasks: (flat_data.admin_tasks || []).map((t: any) => {
       let audio = t.audio_url;
       let img = t.image_url;
@@ -230,14 +255,19 @@ const construct_data = (flat_data: Partial<FlatData>): AppData => {
     }) as any,
     appointments: (flat_data.appointments || []) as any,
     accounting_entries: (flat_data.accounting_entries || []) as any,
-    assistants: dedupeAssistantsList(
-      (flat_data.assistants || []).map((a) => {
-        if (typeof a === "string") return a;
-        if (typeof a === "object" && a !== null) {
-          return a;
-        }
-        return "بدون اسم";
-      }),
+    assistants: mergeRegisteredAssistantsIntoDropdown(
+      dedupeAssistantsList(
+        (flat_data.assistants || []).map((a) => {
+          if (typeof a === "string") return a;
+          if (typeof a === "object" && a !== null) {
+            return a;
+          }
+          return "بدون اسم";
+        }),
+      ),
+      flat_data.profiles,
+      officeOwnerId,
+      deletedAssistantNames,
     ) as any,
     invoices: (flat_data.invoices || []).map((inv) => ({
       ...inv,
@@ -425,10 +455,18 @@ const apply_deletions_to_local = (
   );
   const stage_ids = new Set(filtered_stages.map((s) => s.id));
 
+  const has_stage_hierarchy = local_flat_data.stages.length > 0;
   const filtered_sessions = filter_items(
     local_flat_data.sessions,
     "sessions",
-  ).filter((s) => stage_ids.has(s.stage_id));
+  ).filter((s) => {
+    const is_stage_deleted =
+      s.stage_id &&
+      (deletion_ids_set.has(s.stage_id) ||
+        deletion_map.has(`stages:${s.stage_id}`));
+    if (is_stage_deleted) return false;
+    return !has_stage_hierarchy || stage_ids.has(s.stage_id);
+  });
 
   const filtered_invoices = filter_items(
     local_flat_data.invoices,
@@ -590,9 +628,14 @@ export const use_sync = ({
     const stages = cases.flatMap((cs) =>
       cs.stages.map((st) => ({ ...st, case_id: cs.id })),
     );
-    const sessions = stages.flatMap((st) =>
+    const stageSessions = stages.flatMap((st) =>
       st.sessions.map((s) => ({ ...s, stage_id: st.id })),
     );
+    const seenSessionIds = new Set(stageSessions.map((s) => s.id));
+    const standalone = (data.standalone_sessions || []).filter(
+      (s) => s && !seenSessionIds.has(s.id),
+    );
+    const sessions = [...stageSessions, ...standalone];
     const invoice_items = data.invoices.flatMap((inv) =>
       inv.items.map((item) => ({ ...item, invoice_id: inv.id })),
     );
@@ -842,8 +885,43 @@ export const use_sync = ({
         );
         await cleanup_local_files(remote_deletions);
 
+        // 3.5 Enforce fresh server permissions & manager restriction before diff/merge (purges stale local cache)
+        const fresh_profile =
+          (remote_flat_data.profiles || []).find((p: any) => p.id === current_user.id) ||
+          (local_flat_data.profiles || []).find((p: any) => p.id === current_user.id);
+        const fresh_permissions = normalizePermissions(
+          fresh_profile?.permissions,
+          fresh_profile,
+        );
+        const office_owner_id =
+          fresh_profile?.lawyer_id || effective_user_id_ref.current || current_user.id;
+        if (isAssistantProfile(fresh_profile)) {
+          if (!canAssistantAccessOffice(fresh_profile, fresh_permissions)) {
+            const lockedData = construct_data(
+              { profiles: fresh_profile ? [fresh_profile] : [] },
+              office_owner_id,
+            );
+            on_data_synced(lockedData);
+            set_status("synced");
+            return;
+          }
+          remote_flat_data = enforceVisibilityOnFlatData(
+            remote_flat_data,
+            fresh_permissions,
+            fresh_profile,
+            office_owner_id,
+          );
+          local_flat_data = enforceVisibilityOnFlatData(
+            local_flat_data,
+            fresh_permissions,
+            fresh_profile,
+            office_owner_id,
+          );
+        }
+
         const is_local_effectively_empty =
           local_flat_data.clients.length === 0 &&
+          local_flat_data.sessions.length === 0 &&
           local_flat_data.admin_tasks.length === 0 &&
           local_flat_data.appointments.length === 0 &&
           local_flat_data.accounting_entries.length === 0 &&
@@ -866,7 +944,11 @@ export const use_sync = ({
             "info",
             "البيانات المحلية فارغة، جاري استعادة البيانات من السحابة...",
           );
-          const fresh_data = construct_data(remote_flat_data);
+          const fresh_data = construct_data(
+            remote_flat_data,
+            office_owner_id,
+            deleted_ids_ref.current.assistants,
+          );
           on_data_synced(fresh_data);
           set_status("synced");
           log("success", "تمت استعادة البيانات بنجاح.");
@@ -1302,7 +1384,20 @@ export const use_sync = ({
           log("success", `تم رفع ${total_upserts} سجلات بنجاح.`);
         }
 
-        const final_merged_data = construct_data(merged_flat_data as FlatData);
+        const sanitized_merged_flat = isAssistantProfile(fresh_profile)
+          ? enforceVisibilityOnFlatData(
+              merged_flat_data as FlatData,
+              fresh_permissions,
+              fresh_profile,
+              office_owner_id,
+            )
+          : (merged_flat_data as FlatData);
+
+        const final_merged_data = construct_data(
+          sanitized_merged_flat,
+          office_owner_id,
+          deleted_ids_sets.assistants,
+        );
         setStoredLastSyncTime(current_user.id, Date.now());
         on_data_synced_ref.current(final_merged_data);
         on_deletions_synced_ref.current(successful_deletions);
@@ -1417,6 +1512,44 @@ export const use_sync = ({
         );
         await cleanup_local_files(remote_deletions);
 
+        const fresh_profile =
+          (remote_flat_data.profiles || []).find((p: any) => p.id === current_user.id) ||
+          (local_flat_data.profiles || []).find((p: any) => p.id === current_user.id);
+        const fresh_permissions = normalizePermissions(
+          fresh_profile?.permissions,
+          fresh_profile,
+        );
+        const office_owner_id =
+          fresh_profile?.lawyer_id || effective_user_id_ref.current || current_user.id;
+        const filtered_remote_flat_data = isAssistantProfile(fresh_profile)
+          ? !canAssistantAccessOffice(fresh_profile, fresh_permissions)
+            ? { profiles: fresh_profile ? [fresh_profile] : [] }
+            : enforceVisibilityOnFlatData(
+                remote_flat_data,
+                fresh_permissions,
+                fresh_profile,
+                office_owner_id,
+              )
+          : remote_flat_data;
+        if (isAssistantProfile(fresh_profile)) {
+          if (!canAssistantAccessOffice(fresh_profile, fresh_permissions)) {
+            const lockedData = construct_data(
+              { profiles: fresh_profile ? [fresh_profile] : [] },
+              office_owner_id,
+            );
+            setStoredLastSyncTime(current_user.id, Date.now());
+            on_data_synced_ref.current(lockedData);
+            set_status("synced");
+            return;
+          }
+          local_flat_data = enforceVisibilityOnFlatData(
+            local_flat_data,
+            fresh_permissions,
+            fresh_profile,
+            office_owner_id,
+          );
+        }
+
         const remote_deletion_ids_set = new Set<string>();
         (remote_deletions || []).forEach((d) => {
           if (d.record_id) remote_deletion_ids_set.add(d.record_id);
@@ -1428,12 +1561,12 @@ export const use_sync = ({
         const all_keys = Array.from(
           new Set([
             ...Object.keys(local_flat_data),
-            ...Object.keys(remote_flat_data),
+            ...Object.keys(filtered_remote_flat_data),
           ]),
         ) as (keyof FlatData)[];
 
         for (const key of all_keys) {
-          const remote_items = (remote_flat_data as any)[key] || [];
+          const remote_items = (filtered_remote_flat_data as any)[key] || [];
           const local_items = (local_flat_data as any)[key] || [];
 
           const merged_items = merge_for_refresh(
@@ -1447,7 +1580,20 @@ export const use_sync = ({
           (merged_flat_data as any)[key] = merged_items;
         }
 
-        const final_merged_data = construct_data(merged_flat_data as FlatData);
+        const sanitized_merged_flat = isAssistantProfile(fresh_profile)
+          ? enforceVisibilityOnFlatData(
+              merged_flat_data as FlatData,
+              fresh_permissions,
+              fresh_profile,
+              office_owner_id,
+            )
+          : (merged_flat_data as FlatData);
+
+        const final_merged_data = construct_data(
+          sanitized_merged_flat,
+          office_owner_id,
+          deleted_ids_sets.assistants,
+        );
         setStoredLastSyncTime(current_user.id, Date.now());
         on_data_synced_ref.current(final_merged_data);
         set_status("synced");

@@ -12,7 +12,14 @@ interface CaseTasksProps {
 }
 
 const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTasks }) => {
-  const { assistants, set_admin_tasks, user_id } = useData();
+  const {
+    assistants,
+    set_admin_tasks,
+    effective_user_id,
+    permissions,
+    visibility_state,
+    current_user_profile,
+  } = useData();
   const [isModalOpen, setIsModalOpen] = React.useState(false);
   const [editingTask, setEditingTask] = React.useState<CaseTask | null>(null);
   const [selectedTaskImageUrl, setSelectedTaskImageUrl] = React.useState<string | null>(null);
@@ -72,6 +79,11 @@ const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTas
         } : t
       ));
     } else {
+      const restrictedAssignee =
+        visibility_state?.isManagerRestricted && current_user_profile?.full_name
+          ? current_user_profile.full_name
+          : undefined;
+
       // Create new task
       const newTask: CaseTask = {
         id: Date.now().toString(),
@@ -79,7 +91,7 @@ const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTas
         due_date: taskData.due_date,
         completed: false,
         importance: taskData.importance,
-        assignee: taskData.assignee,
+        assignee: restrictedAssignee || taskData.assignee,
         image_url: taskData.image_url,
         audio_url: taskData.audio_url,
       };
@@ -88,7 +100,7 @@ const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTas
       // Add to global admin tasks
       const globalTask: AdminTask = {
         ...newTask,
-        user_id: user_id,
+        user_id: effective_user_id,
         location: taskData.location || "غير محدد",
         case_id: caseItem.id,
         image_url: taskData.image_url,
@@ -119,14 +131,24 @@ const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTas
     setIsModalOpen(true);
   };
 
+  if (!permissions.can_view_admin_tasks) {
+    return (
+      <div className="p-4 bg-gray-50 rounded-lg text-center text-sm text-gray-500">
+        ليس لديك صلاحية الاطلاع على مهام القضية.
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 bg-gray-50 rounded-lg">
       <div className="flex justify-between items-center mb-4">
         <h3 className="text-lg font-semibold">مهام القضية</h3>
-        <button onClick={() => { setEditingTask(null); setIsModalOpen(true); }} className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors text-sm">
-          <PlusIcon className="w-5 h-5" />
-          <span>مهمة جديدة</span>
-        </button>
+        {permissions.can_add_admin_task && (
+          <button onClick={() => { setEditingTask(null); setIsModalOpen(true); }} className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors text-sm">
+            <PlusIcon className="w-5 h-5" />
+            <span>مهمة جديدة</span>
+          </button>
+        )}
       </div>
       {tasks.length === 0 ? (
         <p className="text-sm text-gray-500 text-center py-4">لا توجد مهام حالياً</p>
@@ -162,12 +184,16 @@ const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTas
                 <span className={`flex-grow ${task.completed ? "line-through text-gray-500" : ""}`}>
                   {cleanTask || (taskAudio ? "مهمة صوتية" : "مهمة")}
                 </span>
-                <button onClick={() => openEditModal(task)} className="p-1 hover:bg-gray-200 rounded">
-                  <PencilIcon className="w-5 h-5 text-gray-500" />
-                </button>
-                <button onClick={() => deleteTask(task.id)}>
-                  <TrashIcon className="w-5 h-5 text-red-500" />
-                </button>
+                {permissions.can_edit_admin_task && (
+                  <button onClick={() => openEditModal(task)} className="p-1 hover:bg-gray-200 rounded">
+                    <PencilIcon className="w-5 h-5 text-gray-500" />
+                  </button>
+                )}
+                {permissions.can_delete_admin_task && (
+                  <button onClick={() => deleteTask(task.id)}>
+                    <TrashIcon className="w-5 h-5 text-red-500" />
+                  </button>
+                )}
               </div>
               {taskImg && (
                 <div className="mr-7">
@@ -201,6 +227,11 @@ const CaseTasks: React.FC<CaseTasksProps> = ({ caseItem, clientName, onUpdateTas
               }
         }
         assistants={assistants}
+        restrictedAssigneeName={
+          visibility_state?.isManagerRestricted
+            ? current_user_profile?.full_name
+            : undefined
+        }
       />
 
       {/* Lightbox Modal */}

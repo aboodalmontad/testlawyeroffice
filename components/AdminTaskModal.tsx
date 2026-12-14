@@ -34,6 +34,7 @@ interface AdminTaskModalProps {
     task_type?: "admin" | "office";
   };
   assistants: (string | { name: string; user_id?: string })[];
+  restrictedAssigneeName?: string;
 }
 
 interface VoiceReviewState {
@@ -104,6 +105,7 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
   onSubmit,
   initialData,
   assistants,
+  restrictedAssigneeName,
 }) => {
   const [task_form_data, set_task_form_data] = React.useState({
     task: "",
@@ -191,7 +193,7 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
         task: "",
         due_date: to_input_date_string(new Date()),
         importance: "normal" as const,
-        assignee: "بدون تخصيص",
+        assignee: restrictedAssigneeName || "بدون تخصيص",
         location: "",
         image_url: undefined as string | undefined,
         case_id: undefined as string | undefined,
@@ -201,6 +203,7 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
       set_task_form_data({
         ...defaultState,
         ...initialData,
+        assignee: restrictedAssigneeName || initialData?.assignee || defaultState.assignee,
         due_date: initialData?.due_date
           ? to_input_date_string(initialData.due_date)
           : defaultState.due_date,
@@ -401,6 +404,7 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
 
     onSubmit({
       ...task_form_data,
+      assignee: restrictedAssigneeName || task_form_data.assignee,
       task: taskText,
       case_id: initialData?.case_id,
       id: initialData?.id,
@@ -920,26 +924,42 @@ const AdminTaskModal: React.FC<AdminTaskModalProps> = ({
             </label>
             <select
               name="assignee"
-              value={task_form_data.assignee || "بدون تخصيص"}
+              value={restrictedAssigneeName || task_form_data.assignee || "بدون تخصيص"}
               onChange={handle_task_form_change}
-              className="w-full p-2 border rounded"
+              disabled={Boolean(restrictedAssigneeName)}
+              className="w-full p-2 border rounded disabled:bg-gray-100 disabled:text-gray-600"
             >
-              <option value="الجميع">جميع مستخدمي المكتب</option>
-              <option value="بدون تخصيص">بدون تخصيص</option>
-              {Array.from(
-                new Set(
-                  assistants.map((assistant) =>
-                    typeof assistant === "string" ? assistant : assistant.name,
-                  ),
-                ),
-              )
-                .filter((name) => name !== "الجميع" && name !== "بدون تخصيص")
-                .map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
+              {restrictedAssigneeName ? (
+                <option value={restrictedAssigneeName}>
+                  {restrictedAssigneeName}
+                </option>
+              ) : (
+                <>
+                  <option value="الجميع">جميع مستخدمي المكتب</option>
+                  <option value="بدون تخصيص">بدون تخصيص</option>
+                  {Array.from(
+                    new Set(
+                      assistants.map((assistant) =>
+                        typeof assistant === "string"
+                          ? assistant
+                          : assistant.name,
+                      ),
+                    ),
+                  )
+                    .filter((name) => name !== "الجميع" && name !== "بدون تخصيص")
+                    .map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                </>
+              )}
             </select>
+            {restrictedAssigneeName && (
+              <p className="mt-1 text-xs text-amber-700">
+                تم تثبيت المهمة باسمك لأن مدير المكتب فعّل عرض المهام الموكلة إليك فقط.
+              </p>
+            )}
           </div>
 
           {formError && (
