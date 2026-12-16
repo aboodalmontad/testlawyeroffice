@@ -72,22 +72,17 @@ if (typeof window !== "undefined") {
   window.addEventListener("online", handleBrowserOnline);
   window.addEventListener("offline", handleBrowserOffline);
 
-  // When tab becomes active or window focused, verify internet connectivity
+  // Only probe connectivity on foreground resume if app thought it was offline while browser reports online
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
+    if (document.visibilityState === "visible" && !globalIsOnline && navigator.onLine) {
       checkInternetConnection();
     }
   });
   window.addEventListener("focus", () => {
-    checkInternetConnection();
+    if (!globalIsOnline && navigator.onLine) {
+      checkInternetConnection();
+    }
   });
-
-  // Adaptive background interval
-  setInterval(() => {
-    // If currently offline, check more frequently (every 10s) to catch reconnect quickly
-    // If online, check every 60s
-    checkInternetConnection();
-  }, globalIsOnline ? 60000 : 10000);
 }
 
 export const useOnlineStatus = (): boolean => {

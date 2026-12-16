@@ -252,7 +252,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 CREATE TABLE IF NOT EXISTS public.clients (id text PRIMARY KEY, user_id uuid NOT NULL, name text NOT NULL, contact_info text, updated_at timestamptz DEFAULT now());
 CREATE TABLE IF NOT EXISTS public.cases (id text PRIMARY KEY, user_id uuid NOT NULL, client_id text NOT NULL, subject text NOT NULL, client_name text, opponent_name text, fee_agreement text, status text DEFAULT 'active', updated_at timestamptz DEFAULT now());
 CREATE TABLE IF NOT EXISTS public.stages (id text PRIMARY KEY, user_id uuid NOT NULL, case_id text NOT NULL, court text NOT NULL, case_number text, first_session_date timestamptz, decision_date timestamptz, decision_number text, decision_summary text, decision_notes text, updated_at timestamptz DEFAULT now());
-CREATE TABLE IF NOT EXISTS public.sessions (id text PRIMARY KEY, user_id uuid NOT NULL, stage_id text NOT NULL, court text, case_number text, date timestamptz NOT NULL, client_name text, opponent_name text, postponement_reason text, next_postponement_reason text, is_postponed boolean DEFAULT false, next_session_date timestamptz, assignee text, updated_at timestamptz DEFAULT now());
+CREATE TABLE IF NOT EXISTS public.sessions (id text PRIMARY KEY, user_id uuid NOT NULL, stage_id text NOT NULL, court text, case_number text, date timestamptz NOT NULL, client_name text, opponent_name text, postponement_reason text, next_postponement_reason text, is_postponed boolean DEFAULT false, next_session_date timestamptz, assignee text, stage_decision_date timestamptz, updated_at timestamptz DEFAULT now());
+ALTER TABLE public.sessions ADD COLUMN IF NOT EXISTS stage_decision_date timestamptz;
 CREATE TABLE IF NOT EXISTS public.admin_tasks (id text PRIMARY KEY, user_id uuid NOT NULL, task text NOT NULL, due_date timestamptz NOT NULL, completed boolean DEFAULT false, importance text DEFAULT 'normal', assignee text, location text, image_url text, order_index integer, updated_at timestamptz DEFAULT now());
 CREATE TABLE IF NOT EXISTS public.appointments (id text PRIMARY KEY, user_id uuid NOT NULL, title text NOT NULL, "time" text, date timestamptz NOT NULL, importance text, notified boolean, reminder_time_in_minutes integer, assignee text, completed boolean DEFAULT false, updated_at timestamptz DEFAULT now());
 CREATE TABLE IF NOT EXISTS public.accounting_entries (id text PRIMARY KEY, user_id uuid NOT NULL, type text NOT NULL, amount real NOT NULL, date timestamptz NOT NULL, description text, client_id text, case_id text, client_name text, updated_at timestamptz DEFAULT now());
@@ -703,7 +704,10 @@ CREATE POLICY "Scoped Read Policy" ON public.sessions FOR SELECT USING (
 CREATE POLICY "Scoped Write Policy" ON public.sessions FOR INSERT WITH CHECK (
     public.is_admin() OR (
         user_id = public.get_data_owner_id()
-        AND public.has_assistant_permission('can_add_session', false)
+        AND (
+            public.has_assistant_permission('can_add_session', false)
+            OR public.has_assistant_permission('can_postpone_session', false)
+        )
         AND (NOT public.is_only_assigned_restricted() OR public.is_assigned_to_current_user(assignee))
     )
 );
@@ -711,13 +715,19 @@ DROP POLICY IF EXISTS "Scoped Update Policy" ON public.sessions;
 CREATE POLICY "Scoped Update Policy" ON public.sessions FOR UPDATE USING (
     public.is_admin() OR (
         user_id = public.get_data_owner_id()
-        AND public.has_assistant_permission('can_view_sessions', false)
+        AND (
+            public.has_assistant_permission('can_view_sessions', false)
+            OR public.has_assistant_permission('can_postpone_session', false)
+        )
         AND (NOT public.is_only_assigned_restricted() OR public.is_assigned_to_current_user(assignee))
     )
 ) WITH CHECK (
     public.is_admin() OR (
         user_id = public.get_data_owner_id()
-        AND public.has_assistant_permission('can_view_sessions', false)
+        AND (
+            public.has_assistant_permission('can_view_sessions', false)
+            OR public.has_assistant_permission('can_postpone_session', false)
+        )
         AND (NOT public.is_only_assigned_restricted() OR public.is_assigned_to_current_user(assignee))
     )
 );

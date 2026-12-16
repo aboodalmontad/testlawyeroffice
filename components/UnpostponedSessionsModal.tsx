@@ -3,10 +3,13 @@ import DatePicker from "./DatePicker";
 import { Session } from "../types";
 import {
   format_date,
-  to_input_date_string,
+  get_public_holiday,
+  is_weekend,
+  parse_input_date_string,
   safe_revive_date,
 } from "../utils/dateUtils";
-import { ExclamationTriangleIcon, CalendarIcon } from "./icons";
+import { CalendarIcon } from "./icons";
+import { useFeedback } from "../context/FeedbackContext";
 
 interface UnpostponedSessionsModalProps {
   isOpen: boolean;
@@ -20,6 +23,7 @@ const SessionPostponeItem: React.FC<{
   session: Session;
   onPostpone: (sessionId: string, newDate: Date, newReason: string) => void;
 }> = ({ session, onPostpone }) => {
+  const { confirm } = useFeedback();
   const [next_date, set_next_date] = React.useState("");
   const [next_reason, set_next_reason] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
@@ -29,16 +33,61 @@ const SessionPostponeItem: React.FC<{
       setError("يرجى إدخال تاريخ وسبب الجلسة القادمة.");
       return;
     }
-    const newDate = safe_revive_date(next_date);
-    const sessionDate = safe_revive_date(session.date);
+    const newDate = parse_input_date_string(next_date);
+    if (!newDate) {
+      setError("التاريخ المحدد غير صالح.");
+      return;
+    }
 
-    if (newDate <= sessionDate) {
+    const newDateStart = new Date(
+      newDate.getFullYear(),
+      newDate.getMonth(),
+      newDate.getDate(),
+    );
+    const sessionDate = safe_revive_date(session.date);
+    const sessionDateStart = new Date(
+      sessionDate.getFullYear(),
+      sessionDate.getMonth(),
+      sessionDate.getDate(),
+    );
+
+    if (newDateStart <= sessionDateStart) {
       setError("تاريخ الجلسة القادمة يجب أن يكون بعد تاريخ الجلسة الحالية.");
       return;
     }
 
-    setError(null);
-    onPostpone(session.id, newDate, next_reason);
+    const executePostpone = () => {
+      setError(null);
+      onPostpone(session.id, newDate, next_reason);
+      set_next_date("");
+      set_next_reason("");
+    };
+
+    const holidayName = get_public_holiday(newDate);
+    const isWknd = is_weekend(newDate);
+    if (holidayName || isWknd) {
+      let warningMessage = `تنبيه: التاريخ الذي اخترته هو يوم عطلة`;
+      if (holidayName) {
+        warningMessage += ` (${holidayName}).`;
+      } else if (isWknd) {
+        const dayName = new Intl.DateTimeFormat("ar-SY", {
+          weekday: "long",
+        }).format(newDate);
+        warningMessage += ` (${dayName}).`;
+      }
+      warningMessage += `\nهل أنت متأكد من ترحيل الجلسة إلى هذا اليوم؟`;
+
+      confirm({
+        title: "تنبيه عطلة",
+        message: warningMessage,
+        confirmText: "نعم، ترحيل",
+        cancelText: "إلغاء",
+        onConfirm: executePostpone,
+      });
+      return;
+    }
+
+    executePostpone();
   };
 
   return (

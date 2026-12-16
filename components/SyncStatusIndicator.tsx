@@ -16,6 +16,8 @@ interface SyncStatusIndicatorProps {
   is_dirty: boolean;
   is_online: boolean;
   on_manual_sync: () => void;
+  on_cancel_sync?: () => void;
+  is_sync_paused?: boolean;
   is_auto_sync_enabled: boolean;
   className?: string;
   sync_log?: SyncLogEntry[];
@@ -28,6 +30,8 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   is_dirty,
   is_online,
   on_manual_sync,
+  on_cancel_sync,
+  is_sync_paused = false,
   is_auto_sync_enabled,
   className = "",
   sync_log = [],
@@ -45,7 +49,14 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     }
   }, [status]);
 
+  const isSyncingNow = status === "syncing" || isManualSyncing;
+
   const handleManualSyncClick = () => {
+    if (isSyncingNow) {
+      setIsManualSyncing(false);
+      on_cancel_sync?.();
+      return;
+    }
     setIsManualSyncing(true);
     on_manual_sync();
   };
@@ -57,6 +68,24 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       text: "منقطع الاتصال",
       className: "text-red-500 font-bold",
       title: "انقطع الاتصال بالإنترنت. التغييرات محفوظة محلياً وسيتم مزامنتها عند عودة الشبكة.",
+    };
+  } else if (isSyncingNow) {
+    displayStatus = {
+      icon: <ArrowPathIcon className="w-5 h-5 text-blue-500 animate-spin" />,
+      text: "جاري المزامنة...",
+      className: "text-blue-500 font-medium",
+      title: on_cancel_sync
+        ? "جاري مزامنة بياناتك مع السحابة — اضغط لإيقاف المزامنة."
+        : "جاري مزامنة بياناتك مع السحابة...",
+    };
+  } else if (is_sync_paused) {
+    displayStatus = {
+      icon: <NoSymbolIcon className="w-5 h-5 text-amber-600" />,
+      text: "تم إيقاف المزامنة",
+      className: "text-amber-600 font-medium",
+      title: is_dirty
+        ? "تم إيقاف المزامنة. التغييرات محفوظة محلياً، اضغط لاستئناف المزامنة."
+        : "تم إيقاف المزامنة. اضغط لاستئناف المزامنة.",
     };
   } else if (!is_auto_sync_enabled && is_dirty) {
     displayStatus = {
@@ -78,13 +107,6 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       text: "جاري التحميل...",
       className: "text-gray-500",
       title: "جاري تحميل البيانات...",
-    };
-  } else if (status === "syncing" || isManualSyncing) {
-    displayStatus = {
-      icon: <ArrowPathIcon className="w-5 h-5 text-blue-500 animate-spin" />,
-      text: "جاري المزامنة...",
-      className: "text-blue-500 font-medium",
-      title: "جاري مزامنة بياناتك مع السحابة...",
     };
   } else if (status === "error") {
     displayStatus = {
@@ -109,7 +131,7 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
     };
   }
 
-  const canSyncManually = is_online;
+  const canSyncManually = is_online || (isSyncingNow && Boolean(on_cancel_sync));
 
   return (
     <div className="flex items-center gap-1">

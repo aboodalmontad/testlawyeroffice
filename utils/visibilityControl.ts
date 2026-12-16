@@ -228,6 +228,7 @@ export const mergeRegisteredAssistantsIntoDropdown = (
         (!existing.user_id && raw.user_id)
       ) {
         byNormName.set(norm, {
+          ...raw,
           name: trimmed,
           user_id: raw.user_id || officeOwnerId || undefined,
         });

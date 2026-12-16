@@ -452,6 +452,7 @@ const AdminPage: React.FC = () => {
     user_id,
     fetch_and_refresh,
     manual_sync,
+    cancel_sync,
     sync_status,
     is_online,
     set_admin_viewing_user_id,
@@ -871,7 +872,12 @@ const AdminPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={async () => {
-              if (is_syncing || sync_status === "syncing") return;
+              if (is_syncing || sync_status === "syncing") {
+                cancel_sync();
+                set_is_syncing(false);
+                showFeedback("تم إيقاف المزامنة.", "warning");
+                return;
+              }
               if (!is_online) {
                 showFeedback("لا يوجد اتصال بالإنترنت لإجراء المزامنة.", "warning");
                 return;
@@ -879,36 +885,38 @@ const AdminPage: React.FC = () => {
               set_is_syncing(true);
               try {
                 showFeedback("جاري مزامنة وتحديث بيانات المستخدمين...", "info");
-                await manual_sync({ force: true });
-                showFeedback("تم تحديث ومزامنة البيانات بنجاح.", "success");
+                const result = await manual_sync({ force: true });
+                if (result === "completed") {
+                  showFeedback("تم تحديث ومزامنة البيانات بنجاح.", "success");
+                }
               } catch (e: any) {
                 showFeedback(`فشل التحديث: ${e?.message || "خطأ غير متوقع"}`, "error");
               } finally {
                 set_is_syncing(false);
               }
             }}
-            disabled={is_syncing || sync_status === "syncing" || !is_online}
+            disabled={!is_online && !(is_syncing || sync_status === "syncing")}
             className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 font-bold text-sm transition-all shadow-sm active:scale-95 disabled:opacity-50"
-            title="مزامنة وتحديث كافة بيانات المستخدمين واللوحة من السحابة"
+            title={
+              is_syncing || sync_status === "syncing"
+                ? "اضغط لإيقاف المزامنة"
+                : "مزامنة وتحديث كافة بيانات المستخدمين واللوحة من السحابة"
+            }
           >
             <ArrowPathIcon
               className={`w-4 h-4 ${is_syncing || sync_status === "syncing" ? "animate-spin" : ""}`}
             />
             {is_syncing || sync_status === "syncing" ? "جاري المزامنة..." : "مزامنة وتحديث"}
           </button>
-          <button
-            onClick={handle_full_system_backup}
-            disabled={is_full_backup_loading}
-            className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 font-bold text-sm transition-all shadow-sm disabled:opacity-50"
-            title="تنزيل نسخة شاملة لكل النظام (الإدارة والمستخدمين)"
+          <a
+            href="/sync-audit.zip"
+            download="sync-audit.zip"
+            className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-xl hover:bg-purple-700 font-bold text-sm transition-all shadow-sm cursor-pointer"
+            title="تحميل حزمة مراجعة نظام المزامنة السحابية (sync-audit.zip)"
           >
-            {is_full_backup_loading ? (
-              <ArrowPathIcon className="w-4 h-4 animate-spin" />
-            ) : (
-              <CloudArrowDownIcon className="w-4 h-4" />
-            )}
-            نسخة شاملة للنظام
-          </button>
+            <span>📦</span>
+            <span>حزمة مراجعة المزامنة</span>
+          </a>
           <button
             onClick={handle_download_all_backups}
             disabled={is_downloading}

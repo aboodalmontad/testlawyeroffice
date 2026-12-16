@@ -18,5 +18,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["node_modules", "dist", "28-11-2025-2-main"]
+  "exclude": ["node_modules", "dist", "sync-audit", "cleanup_backup_*"]
 }

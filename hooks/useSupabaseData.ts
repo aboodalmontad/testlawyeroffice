@@ -26,15 +26,31 @@ import {
   use_sync,
   SyncStatus as SyncStatusType,
   SyncLogEntry,
+  DirtyRecordMap,
+  ManualSyncOptions,
+  PullSyncOptions,
 } from "./useSync";
-import { get_supabase_client, get_service_supabase_client } from "../supabaseClient";
+import {
+  createRealtimeSyncScheduler,
+  decideEventDrivenTrigger,
+  getPendingDirtyQueueStorageKey,
+  hasDirtyRecordsInMap,
+  loadSyncCursor,
+  mergeDirtyRecordMaps,
+  RealtimeSyncScheduler,
+  removeClearedDirtyRecords,
+  SYNC_CONFIG,
+} from "../utils/smartSync";
+import { get_supabase_client } from "../supabaseClient";
 import {
   is_before_today,
   to_input_date_string,
-  is_holiday,
-  safe_revive_date,
   is_today,
 } from "../utils/dateUtils";
+import {
+  getMonotonicUpdatedAtIso,
+  postponeSessionInAppData,
+} from "../utils/syncSessionUtils";
 import { generateId } from "../utils/idUtils";
 import { RealtimeAlert } from "../components/RealtimeNotifier";
 import {
@@ -124,6 +140,7 @@ const migrate_data = (old_data: any): AppData => {
     next_session_date: s.next_session_date || s.nextSessionDate,
     assignee: s.assignee,
     stage_id: s.stage_id || s.stageId,
+    stage_decision_date: s.stage_decision_date || s.stageDecisionDate,
     updated_at: s.updated_at || s.updatedAt,
     user_id: s.user_id || s.userId,
   });
@@ -403,6 +420,9 @@ export const useSupabaseData = (
   );
   const [is_dirty, set_dirty] = React.useState(false);
   const [sync_status, set_sync_status] = React.useState<SyncStatus>("loading");
+  const [is_sync_paused, set_is_sync_paused] = React.useState(false);
+  const is_sync_paused_ref = React.useRef(false);
+  is_sync_paused_ref.current = is_sync_paused;
   const [last_sync_error, set_last_sync_error] = React.useState<string | null>(
     null,
   );
@@ -430,6 +450,54 @@ export const useSupabaseData = (
 
   const user_ref = React.useRef(user);
   user_ref.current = user;
+  const mutation_version_ref = React.useRef(0);
+  const dirty_records_ref = React.useRef<DirtyRecordMap>({});
+  const admin_viewing_user_id_ref = React.useRef<string | null>(null);
+
+  const persist_dirty_queue = React.useCallback(
+    async (queueSnapshot: DirtyRecordMap, targetUserId?: string | null) => {
+      if (admin_viewing_user_id_ref.current) return;
+      try {
+        const db = await get_db();
+        const key = getPendingDirtyQueueStorageKey(
+          targetUserId !== undefined ? targetUserId : user_ref.current?.id,
+        );
+        if (hasDirtyRecordsInMap(queueSnapshot)) {
+          await db.put(DELETED_IDS_STORE_NAME, queueSnapshot, key);
+        } else {
+          await db.delete(DELETED_IDS_STORE_NAME, key);
+        }
+      } catch (err) {
+        console.warn("Failed to persist pending dirty queue:", err);
+      }
+    },
+    [],
+  );
+
+  const mark_dirty_records = React.useCallback(
+    (table: string, ids: Array<string | number | undefined | null>) => {
+      const validIds = ids
+        .filter((v) => v !== undefined && v !== null && v !== "")
+        .map((v) => String(v));
+      if (validIds.length === 0) return;
+      dirty_records_ref.current = mergeDirtyRecordMaps(dirty_records_ref.current, {
+        [table]: validIds,
+      });
+      void persist_dirty_queue(dirty_records_ref.current);
+    },
+    [persist_dirty_queue],
+  );
+
+  const clear_dirty_records = React.useCallback(
+    (clearedByTable?: Record<string, string[]>) => {
+      dirty_records_ref.current = removeClearedDirtyRecords(
+        dirty_records_ref.current,
+        clearedByTable,
+      );
+      void persist_dirty_queue(dirty_records_ref.current);
+    },
+    [persist_dirty_queue],
+  );
 
   // Safety Timeout: Force loading to false after 7 seconds if still stuck
   React.useEffect(() => {
@@ -445,6 +513,7 @@ export const useSupabaseData = (
   const [admin_viewing_user_id, set_admin_viewing_user_id_internal] = React.useState<
     string | null
   >(null);
+  admin_viewing_user_id_ref.current = admin_viewing_user_id;
 
   const set_admin_viewing_user_id = React.useCallback(
     (id: string | null) => {
@@ -770,8 +839,11 @@ export const useSupabaseData = (
     effective_user_id,
   ]);
 
+  const [local_cache_ready_key, set_local_cache_ready_key] = React.useState<string>("");
+
   // Load initial data from IndexedDB on mount or when user changes
   React.useEffect(() => {
+    const targetCacheKey = `${user?.id || "guest"}:${admin_viewing_user_id || "self"}`;
     const load_local_data = async () => {
       if (is_auth_loading) return;
 
@@ -786,6 +858,7 @@ export const useSupabaseData = (
         set_data(get_initial_data());
         set_deleted_ids(get_initial_deleted_ids());
         set_is_data_loading(true); // Ensure sync is triggered
+        set_local_cache_ready_key(targetCacheKey);
         return;
       }
 
@@ -847,15 +920,28 @@ export const useSupabaseData = (
         } else {
           set_deleted_ids(get_initial_deleted_ids());
         }
+
+        const cached_dirty_queue = (await db.get(
+          DELETED_IDS_STORE_NAME,
+          getPendingDirtyQueueStorageKey(user?.id || null),
+        )) as DirtyRecordMap | undefined;
+        if (cached_dirty_queue && hasDirtyRecordsInMap(cached_dirty_queue)) {
+          dirty_records_ref.current = cached_dirty_queue;
+          set_dirty(true);
+        } else {
+          dirty_records_ref.current = {};
+          set_dirty(false);
+        }
         
         if (cached_data) {
           set_is_data_loading(false);
-          set_sync_status("synced");
+          set_sync_status((prev) => (prev === "syncing" ? "syncing" : "synced"));
         }
       } catch (err) {
         console.error("Failed to load local data:", err);
         set_data(get_initial_data());
       } finally {
+        set_local_cache_ready_key(targetCacheKey);
         // If we are offline or not logged in, we should stop loading here
         if (!user || !is_online) {
           set_is_data_loading(false);
@@ -943,26 +1029,61 @@ export const useSupabaseData = (
     }
   }, [user?.id]);
 
-  const { manual_sync: manual_sync, fetch_and_refresh: fetch_and_refresh } =
-    use_sync({
+  const realtime_scheduler_ref = React.useRef<RealtimeSyncScheduler | null>(
+    null,
+  );
+  const raw_fetch_and_refresh_ref = React.useRef<
+    ((options?: PullSyncOptions) => Promise<any>) | null
+  >(null);
+  const is_sync_running_ref = React.useRef<() => boolean>(() => false);
+  const sync_status_val_ref = React.useRef<SyncStatus>(sync_status);
+  sync_status_val_ref.current = sync_status;
+  const is_dirty_val_ref = React.useRef<boolean>(is_dirty);
+  is_dirty_val_ref.current = is_dirty;
+  const deleted_ids_val_ref = React.useRef<DeletedIds>(deleted_ids);
+  deleted_ids_val_ref.current = deleted_ids;
+  const is_auto_sync_enabled_ref = React.useRef<boolean>(is_auto_sync_enabled);
+  is_auto_sync_enabled_ref.current = is_auto_sync_enabled;
+  const is_online_ref = React.useRef<boolean>(is_online);
+  is_online_ref.current = is_online;
+  const effective_user_id_val_ref = React.useRef<string | null>(effective_user_id);
+  effective_user_id_val_ref.current = effective_user_id;
+  const realtime_healthy_ref = React.useRef<boolean>(false);
+  const had_realtime_disconnect_ref = React.useRef<boolean>(false);
+
+  const is_remote_origin_syncing_ref = React.useRef<boolean>(false);
+
+  const {
+    manual_sync: raw_manual_sync,
+    push_local_changes: raw_push_local_changes,
+    fetch_and_refresh: raw_fetch_and_refresh,
+    cancel_sync: raw_cancel_sync,
+    is_sync_running,
+  } = use_sync({
       user: user,
       effective_user_id: effective_user_id,
       local_data: data,
       deleted_ids: deleted_ids,
-      on_data_synced: async (merged) => {
-        set_data(merged);
-        set_dirty(false);
-        set_is_data_loading(false);
-
-        // CRITICAL: Only save to local IndexedDB if we are NOT viewing another user
-        if (!admin_viewing_user_id) {
-          try {
+      on_data_synced: async (merged, options) => {
+        if (options?.isRemoteOrigin) {
+          is_remote_origin_syncing_ref.current = true;
+        }
+        try {
+          // CRITICAL: Only save to local IndexedDB if we are NOT viewing another user.
+          // Persist FIRST and re-throw on failure so useSync does NOT advance SyncCursorState prematurely.
+          if (!admin_viewing_user_id) {
             const db = await get_db();
             const storage_key = get_app_data_key(user_ref.current?.id || null);
             await db.put(DATA_STORE_NAME, merged, storage_key);
-            console.log("Saved synced data to IndexedDB for key:", storage_key);
-          } catch (err) {
-            console.error("Failed to save synced data to IndexedDB:", err);
+          }
+          set_data(merged);
+          set_dirty(Boolean(options?.preserveDirty));
+          set_is_data_loading(false);
+        } finally {
+          if (options?.isRemoteOrigin) {
+            setTimeout(() => {
+              is_remote_origin_syncing_ref.current = false;
+            }, 100);
           }
         }
       },
@@ -991,7 +1112,6 @@ export const useSupabaseData = (
           }
           return next;
         });
-        set_dirty(true); // Trigger a save to IndexedDB
       },
       on_sync_status_change: (status, err) => {
         set_sync_status(status);
@@ -1015,16 +1135,87 @@ export const useSupabaseData = (
       is_auth_loading: is_auth_loading,
       sync_status: sync_status,
       is_dirty: is_dirty,
+      mutation_version_ref: mutation_version_ref,
+      dirty_records_ref: dirty_records_ref,
+      on_dirty_records_cleared: clear_dirty_records,
+      on_sync_cycle_finished: (wasCancelled) => {
+        realtime_scheduler_ref.current?.notifySyncFinished(wasCancelled);
+      },
     });
 
+  raw_fetch_and_refresh_ref.current = raw_fetch_and_refresh;
+  is_sync_running_ref.current = is_sync_running;
 
-
-  // Realtime Subscription for all data tables (Immediate sync across users)
+  // Centralized debounced & coalesced Realtime scheduler (record-level hints)
   React.useEffect(() => {
-    if (!user || !is_online || is_auth_loading || !effective_user_id) return;
+    const scheduler = createRealtimeSyncScheduler({
+      debounceMs: SYNC_CONFIG.REALTIME_DEBOUNCE_MS,
+      isSyncRunning: () =>
+        is_sync_running_ref.current() ||
+        sync_status_val_ref.current === "syncing",
+      onFlush: async (hintedTables, details) => {
+        if (is_sync_paused_ref.current || !raw_fetch_and_refresh_ref.current) {
+          return;
+        }
+        await raw_fetch_and_refresh_ref.current({
+          hintedTables: hintedTables.length > 0 ? hintedTables : undefined,
+          recordIdsByTable:
+            details?.hintedRecordIdsByTable &&
+            Object.keys(details.hintedRecordIdsByTable).length > 0
+              ? details.hintedRecordIdsByTable
+              : undefined,
+          deletionHints:
+            details?.deletionHints && details.deletionHints.length > 0
+              ? details.deletionHints
+              : undefined,
+          immediate: true,
+          reason: "تحديث فوري للسجل المتغيّر (Realtime)",
+        });
+      },
+    });
+    realtime_scheduler_ref.current = scheduler;
+    return () => {
+      scheduler.cancel();
+      realtime_scheduler_ref.current = null;
+    };
+  }, [user?.id, effective_user_id]);
+
+  const cancel_sync = React.useCallback(() => {
+    is_sync_paused_ref.current = true;
+    set_is_sync_paused(true);
+    set_is_data_loading(false);
+    realtime_scheduler_ref.current?.cancel();
+    raw_cancel_sync();
+  }, [raw_cancel_sync]);
+
+  const manual_sync = React.useCallback(
+    (options?: ManualSyncOptions) => {
+      is_sync_paused_ref.current = false;
+      set_is_sync_paused(false);
+      return raw_manual_sync(options);
+    },
+    [raw_manual_sync],
+  );
+
+  const fetch_and_refresh = React.useCallback(
+    (options?: PullSyncOptions) => {
+      if (is_sync_paused_ref.current) return Promise.resolve();
+      return raw_fetch_and_refresh(options);
+    },
+    [raw_fetch_and_refresh],
+  );
+
+  // Realtime Subscription for all data tables (record-level hints; no periodic polling fallback needed)
+  React.useEffect(() => {
+    if (!user || !is_online || is_auth_loading || !effective_user_id) {
+      realtime_healthy_ref.current = false;
+      return;
+    }
 
     const supabase = get_supabase_client();
     if (!supabase) return;
+
+    let isDisposing = false;
 
     const tables_with_user_id = [
       "clients",
@@ -1042,13 +1233,9 @@ export const useSupabaseData = (
       "site_finances",
     ];
 
-    console.log(
-      `Setting up realtime subscription for lawyer context: ${effective_user_id}`,
-    );
+    const channelName = `office-sync-${user.id}-${effective_user_id}`;
+    const channel = supabase.channel(channelName);
 
-    const channel = supabase.channel(`office-sync-${effective_user_id}`);
-
-    // Subscribe to all standard tables filtered by user_id (lawyer_id)
     tables_with_user_id.forEach((table) => {
       channel.on(
         "postgres_changes",
@@ -1058,15 +1245,17 @@ export const useSupabaseData = (
           table: table,
           filter: `user_id=eq.${effective_user_id}`,
         },
-        (payload) => {
-          console.log(`Realtime change in ${table}:`, payload);
-          // Debounce/Throttle: use_sync already prevents overlapping syncs
-          fetch_and_refresh();
+        (payload: any) => {
+          if (is_sync_paused_ref.current) return;
+          realtime_scheduler_ref.current?.notifyEvent(table, {
+            eventType: payload?.eventType,
+            newRecord: payload?.new,
+            oldRecord: payload?.old,
+          });
         },
       );
     });
 
-    // Special case for profiles (filtered by lawyer_id or id)
     channel.on(
       "postgres_changes",
       {
@@ -1074,9 +1263,10 @@ export const useSupabaseData = (
         schema: "public",
         table: "profiles",
       },
-      (payload) => {
-        const new_data = payload.new as any;
-        const old_data = payload.old as any;
+      (payload: any) => {
+        if (is_sync_paused_ref.current) return;
+        const new_data = payload?.new as any;
+        const old_data = payload?.old as any;
         const lawyer_id = new_data?.lawyer_id || old_data?.lawyer_id;
         const profile_id = new_data?.id || old_data?.id;
 
@@ -1086,18 +1276,69 @@ export const useSupabaseData = (
           profile_id === user.id ||
           profile_id === effective_user_id
         ) {
-          console.log("Realtime change in profiles:", payload);
-          fetch_and_refresh();
+          realtime_scheduler_ref.current?.notifyEvent("profiles", {
+            recordId: profile_id ? String(profile_id) : undefined,
+            eventType: payload?.eventType,
+            newRecord: new_data,
+            oldRecord: old_data,
+          });
         }
       },
     );
 
-    channel.subscribe((status) => {
-      console.log(`Office Realtime subscription status: ${status}`);
+    channel.subscribe((status: string) => {
+      if (status === "SUBSCRIBED") {
+        console.log(`Office Realtime subscribed: ${channelName}`);
+        realtime_healthy_ref.current = true;
+        if (had_realtime_disconnect_ref.current) {
+          had_realtime_disconnect_ref.current = false;
+          const cursor = loadSyncCursor(user.id, effective_user_id);
+          const hasPendingLocal =
+            is_dirty_val_ref.current ||
+            hasDirtyRecordsInMap(dirty_records_ref.current) ||
+            Object.values(deleted_ids_val_ref.current || {}).some(
+              (arr: any) => Array.isArray(arr) && arr.length > 0,
+            );
+          const decision = decideEventDrivenTrigger({
+            trigger: "realtime_reconnect",
+            isOnline: is_online_ref.current,
+            isAuthenticated: true,
+            isSyncPaused: is_sync_paused_ref.current,
+            isAutoSyncEnabled: is_auto_sync_enabled_ref.current,
+            isAdminViewingOtherUser: Boolean(admin_viewing_user_id_ref.current),
+            cursor,
+            hasPendingLocalChanges: hasPendingLocal,
+            realtimeHealthy: true,
+            hadMissedOfflineGap: true,
+          });
+          if (decision.shouldSync) {
+            if (decision.direction === "bidirectional") {
+              void raw_manual_sync({
+                mode: "bidirectional",
+                force: true,
+                reason: "استعادة التحديثات بعد انقطاع قناة المزامنة الفورية",
+              }).catch((err) => console.warn("Realtime reconnect sync handled:", err));
+            } else {
+              void raw_fetch_and_refresh({
+                immediate: true,
+                reason: "جلب التغييرات الفائتة بعد انقطاع القناة الفورية",
+              }).catch((err) => console.warn("Realtime reconnect pull handled:", err));
+            }
+          }
+        }
+      } else if (
+        !isDisposing &&
+        (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED")
+      ) {
+        realtime_healthy_ref.current = false;
+        had_realtime_disconnect_ref.current = true;
+      }
     });
 
     return () => {
-      console.log("Cleaning up office realtime subscription...");
+      isDisposing = true;
+      realtime_healthy_ref.current = false;
+      realtime_scheduler_ref.current?.cancel();
       supabase.removeChannel(channel);
     };
   }, [
@@ -1106,30 +1347,148 @@ export const useSupabaseData = (
     is_online,
     is_auth_loading,
     effective_user_id,
-    fetch_and_refresh,
+    raw_fetch_and_refresh,
+    raw_manual_sync,
   ]);
 
-  // Initial cloud refresh + periodic background sync for Admin & Office Managers
-  // Ensures new registrations / Stage 1 activations appear immediately even if local cache existed or Realtime missed an event
+  // Event-driven app_open & reconnect handler (no unconditional pulls when nothing changed)
   const initial_cloud_refresh_key_ref = React.useRef<string>("");
+  const was_offline_ref = React.useRef<boolean>(!is_online);
+  const had_offline_gap_ref = React.useRef<boolean>(!is_online);
+
   React.useEffect(() => {
-    if (!user?.id || !is_online || is_auth_loading) return;
+    if (!user?.id || is_auth_loading) return;
     const sessionRefreshKey = `${user.id}:${admin_viewing_user_id || "self"}`;
+    if (local_cache_ready_key !== sessionRefreshKey) return;
+
+    if (!is_online) {
+      was_offline_ref.current = true;
+      had_offline_gap_ref.current = true;
+      return;
+    }
+
+    const justReconnected = was_offline_ref.current;
+    was_offline_ref.current = false;
+
+    const hasPendingLocalWork = () =>
+      is_dirty_val_ref.current ||
+      hasDirtyRecordsInMap(dirty_records_ref.current) ||
+      Object.values(deleted_ids_val_ref.current || {}).some(
+        (arr: any) => Array.isArray(arr) && arr.length > 0,
+      ) ||
+      (data_ref.current?.documents || []).some(
+        (d) => d.local_state === "pending_upload",
+      );
+
+    const isLocalEffectivelyEmptyNow =
+      data_ref.current.clients.length === 0 &&
+      data_ref.current.admin_tasks.length === 0 &&
+      data_ref.current.appointments.length === 0 &&
+      data_ref.current.accounting_entries.length === 0 &&
+      data_ref.current.invoices.length === 0 &&
+      data_ref.current.documents.length === 0 &&
+      (data_ref.current.standalone_sessions?.length || 0) === 0;
+
+    const currentCursor = loadSyncCursor(
+      user.id,
+      effective_user_id || user.id,
+    );
+
+    if (justReconnected && initial_cloud_refresh_key_ref.current === sessionRefreshKey) {
+      const decision = decideEventDrivenTrigger({
+        trigger: "reconnect",
+        isOnline: is_online,
+        isAuthenticated: true,
+        isSyncPaused: is_sync_paused_ref.current,
+        isAutoSyncEnabled: is_auto_sync_enabled_ref.current,
+        isAdminViewingOtherUser: Boolean(admin_viewing_user_id),
+        cursor: currentCursor,
+        isLocalEffectivelyEmpty: isLocalEffectivelyEmptyNow,
+        hasPendingLocalChanges: hasPendingLocalWork(),
+        hadMissedOfflineGap: had_offline_gap_ref.current,
+      });
+      had_offline_gap_ref.current = false;
+
+      if (decision.shouldSync) {
+        const timer = setTimeout(() => {
+          if (decision.direction === "bidirectional") {
+            void raw_manual_sync({
+              mode: "bidirectional",
+              force: true,
+              reason: "مزامنة التغييرات المعلقة بعد استعادة الاتصال",
+            }).catch((err) => console.warn("Reconnect sync handled:", err));
+          } else {
+            void raw_fetch_and_refresh({
+              immediate: true,
+              reason: "جلب التحديثات الفائتة بعد استعادة الاتصال",
+            }).catch((err) => console.warn("Reconnect pull handled:", err));
+          }
+        }, 450);
+        return () => clearTimeout(timer);
+      }
+      return;
+    }
+
     if (initial_cloud_refresh_key_ref.current === sessionRefreshKey) return;
     initial_cloud_refresh_key_ref.current = sessionRefreshKey;
+    had_offline_gap_ref.current = false;
+
+    const appOpenDecision = decideEventDrivenTrigger({
+      trigger: "app_open",
+      isOnline: is_online,
+      isAuthenticated: true,
+      isSyncPaused: is_sync_paused_ref.current,
+      isAutoSyncEnabled: is_auto_sync_enabled_ref.current,
+      isAdminViewingOtherUser: Boolean(admin_viewing_user_id),
+      cursor: currentCursor,
+      isLocalEffectivelyEmpty: isLocalEffectivelyEmptyNow,
+      hasPendingLocalChanges: hasPendingLocalWork(),
+      realtimeHealthy: realtime_healthy_ref.current,
+    });
+
+    if (!appOpenDecision.shouldSync) {
+      set_is_data_loading(false);
+      set_sync_status((prev) => (prev === "loading" ? "synced" : prev));
+      return;
+    }
 
     const timer = setTimeout(() => {
-      fetch_and_refresh();
+      if (is_sync_paused_ref.current) return;
+      if (appOpenDecision.direction === "push") {
+        void raw_push_local_changes({
+          reason: "رفع التعديلات المحلية المعلقة عند فتح التطبيق",
+          explicitDirtyOnly: true,
+        }).catch((err) => console.warn("App open pending push handled:", err));
+      } else if (appOpenDecision.direction === "bidirectional") {
+        void raw_manual_sync({
+          mode: "bidirectional",
+          force: true,
+          reason: "مزامنة ثنائية عند فتح التطبيق",
+        }).catch((err) => console.warn("Initial sync handled:", err));
+      } else {
+        void raw_fetch_and_refresh({
+          immediate: true,
+          reason: admin_viewing_user_id
+            ? "جلب بيانات المكتب المحدد"
+            : "تهيئة أولية عند فتح التطبيق",
+        }).catch((err) => console.warn("Initial pull handled:", err));
+      }
     }, 350);
     return () => clearTimeout(timer);
   }, [
     user?.id,
+    effective_user_id,
     is_online,
     is_auth_loading,
     admin_viewing_user_id,
-    fetch_and_refresh,
+    local_cache_ready_key,
+    raw_fetch_and_refresh,
+    raw_manual_sync,
+    raw_push_local_changes,
   ]);
 
+  // Event-driven foreground resume check ONLY (0 periodic interval polling)
+  const last_foreground_check_at_ref = React.useRef<number>(0);
   React.useEffect(() => {
     if (!user?.id || !is_online || is_auth_loading || admin_viewing_user_id) {
       return;
@@ -1138,24 +1497,81 @@ export const useSupabaseData = (
       is_admin || !current_user_profile?.lawyer_id;
     if (!isAdminOrOfficeManager) return;
 
-    const runBackgroundRefresh = () => {
+    const runForegroundResumeCheck = () => {
       if (
         typeof document !== "undefined" &&
         document.visibilityState !== "visible"
       ) {
         return;
       }
-      if (is_dirty || sync_status === "syncing") return;
-      fetch_and_refresh();
+      if (
+        sync_status_val_ref.current === "syncing" ||
+        is_sync_running_ref.current()
+      ) {
+        return;
+      }
+      const hasPendingDeletes = Object.values(
+        deleted_ids_val_ref.current || {},
+      ).some((arr: any) => Array.isArray(arr) && arr.length > 0);
+      const hasPendingLocal =
+        is_dirty_val_ref.current ||
+        hasDirtyRecordsInMap(dirty_records_ref.current) ||
+        hasPendingDeletes ||
+        (data_ref.current?.documents || []).some(
+          (d) => d.local_state === "pending_upload",
+        );
+
+      const cursor = loadSyncCursor(
+        user.id,
+        effective_user_id_val_ref.current || user.id,
+      );
+      const decision = decideEventDrivenTrigger({
+        trigger: "foreground_resume",
+        isOnline: is_online_ref.current,
+        isAuthenticated: true,
+        isSyncPaused: is_sync_paused_ref.current,
+        isAutoSyncEnabled: is_auto_sync_enabled_ref.current,
+        isAdminViewingOtherUser: Boolean(admin_viewing_user_id_ref.current),
+        cursor,
+        hasPendingLocalChanges: hasPendingLocal,
+        realtimeHealthy: realtime_healthy_ref.current,
+        hadMissedOfflineGap:
+          had_realtime_disconnect_ref.current || had_offline_gap_ref.current,
+      });
+      if (!decision.shouldSync) {
+        return;
+      }
+
+      const now = Date.now();
+      if (
+        now - last_foreground_check_at_ref.current <
+        SYNC_CONFIG.FOREGROUND_CHECK_COOLDOWN_MS
+      ) {
+        return;
+      }
+      last_foreground_check_at_ref.current = now;
+
+      if (decision.direction === "push") {
+        void raw_push_local_changes({
+          reason: "رفع التعديلات المعلقة عند العودة للتطبيق",
+          explicitDirtyOnly: true,
+        }).catch((err) => console.warn("Foreground push handled:", err));
+      } else {
+        had_realtime_disconnect_ref.current = false;
+        had_offline_gap_ref.current = false;
+        void raw_fetch_and_refresh({
+          immediate: true,
+          reason: "استدراك تحديثات السحابة بعد انقطاع القناة الفورية",
+        }).catch((err) => console.warn("Foreground catch-up handled:", err));
+      }
     };
 
-    const intervalId = setInterval(runBackgroundRefresh, 20000);
     const handleVisibilityOrFocus = () => {
       if (
         typeof document === "undefined" ||
         document.visibilityState === "visible"
       ) {
-        runBackgroundRefresh();
+        runForegroundResumeCheck();
       }
     };
 
@@ -1167,7 +1583,6 @@ export const useSupabaseData = (
     }
 
     return () => {
-      clearInterval(intervalId);
       if (typeof window !== "undefined") {
         window.removeEventListener("focus", handleVisibilityOrFocus);
       }
@@ -1182,9 +1597,8 @@ export const useSupabaseData = (
     admin_viewing_user_id,
     is_admin,
     current_user_profile?.lawyer_id,
-    is_dirty,
-    sync_status,
-    fetch_and_refresh,
+    raw_fetch_and_refresh,
+    raw_push_local_changes,
   ]);
 
   const set_auto_sync_enabled = React.useCallback(
@@ -1323,6 +1737,7 @@ export const useSupabaseData = (
 
   const set_full_data = React.useCallback(
     (new_data: Partial<AppData> | ((prev: AppData) => Partial<AppData>)) => {
+      mutation_version_ref.current += 1;
       set_data((prev) => {
         const updates =
           typeof new_data === "function" ? new_data(prev) : new_data;
@@ -1331,7 +1746,10 @@ export const useSupabaseData = (
         return migrate_data(merged);
       });
       set_dirty(true);
-      set_sync_status("synced");
+      is_sync_paused_ref.current = false;
+      set_is_sync_paused(false);
+      // Do NOT clobber active "syncing" status so concurrent syncs cannot start and stale commits know mutations occurred
+      set_sync_status((prev) => (prev === "syncing" ? "syncing" : "synced"));
       set_last_sync_error(null);
     },
     [],
@@ -1367,33 +1785,44 @@ export const useSupabaseData = (
     save_deleted_ids_to_db();
   }, [deleted_ids, user?.id, is_data_loading, admin_viewing_user_id]);
 
-  // Auto-sync local changes to cloud
+  // Auto-sync local changes to cloud via push-first incremental path (only changed records)
   React.useEffect(() => {
+    if (is_remote_origin_syncing_ref.current || is_data_loading) return;
     const has_deleted_ids = Object.values(deleted_ids).some(
       (arr) => arr.length > 0,
     );
+    const has_queued_dirty = hasDirtyRecordsInMap(dirty_records_ref.current);
     if (
-      (is_dirty || has_deleted_ids) &&
+      (is_dirty || has_queued_dirty || has_deleted_ids) &&
       is_auto_sync_enabled &&
+      !is_sync_paused &&
       is_online &&
       user &&
       sync_status !== "syncing" &&
-      sync_status !== "error"
+      sync_status !== "error" &&
+      !is_sync_running_ref.current()
     ) {
       const timer = setTimeout(() => {
-        console.log("Auto-syncing local changes to cloud in background...");
-        manual_sync();
-      }, 300); // Fast background sync upon any modification (300ms debounce)
+        if (is_remote_origin_syncing_ref.current || is_sync_paused_ref.current) {
+          return;
+        }
+        void raw_push_local_changes({
+          reason: "حفظ التعديلات المحلية تلقائياً",
+          explicitDirtyOnly: true,
+        }).catch((err) => console.warn("Auto push handled:", err));
+      }, SYNC_CONFIG.AUTO_PUSH_DEBOUNCE_MS);
       return () => clearTimeout(timer);
     }
   }, [
     is_dirty,
     deleted_ids,
     is_auto_sync_enabled,
+    is_sync_paused,
     is_online,
+    is_data_loading,
     user?.id,
     sync_status,
-    manual_sync,
+    raw_push_local_changes,
   ]);
 
   const is_local_empty = React.useMemo(() => {
@@ -1699,90 +2128,120 @@ export const useSupabaseData = (
     return () => clearInterval(intervalId);
   }, [data.appointments]);
 
-  const download_document_file = React.useCallback(
-    async (doc: CaseDocument) => {
-      if (!doc.storage_path) return null;
-      const supabase = get_supabase_client();
-      if (!supabase) return null;
+  const downloading_doc_ids_ref = React.useRef<Set<string>>(new Set());
 
-      try {
-        // Set state to downloading
-        set_full_data((prev) => ({
-          ...prev,
-          documents: prev.documents.map((d) =>
-            d.id === doc.id ? { ...d, local_state: "downloading" } : d,
-          ),
-        }));
+  const download_document_file = React.useCallback(async (doc: CaseDocument) => {
+    if (!doc.storage_path) return null;
+    if (downloading_doc_ids_ref.current.has(doc.id)) return null;
+    downloading_doc_ids_ref.current.add(doc.id);
 
-        const { data, error } = await supabase.storage
-          .from("documents")
-          .download(doc.storage_path);
-        if (error) throw error;
-        if (data) {
-          if (data.size === 0) {
-            throw new Error("تنزيل الملف تفريغ (0-byte)");
-          }
-          if (data.type === "application/json" || data.type === "text/plain") {
-            const text = await data.text();
-            if (text.includes("error") || text.includes("not found")) {
-              throw new Error(text);
-            }
-          }
-          const db = await get_db();
-          // Convert Blob to File if needed or just store Blob
-          const file = new File([data], doc.name, { type: doc.type });
-          await db.put(DOCS_FILES_STORE_NAME, file, doc.id);
-
-          // Update local state to synced
-          set_full_data((prev) => ({
+    try {
+      const db = await get_db();
+      // Check IndexedDB cache first to avoid re-downloading existing files
+      const existingLocalFile = await db.get(DOCS_FILES_STORE_NAME, doc.id);
+      if (
+        existingLocalFile &&
+        typeof existingLocalFile.size === "number" &&
+        existingLocalFile.size > 0 &&
+        (!doc.size || existingLocalFile.size === doc.size)
+      ) {
+        if (doc.local_state !== "synced") {
+          // Use set_data (NOT set_full_data) because local_state is device-local only
+          set_data((prev) => ({
             ...prev,
             documents: prev.documents.map((d) =>
               d.id === doc.id ? { ...d, local_state: "synced" } : d,
             ),
           }));
-          return file;
         }
-      } catch (e: any) {
-        const errStr = String(e?.message || e?.error || e).toLowerCase();
-        const isNotFound =
-          errStr.includes("object not found") ||
-          errStr.includes("storageapierror") ||
-          e?.statusCode === "404";
-        if (!isNotFound) {
-          console.error("Error downloading document:", e);
+        return existingLocalFile;
+      }
+
+      const supabase = get_supabase_client();
+      if (!supabase) return null;
+
+      set_data((prev) => ({
+        ...prev,
+        documents: prev.documents.map((d) =>
+          d.id === doc.id ? { ...d, local_state: "downloading" } : d,
+        ),
+      }));
+
+      const { data: blobData, error } = await supabase.storage
+        .from("documents")
+        .download(doc.storage_path);
+      if (error) throw error;
+      if (blobData) {
+        if (blobData.size === 0) {
+          throw new Error("تنزيل الملف تفريغ (0-byte)");
         }
-        set_full_data((prev) => ({
+        if (
+          blobData.type === "application/json" ||
+          blobData.type === "text/plain"
+        ) {
+          const text = await blobData.text();
+          if (text.includes("error") || text.includes("not found")) {
+            throw new Error(text);
+          }
+        }
+        const file = new File([blobData], doc.name, { type: doc.type });
+        await db.put(DOCS_FILES_STORE_NAME, file, doc.id);
+
+        // Device-local state update does NOT set is_dirty
+        set_data((prev) => ({
           ...prev,
           documents: prev.documents.map((d) =>
-            d.id === doc.id ? { ...d, local_state: "error" } : d,
+            d.id === doc.id ? { ...d, local_state: "synced" } : d,
           ),
         }));
+        return file;
       }
-      return null;
-    },
-    [set_full_data],
-  );
+    } catch (e: any) {
+      const errStr = String(e?.message || e?.error || e).toLowerCase();
+      const isNotFound =
+        errStr.includes("object not found") ||
+        errStr.includes("storageapierror") ||
+        e?.statusCode === "404";
+      if (!isNotFound) {
+        console.error("Error downloading document:", e);
+      }
+      set_data((prev) => ({
+        ...prev,
+        documents: prev.documents.map((d) =>
+          d.id === doc.id ? { ...d, local_state: "error" } : d,
+        ),
+      }));
+    } finally {
+      downloading_doc_ids_ref.current.delete(doc.id);
+    }
+    return null;
+  }, []);
 
   // Background downloader for remote documents
   React.useEffect(() => {
-    if (!is_online || is_data_loading) return;
+    if (!is_online || is_data_loading || is_sync_paused) return;
 
-    // Find documents that are pending download
     const pending_docs = data.documents.filter(
-      (d) => d.local_state === "pending_download",
+      (d) =>
+        d.local_state === "pending_download" &&
+        !downloading_doc_ids_ref.current.has(d.id),
     );
 
     if (pending_docs.length > 0) {
       const next_doc = pending_docs[0];
-
-      // Short delay to not interfere with main sync
       const timer = setTimeout(() => {
-        download_document_file(next_doc);
+        void download_document_file(next_doc);
       }, 3000);
 
       return () => clearTimeout(timer);
     }
-  }, [data.documents, is_online, is_data_loading, download_document_file]);
+  }, [
+    data.documents,
+    is_online,
+    is_data_loading,
+    is_sync_paused,
+    download_document_file,
+  ]);
 
   const get_document_file = React.useCallback(async (id: string) => {
     const db = await get_db();
@@ -1898,6 +2357,10 @@ export const useSupabaseData = (
             documents: [...prev.documents, ...new_docs],
           }));
         } else {
+          mark_dirty_records(
+            "case_documents",
+            new_docs.map((d) => d.id),
+          );
           set_full_data((prev) => ({
             ...prev,
             documents: [...prev.documents, ...new_docs],
@@ -1912,6 +2375,10 @@ export const useSupabaseData = (
             documents: [...prev.documents, ...docList],
           }));
         } else {
+          mark_dirty_records(
+            "case_documents",
+            docList.map((d) => d.id),
+          );
           set_full_data((prev) => ({
             ...prev,
             documents: [...prev.documents, ...docList],
@@ -1959,6 +2426,7 @@ export const useSupabaseData = (
       if (isLocalOnly) {
         set_data(applyUpdate);
       } else {
+        mark_dirty_records("case_documents", [doc_id]);
         set_full_data(applyUpdate);
       }
 
@@ -1982,7 +2450,7 @@ export const useSupabaseData = (
 
       return updatedDoc;
     },
-    [set_full_data],
+    [set_full_data, mark_dirty_records],
   );
 
   const move_document = React.useCallback(
@@ -2020,6 +2488,7 @@ export const useSupabaseData = (
       if (isLocalOnly) {
         set_data(applyMove);
       } else {
+        mark_dirty_records("case_documents", [doc_id]);
         set_full_data(applyMove);
       }
 
@@ -2040,7 +2509,7 @@ export const useSupabaseData = (
 
       return movedDoc;
     },
-    [set_full_data],
+    [set_full_data, mark_dirty_records],
   );
 
   const data_ref = React.useRef(data);
@@ -2360,143 +2829,37 @@ export const useSupabaseData = (
         return "ليس لديك صلاحية ترحيل الجلسات.";
       }
 
-      if (is_holiday(safe_revive_date(next_date))) {
-        return "تحذير: التاريخ المختار يصادف عطلة رسمية أو نهاية أسبوع.";
+      const normalized_next_date = to_input_date_string(next_date);
+      if (!normalized_next_date) {
+        return "التاريخ المحدد غير صالح.";
       }
 
-      // Ensure next_date is just YYYY-MM-DD to avoid timezone shifts
-      const normalized_next_date = to_input_date_string(next_date);
-
       set_full_data((prev) => {
-        // Find the session and its context
-        let found_client_id = "";
-        let found_case_id = "";
-        let found_stage_id = "";
-        let found_session: Session | null = null;
-
-        for (const client of prev.clients) {
-          for (const case_item of client.cases) {
-            for (const stage of case_item.stages) {
-              const session = stage.sessions.find((s) => s.id === session_id);
-              if (session) {
-                found_client_id = client.id;
-                found_case_id = case_item.id;
-                found_stage_id = stage.id;
-                found_session = session;
-                break;
-              }
-            }
-            if (found_session) break;
-          }
-          if (found_session) break;
+        const result = postponeSessionInAppData({
+          data: prev,
+          sessionId: session_id,
+          nextDate: normalized_next_date,
+          reason,
+          permissions: current_user_permissions,
+          profile: current_user_profile,
+          effectiveUserId: effective_user_id,
+          userId: user?.id || null,
+        });
+        if (result.postponed) {
+          mark_dirty_records("sessions", [session_id]);
         }
-
-        const standalone_match =
-          !found_session && Array.isArray(prev.standalone_sessions)
-            ? prev.standalone_sessions.find((s) => s.id === session_id) || null
-            : null;
-        const target_session = found_session || standalone_match;
-
-        if (!target_session) return prev;
-
-        if (
-          !canAccessSpecificRecord({
-            table: "sessions",
-            record: target_session,
-            permissions: current_user_permissions,
-            profile: current_user_profile,
-            expectedOfficeOwnerId: effective_user_id,
-          })
-        ) {
-          return prev;
-        }
-
-        const now = new Date().toISOString();
-
-        if (!found_session && standalone_match) {
-          return {
-            ...prev,
-            standalone_sessions: (prev.standalone_sessions || []).flatMap((s) =>
-              s.id === session_id
-                ? [
-                    {
-                      ...s,
-                      is_postponed: true,
-                      next_session_date: normalized_next_date,
-                      next_postponement_reason: reason,
-                      updated_at: now,
-                    },
-                    {
-                      ...s,
-                      id: generateId("session"),
-                      date: normalized_next_date,
-                      is_postponed: false,
-                      postponement_reason: reason,
-                      next_session_date: undefined,
-                      next_postponement_reason: undefined,
-                      updated_at: now,
-                    } as Session,
-                  ]
-                : [s],
-            ),
-          };
-        }
-
-        return {
-          ...prev,
-          clients: prev.clients.map((c) =>
-            c.id === found_client_id
-              ? {
-                  ...c,
-                  updated_at: now,
-                  cases: c.cases.map((cs) =>
-                    cs.id === found_case_id
-                      ? {
-                          ...cs,
-                          updated_at: now,
-                          stages: cs.stages.map((st) =>
-                            st.id === found_stage_id
-                              ? {
-                                  ...st,
-                                  updated_at: now,
-                                  sessions: [
-                                    ...st.sessions.map((s) =>
-                                      s.id === session_id
-                                        ? {
-                                            ...s,
-                                            is_postponed: true,
-                                            next_session_date:
-                                              normalized_next_date,
-                                            next_postponement_reason: reason,
-                                            updated_at: now,
-                                          }
-                                        : s,
-                                    ),
-                                    {
-                                      ...found_session!,
-                                      id: generateId("session"),
-                                      date: normalized_next_date,
-                                      is_postponed: false,
-                                      postponement_reason: reason,
-                                      next_session_date: undefined,
-                                      next_postponement_reason: undefined,
-                                      updated_at: now,
-                                    } as Session,
-                                  ],
-                                }
-                              : st,
-                          ),
-                        }
-                      : cs,
-                  ),
-                }
-              : c,
-          ),
-        };
+        return result.postponed ? result.nextData : prev;
       });
       return null;
     },
-    [set_full_data, current_user_permissions, current_user_profile, effective_user_id],
+    [
+      set_full_data,
+      mark_dirty_records,
+      current_user_permissions,
+      current_user_profile,
+      effective_user_id,
+      user?.id,
+    ],
   );
 
   return {
@@ -2520,6 +2883,8 @@ export const useSupabaseData = (
       }),
     sync_status: sync_status,
     manual_sync: manual_sync,
+    cancel_sync: cancel_sync,
+    is_sync_paused: is_sync_paused,
     last_sync_error: last_sync_error,
     is_dirty: is_dirty,
     is_data_loading: is_data_loading,
@@ -2596,30 +2961,115 @@ export const useSupabaseData = (
       await fetch_and_refresh();
     },
     set_clients: (clients: any) => {
-      const now = new Date().toISOString();
       set_full_data((prev) => {
         const next_clients =
           typeof clients === "function" ? clients(prev.clients) : clients;
-        // Ensure updated_at is set for new/modified clients and their modified cases
+        const dirtyClientIds: string[] = [];
+        const dirtyCaseIds: string[] = [];
+        const dirtyStageIds: string[] = [];
+        const dirtySessionIds: string[] = [];
+
+        const stripClientChildren = ({ cases: _cases, ...rest }: any) => rest;
+        const stripCaseChildren = ({ stages: _stages, ...rest }: any) => rest;
+        const stripStageChildren = ({ sessions: _sessions, ...rest }: any) => rest;
+
+        // Compare own fields per entity level so editing 1 session NEVER marks parent stage/case/client dirty
         const updated_clients = next_clients.map((c: any) => {
           const prev_c = prev.clients.find((pc) => pc.id === c.id);
-          if (!prev_c || JSON.stringify(prev_c) !== JSON.stringify(c)) {
+          if (prev_c && prev_c === c) return c;
+
+          const clientSelfChanged =
+            !prev_c ||
+            JSON.stringify(stripClientChildren(prev_c)) !==
+              JSON.stringify(stripClientChildren(c));
+
+          if (clientSelfChanged) {
+            dirtyClientIds.push(c.id);
             if (user?.id) {
               const action = !prev_c ? "CREATE" : "UPDATE";
-              const details = !prev_c ? `إضافة موكل: ${c.name}` : `تعديل بيانات موكل: ${c.name}`;
+              const details = !prev_c
+                ? `إضافة موكل: ${c.name}`
+                : `تعديل بيانات موكل: ${c.name}`;
               logActivity(user.id, action, "client", c.id, details);
             }
-            const updated_cases = (c.cases || []).map((ca: any) => {
-              const prev_ca = prev_c?.cases?.find((pca: any) => pca.id === ca.id);
-              if (!prev_ca || JSON.stringify(prev_ca) !== JSON.stringify(ca)) {
-                return { ...ca, updated_at: now };
-              }
-              return ca;
-            });
-            return { ...c, cases: updated_cases, updated_at: now };
           }
-          return c;
+
+          const updated_cases = (c.cases || []).map((ca: any) => {
+            const prev_ca = prev_c?.cases?.find((pca: any) => pca.id === ca.id);
+            if (prev_ca && prev_ca === ca) return ca;
+
+            const caseSelfChanged =
+              !prev_ca ||
+              JSON.stringify(stripCaseChildren(prev_ca)) !==
+                JSON.stringify(stripCaseChildren(ca));
+
+            if (caseSelfChanged) {
+              dirtyCaseIds.push(ca.id);
+            }
+
+            const updated_stages = (ca.stages || []).map((st: any) => {
+              const prev_st = prev_ca?.stages?.find(
+                (pst: any) => pst.id === st.id,
+              );
+              if (prev_st && prev_st === st) return st;
+
+              const stageSelfChanged =
+                !prev_st ||
+                JSON.stringify(stripStageChildren(prev_st)) !==
+                  JSON.stringify(stripStageChildren(st));
+
+              if (stageSelfChanged) {
+                dirtyStageIds.push(st.id);
+              }
+
+              const updated_sessions = (st.sessions || []).map((se: any) => {
+                const prev_se = prev_st?.sessions?.find(
+                  (pse: any) => pse.id === se.id,
+                );
+                if (!prev_se || JSON.stringify(prev_se) !== JSON.stringify(se)) {
+                  dirtySessionIds.push(se.id);
+                  return {
+                    ...se,
+                    updated_at: getMonotonicUpdatedAtIso(
+                      prev_se?.updated_at,
+                      se.updated_at,
+                    ),
+                  };
+                }
+                return se;
+              });
+
+              return {
+                ...st,
+                sessions: updated_sessions,
+                updated_at: stageSelfChanged
+                  ? getMonotonicUpdatedAtIso(prev_st?.updated_at, st.updated_at)
+                  : (prev_st?.updated_at ?? st.updated_at),
+              };
+            });
+
+            return {
+              ...ca,
+              stages: updated_stages,
+              updated_at: caseSelfChanged
+                ? getMonotonicUpdatedAtIso(prev_ca?.updated_at, ca.updated_at)
+                : (prev_ca?.updated_at ?? ca.updated_at),
+            };
+          });
+
+          return {
+            ...c,
+            cases: updated_cases,
+            updated_at: clientSelfChanged
+              ? getMonotonicUpdatedAtIso(prev_c?.updated_at, c.updated_at)
+              : (prev_c?.updated_at ?? c.updated_at),
+          };
         });
+
+        mark_dirty_records("clients", dirtyClientIds);
+        mark_dirty_records("cases", dirtyCaseIds);
+        mark_dirty_records("stages", dirtyStageIds);
+        mark_dirty_records("sessions", dirtySessionIds);
         return { ...prev, clients: updated_clients };
       });
     },
@@ -2628,9 +3078,11 @@ export const useSupabaseData = (
       set_full_data((prev) => {
         const next_tasks =
           typeof tasks === "function" ? tasks(prev.admin_tasks) : tasks;
+        const dirtyTaskIds: string[] = [];
         const updated_tasks = next_tasks.map((t: any) => {
           const prev_t = prev.admin_tasks.find((pt) => pt.id === t.id);
           if (!prev_t || JSON.stringify(prev_t) !== JSON.stringify(t)) {
+            dirtyTaskIds.push(t.id);
             if (user?.id) {
               const action = !prev_t ? "CREATE" : "UPDATE";
               const details = !prev_t ? `إضافة مهمة: ${t.task}` : `تعديل مهمة: ${t.task}`;
@@ -2640,6 +3092,7 @@ export const useSupabaseData = (
           }
           return t;
         });
+        mark_dirty_records("admin_tasks", dirtyTaskIds);
         return { ...prev, admin_tasks: updated_tasks };
       });
     },
@@ -2650,9 +3103,11 @@ export const useSupabaseData = (
           typeof appointments === "function"
             ? appointments(prev.appointments)
             : appointments;
+        const dirtyAppIds: string[] = [];
         const updated_apps = next_apps.map((a: any) => {
           const prev_a = prev.appointments.find((pa) => pa.id === a.id);
           if (!prev_a || JSON.stringify(prev_a) !== JSON.stringify(a)) {
+            dirtyAppIds.push(a.id);
             if (user?.id) {
               const action = !prev_a ? "CREATE" : "UPDATE";
               const details = !prev_a ? `إضافة موعد: ${a.title}` : `تعديل موعد: ${a.title}`;
@@ -2662,6 +3117,7 @@ export const useSupabaseData = (
           }
           return a;
         });
+        mark_dirty_records("appointments", dirtyAppIds);
         return { ...prev, appointments: updated_apps };
       });
     },
@@ -2672,28 +3128,56 @@ export const useSupabaseData = (
           typeof entries === "function"
             ? entries(prev.accounting_entries)
             : entries;
+        const dirtyEntryIds: string[] = [];
         const updated_entries = next_entries.map((e: any) => {
           const prev_e = prev.accounting_entries.find((pe) => pe.id === e.id);
           if (!prev_e || JSON.stringify(prev_e) !== JSON.stringify(e)) {
+            dirtyEntryIds.push(e.id);
             return { ...e, updated_at: now };
           }
           return e;
         });
+        mark_dirty_records("accounting_entries", dirtyEntryIds);
         return { ...prev, accounting_entries: updated_entries };
       });
     },
     set_invoices: (invoices: any) => {
       const now = new Date().toISOString();
+      const stripInvoiceItems = ({ items: _items, ...rest }: any) => rest;
       set_full_data((prev) => {
         const next_invoices =
           typeof invoices === "function" ? invoices(prev.invoices) : invoices;
+        const dirtyInvIds: string[] = [];
+        const dirtyItemIds: string[] = [];
         const updated_invoices = next_invoices.map((i: any) => {
           const prev_i = prev.invoices.find((pi) => pi.id === i.id);
-          if (!prev_i || JSON.stringify(prev_i) !== JSON.stringify(i)) {
-            return { ...i, updated_at: now };
+          if (prev_i && prev_i === i) return i;
+
+          const invSelfChanged =
+            !prev_i ||
+            JSON.stringify(stripInvoiceItems(prev_i)) !==
+              JSON.stringify(stripInvoiceItems(i));
+          if (invSelfChanged) {
+            dirtyInvIds.push(i.id);
           }
-          return i;
+
+          const updated_items = (i.items || []).map((it: any) => {
+            const prev_it = prev_i?.items?.find((pit: any) => pit.id === it.id);
+            if (!prev_it || JSON.stringify(prev_it) !== JSON.stringify(it)) {
+              if (it?.id) dirtyItemIds.push(String(it.id));
+              return { ...it, updated_at: now };
+            }
+            return it;
+          });
+
+          return {
+            ...i,
+            items: updated_items,
+            updated_at: invSelfChanged ? now : (prev_i?.updated_at ?? i.updated_at),
+          };
         });
+        mark_dirty_records("invoices", dirtyInvIds);
+        mark_dirty_records("invoice_items", dirtyItemIds);
         return { ...prev, invoices: updated_invoices };
       });
     },
@@ -2704,6 +3188,7 @@ export const useSupabaseData = (
             ? assistants(prev.assistants)
             : assistants;
         const assistantMap = new Map<string, string | { name: string; user_id?: string }>();
+        const assistantNames: string[] = [];
         for (const rawItem of next_assistants as any[]) {
           const normalized: { name: string; user_id?: string } =
             typeof rawItem === "string"
@@ -2712,8 +3197,10 @@ export const useSupabaseData = (
           const name = String(normalized?.name || "بدون اسم");
           if (!assistantMap.has(name)) {
             assistantMap.set(name, normalized);
+            assistantNames.push(name);
           }
         }
+        mark_dirty_records("assistants", assistantNames);
         const updated_assistants = Array.from(assistantMap.values());
         return { ...prev, assistants: updated_assistants };
       });
@@ -2726,13 +3213,26 @@ export const useSupabaseData = (
       }));
     },
     set_site_finances: (finances: any) => {
-      set_full_data((prev) => ({
-        ...prev,
-        site_finances:
+      const now = new Date().toISOString();
+      set_full_data((prev) => {
+        const next_finances =
           typeof finances === "function"
             ? finances(prev.site_finances)
-            : finances,
-      }));
+            : finances;
+        const dirtyFinanceIds: string[] = [];
+        const updated_finances = next_finances.map((f: any) => {
+          const prev_f = prev.site_finances.find((pf) => pf.id === f.id);
+          if (!prev_f || JSON.stringify(prev_f) !== JSON.stringify(f)) {
+            if (f?.id !== undefined && f?.id !== null) {
+              dirtyFinanceIds.push(String(f.id));
+            }
+            return { ...f, updated_at: now };
+          }
+          return f;
+        });
+        mark_dirty_records("site_finances", dirtyFinanceIds);
+        return { ...prev, site_finances: updated_finances };
+      });
     },
     unfiltered_data: data,
     all_sessions,
@@ -2883,7 +3383,7 @@ export const useSupabaseData = (
         ),
       }));
 
-      // 3. Immediately persist updated deleted_ids to IndexedDB
+      // 3. Immediately persist updated deleted_ids to IndexedDB (sync engine handles atomic single deletion & tombstone log)
       try {
         const db = await get_db();
         const storage_key = get_app_data_key(user?.id || null);
@@ -2897,51 +3397,6 @@ export const useSupabaseData = (
         }
       } catch (idbErr) {
         console.error("Failed to persist session deletion to IndexedDB:", idbErr);
-      }
-
-      // 4. Immediately delete from Supabase if online
-      if (is_online) {
-        const user_id_to_use = effective_user_id || user?.id || "";
-        const now = new Date().toISOString();
-        const deletions_log = [
-          {
-            table_name: "sessions",
-            record_id: session_id,
-            user_id: user_id_to_use,
-            deleted_at: now,
-          },
-        ];
-
-        if (user?.id && user.id !== user_id_to_use) {
-          deletions_log.push({
-            table_name: "sessions",
-            record_id: session_id,
-            user_id: user.id,
-            deleted_at: now,
-          });
-        }
-
-        // Direct service deletion (guarantees bypassing any RLS constraints)
-        try {
-          const serviceSupabase = get_service_supabase_client();
-          if (serviceSupabase) {
-            await serviceSupabase.from("sessions").delete().eq("id", session_id);
-            await serviceSupabase.from("sync_deletions").insert(deletions_log);
-          }
-        } catch (servDelErr) {
-          console.warn("Direct service delete warning for session:", servDelErr);
-        }
-
-        // Standard client deletion
-        try {
-          const supabase = get_supabase_client();
-          if (supabase) {
-            await supabase.from("sessions").delete().eq("id", session_id);
-            await supabase.from("sync_deletions").insert(deletions_log);
-          }
-        } catch (stdDelErr) {
-          console.warn("Direct standard delete warning for session:", stdDelErr);
-        }
       }
     },
     delete_admin_task: (id: string) => {
@@ -3061,21 +3516,26 @@ export const useSupabaseData = (
           newStatus === "on_hold" ? "وقف متابعة القضية" : "استئناف متابعة القضية",
         );
       }
+      const nowIso = new Date().toISOString();
+      mark_dirty_records("cases", [case_id]);
       set_full_data((prev) => ({
         ...prev,
-        clients: prev.clients.map((c) => ({
-          ...c,
-          updated_at: new Date().toISOString(),
-          cases: c.cases.map((cs) =>
-            cs.id === case_id
-              ? {
-                  ...cs,
-                  status: newStatus as any,
-                  updated_at: new Date().toISOString(),
-                }
-              : cs,
-          ),
-        })),
+        clients: prev.clients.map((c) => {
+          const hasCase = c.cases.some((cs) => cs.id === case_id);
+          if (!hasCase) return c;
+          return {
+            ...c,
+            cases: c.cases.map((cs) =>
+              cs.id === case_id
+                ? {
+                    ...cs,
+                    status: newStatus as any,
+                    updated_at: nowIso,
+                  }
+                : cs,
+            ),
+          };
+        }),
       }));
       return newStatus;
     },

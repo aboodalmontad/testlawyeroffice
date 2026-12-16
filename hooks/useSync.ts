@@ -1,5 +1,4 @@
 import * as React from "react";
-// Fix: Use `import type` for User as it is used as a type, not a value. This resolves module resolution errors in some environments.
 import type { User } from "@supabase/supabase-js";
 import {
   check_supabase_schema,
@@ -7,6 +6,7 @@ import {
   upsert_data_to_supabase,
   FlatData,
   delete_data_from_supabase,
+  isMissingRpcFunctionError,
   transform_remote_to_local,
   fetch_deletions_from_supabase,
 } from "./useOnlineData";
@@ -16,7 +16,6 @@ import {
   Case,
   Stage,
   Session,
-  CaseDocument,
   AppData,
   DeletedIds,
   get_initial_deleted_ids,
@@ -31,6 +30,35 @@ import {
   mergeRegisteredAssistantsIntoDropdown,
   normalizePermissions,
 } from "../utils/visibilityControl";
+import {
+  createSyncRunTracker,
+  diffFlatTableForSync,
+  reconcileMidSyncAppData,
+  SyncRunResult,
+} from "../utils/syncSessionUtils";
+import {
+  buildSyncedLedgerEntriesForTable,
+  classifyLocalRecordSyncState,
+  createEmptySyncCursor,
+  CursorStorageAdapter,
+  decideSyncExecutionMode,
+  formatSyncDiagnosticsSummary,
+  getRecordEntityId,
+  globalSyncMutex,
+  hasDirtyRecordsInMap,
+  isLocalRecordDirtyAgainstLedger,
+  loadSyncCursor,
+  makeSyncedLedgerKey,
+  runBoundedConcurrency,
+  saveSyncCursor,
+  SYNC_CONFIG,
+  SyncCursorState,
+  SyncCycleDiagnostics,
+  SyncedRecordStamp,
+  SyncExecutionMode,
+  updateDeletionsCursorFromRows,
+  updateTableCursorFromRows,
+} from "../utils/smartSync";
 
 export type SyncStatus =
   | "loading"
@@ -48,12 +76,34 @@ export interface SyncLogEntry {
   details?: string;
 }
 
+export type DirtyRecordMap = Record<string, string[]>;
+
+export interface ManualSyncOptions {
+  force?: boolean;
+  mode?: "bidirectional" | "full" | "push" | "pull";
+  reason?: string;
+  recordIdsByTable?: Record<string, string[]>;
+  deletionHints?: SyncDeletion[];
+  explicitDirtyOnly?: boolean;
+}
+
+export interface PullSyncOptions {
+  hintedTables?: string[];
+  recordIdsByTable?: Record<string, string[]>;
+  deletionHints?: SyncDeletion[];
+  immediate?: boolean;
+  reason?: string;
+}
+
 interface UseSyncProps {
   user: User | null;
   effective_user_id: string | null;
   local_data: AppData;
   deleted_ids: DeletedIds;
-  on_data_synced: (merged_data: AppData) => void;
+  on_data_synced: (
+    merged_data: AppData,
+    options?: { preserveDirty?: boolean; isRemoteOrigin?: boolean },
+  ) => Promise<void> | void;
   on_deletions_synced: (synced_deletions: Partial<DeletedIds>) => void;
   on_sync_status_change: (status: SyncStatus, error: string | null) => void;
   on_documents_uploaded?: (uploaded_doc_ids: string[]) => void;
@@ -63,9 +113,15 @@ interface UseSyncProps {
   is_auth_loading: boolean;
   sync_status: SyncStatus;
   is_dirty: boolean;
+  mutation_version_ref?: React.MutableRefObject<number>;
+  dirty_records_ref?: React.MutableRefObject<DirtyRecordMap>;
+  on_dirty_records_cleared?: (
+    clearedByTable?: Record<string, string[]>,
+  ) => void;
+  on_sync_cycle_finished?: (wasCancelled: boolean) => void;
 }
 
-const getSyncItemId = (item: any): any => {
+export const getSyncItemId = (item: any): any => {
   if (typeof item === "string") return item;
   return item?.id ?? item?.name;
 };
@@ -98,7 +154,71 @@ const dedupeAssistantsList = (items: any[]): any[] => {
   return Array.from(byName.values());
 };
 
-const construct_data = (
+export const flattenAppDataForSync = (
+  data: AppData,
+  fallbackUserId?: string,
+): FlatData => {
+  const withFallbackOwner = (row: any) =>
+    fallbackUserId && row && !row.user_id ? { ...row, user_id: fallbackUserId } : row;
+
+  const cases = (data.clients || []).flatMap((c) =>
+    (c.cases || []).map((cs) => withFallbackOwner({ ...cs, client_id: c.id })),
+  );
+  const stages = cases.flatMap((cs) =>
+    (cs.stages || []).map((st) => withFallbackOwner({ ...st, case_id: cs.id })),
+  );
+  const stageSessions = stages.flatMap((st) =>
+    (st.sessions || []).map((s) => withFallbackOwner({ ...s, stage_id: st.id })),
+  );
+  const seenSessionIds = new Set(stageSessions.map((s) => s.id));
+  const standalone = (data.standalone_sessions || [])
+    .filter((s) => s && !seenSessionIds.has(s.id))
+    .map(withFallbackOwner);
+  const sessions = [...stageSessions, ...standalone];
+  const invoice_items = (data.invoices || []).flatMap((inv) =>
+    (inv.items || []).map((item) =>
+      withFallbackOwner({ ...item, invoice_id: inv.id }),
+    ),
+  );
+
+  const assistants_with_user_id = (data.assistants || []).map((a) => {
+    if (typeof a === "string") {
+      return { name: a, user_id: fallbackUserId || undefined };
+    }
+    const assistant_obj =
+      typeof a === "object" && a !== null ? a : { name: String(a) };
+    return {
+      ...assistant_obj,
+      user_id: (assistant_obj as any).user_id || fallbackUserId || undefined,
+    };
+  });
+
+  return {
+    clients: (data.clients || []).map(({ cases, ...client }) =>
+      withFallbackOwner(client),
+    ),
+    cases: cases.map(({ stages, ...caseItem }) => caseItem),
+    stages: stages.map(({ sessions, ...stage }) => stage),
+    sessions,
+    admin_tasks: (data.admin_tasks || []).map(withFallbackOwner),
+    appointments: (data.appointments || []).map(withFallbackOwner),
+    accounting_entries: (data.accounting_entries || []).map(withFallbackOwner),
+    assistants: assistants_with_user_id,
+    invoices: (data.invoices || []).map(({ items, ...inv }) =>
+      withFallbackOwner(inv),
+    ),
+    invoice_items,
+    case_documents: (data.documents || []).map(withFallbackOwner),
+    profiles: data.profiles || [],
+    site_finances: (data.site_finances || []).map(withFallbackOwner),
+    audit_logs: data.audit_logs || [],
+    sync_deletions: [],
+    voice_tasks: data.voice_tasks || [],
+    voice_task_recipients: data.voice_task_recipients || [],
+  };
+};
+
+export const constructAppDataFromFlat = (
   flat_data: Partial<FlatData>,
   officeOwnerId?: string | null,
   deletedAssistantNames?: Set<string> | string[] | null,
@@ -146,7 +266,9 @@ const construct_data = (
         }
         return {
           id: t.id,
-          task: cleanTask || (audio ? "مهمة صوتية" : (img ? "مهمة مصورة" : "مهمة إدارية")),
+          task:
+            cleanTask ||
+            (audio ? "مهمة صوتية" : img ? "مهمة مصورة" : "مهمة إدارية"),
           due_date: t.due_date,
           completed: Boolean(t.completed),
           importance: t.importance || "normal",
@@ -246,7 +368,9 @@ const construct_data = (
       }
       return {
         ...t,
-        task: cleanTask || (audio ? "مهمة صوتية" : (img ? "مهمة مصورة" : "مهمة إدارية")),
+        task:
+          cleanTask ||
+          (audio ? "مهمة صوتية" : img ? "مهمة مصورة" : "مهمة إدارية"),
         due_date: hasNoDueDate ? undefined : t.due_date,
         audio_url: audio,
         image_url: img,
@@ -285,133 +409,24 @@ const construct_data = (
 const getLastSyncKey = (uid: string | null | undefined) =>
   uid ? `last_synced_time_${uid}` : "last_synced_time_global";
 
-const getStoredLastSyncTime = (uid: string | null | undefined): number => {
-  try {
-    const val = localStorage.getItem(getLastSyncKey(uid));
-    if (val) return parseInt(val, 10) || 0;
-  } catch (e) {}
-  return 0;
-};
-
 const setStoredLastSyncTime = (
   uid: string | null | undefined,
   timeMs: number,
 ) => {
   try {
-    localStorage.setItem(getLastSyncKey(uid), timeMs.toString());
-  } catch (e) {}
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(getLastSyncKey(uid), timeMs.toString());
+    }
+  } catch {}
 };
 
-const merge_for_refresh = <T extends { id: any; updated_at?: Date | string }>(
-  local: T[],
-  remote: T[],
-  key?: string,
-  last_synced_time?: number,
-  local_deleted_ids?: Set<string>,
-  remote_deletion_ids?: Set<string>,
-): T[] => {
-  const final_items = new Map<any, T>();
-  const remote_map = new Map<any, T>();
-
-  for (const remote_item of remote) {
-    const id = getSyncItemId(remote_item);
-    remote_map.set(id, remote_item);
-  }
-
-  // 1. Process all local items
-  for (const local_item of local) {
-    const id = getSyncItemId(local_item);
-
-    if (local_deleted_ids && local_deleted_ids.has(id)) {
-      continue;
-    }
-    if (remote_deletion_ids && remote_deletion_ids.has(id)) {
-      continue;
-    }
-
-    const remote_item = remote_map.get(id);
-
-    if (remote_item) {
-      const remote_date = safe_revive_date(
-        remote_item.updated_at || 0,
-      ).getTime();
-      const local_date = safe_revive_date(
-        local_item.updated_at || 0,
-      ).getTime();
-
-      if (remote_date > local_date) {
-        const merged = {
-          ...local_item,
-          ...remote_item,
-          image_url:
-            (remote_item as any).image_url || (local_item as any).image_url,
-          audio_url:
-            (remote_item as any).audio_url || (local_item as any).audio_url,
-          tasks: (remote_item as any).tasks || (local_item as any).tasks,
-          notes: (remote_item as any).notes || (local_item as any).notes,
-        };
-        if (key === "case_documents") {
-          (merged as any).local_state =
-            (local_item as any).local_state === "synced"
-              ? "synced"
-              : "pending_download";
-        }
-        final_items.set(id, merged);
-      } else {
-        const merged = {
-          ...remote_item,
-          ...local_item,
-          image_url:
-            (local_item as any).image_url || (remote_item as any).image_url,
-          audio_url:
-            (local_item as any).audio_url || (remote_item as any).audio_url,
-          tasks: (local_item as any).tasks || (remote_item as any).tasks,
-          notes: (local_item as any).notes || (remote_item as any).notes,
-        };
-        final_items.set(id, merged);
-      }
-    } else {
-      // Local item is NOT in remote
-      const local_date = safe_revive_date(
-        local_item.updated_at || 0,
-      ).getTime();
-      const is_remotely_deleted =
-        Boolean(remote_deletion_ids && remote_deletion_ids.has(id));
-
-      if (!is_remotely_deleted) {
-        final_items.set(id, local_item);
-      }
-    }
-  }
-
-  // 2. Add remaining remote items
-  for (const remote_item of remote) {
-    const id = getSyncItemId(remote_item);
-    if (!final_items.has(id)) {
-      if (local_deleted_ids && local_deleted_ids.has(id)) {
-        continue;
-      }
-      if (remote_deletion_ids && remote_deletion_ids.has(id)) {
-        continue;
-      }
-      const merged = { ...remote_item };
-      if (key === "case_documents") {
-        (merged as any).local_state = "pending_download";
-      }
-      final_items.set(id, merged);
-    }
-  }
-
-  return Array.from(final_items.values());
-};
-
-const apply_deletions_to_local = (
+export const apply_deletions_to_local = (
   local_flat_data: FlatData,
   deletions: SyncDeletion[],
 ): FlatData => {
   if (!deletions || deletions.length === 0) return local_flat_data;
 
-  const deletion_map = new Map<string, string>(); // RecordID / Key -> DeletedAt ISO
+  const deletion_map = new Map<string, string>();
   const deletion_ids_set = new Set<string>();
 
   deletions.forEach((d) => {
@@ -429,10 +444,9 @@ const apply_deletions_to_local = (
   });
 
   const filter_items = (items: any[], table_name: string) => {
-    return items.filter((item) => {
-      const id = getSyncItemId(item);
+    return (items || []).filter((item) => {
+      const id = getRecordEntityId(table_name, item);
       const key = `${table_name}:${id}`;
-
       if (
         deletion_ids_set.has(id) ||
         deletion_map.has(key) ||
@@ -447,15 +461,19 @@ const apply_deletions_to_local = (
   const filtered_clients = filter_items(local_flat_data.clients, "clients");
   const client_ids = new Set(filtered_clients.map((c) => c.id));
 
-  const filtered_cases = filter_items(local_flat_data.cases, "cases");
+  const filtered_cases = filter_items(local_flat_data.cases, "cases").filter(
+    (c) =>
+      !deletion_map.has(`clients:${c.client_id}`) &&
+      (!local_flat_data.clients.length || client_ids.has(c.client_id)),
+  );
   const case_ids = new Set(filtered_cases.map((c) => c.id));
 
   const filtered_stages = filter_items(local_flat_data.stages, "stages").filter(
-    (s) => case_ids.has(s.case_id),
+    (s) => !local_flat_data.cases.length || case_ids.has(s.case_id),
   );
   const stage_ids = new Set(filtered_stages.map((s) => s.id));
 
-  const has_stage_hierarchy = local_flat_data.stages.length > 0;
+  const has_stage_hierarchy = (local_flat_data.stages || []).length > 0;
   const filtered_sessions = filter_items(
     local_flat_data.sessions,
     "sessions",
@@ -465,29 +483,29 @@ const apply_deletions_to_local = (
       (deletion_ids_set.has(s.stage_id) ||
         deletion_map.has(`stages:${s.stage_id}`));
     if (is_stage_deleted) return false;
-    return !has_stage_hierarchy || stage_ids.has(s.stage_id);
+    return !has_stage_hierarchy || !s.stage_id || stage_ids.has(s.stage_id);
   });
 
   const filtered_invoices = filter_items(
     local_flat_data.invoices,
     "invoices",
-  ).filter((i) => client_ids.has(i.client_id));
+  ).filter((i) => !local_flat_data.clients.length || client_ids.has(i.client_id));
   const invoice_ids = new Set(filtered_invoices.map((i) => i.id));
 
   const filtered_invoice_items = filter_items(
     local_flat_data.invoice_items,
     "invoice_items",
-  ).filter((i) => invoice_ids.has(i.invoice_id));
+  ).filter((i) => !local_flat_data.invoices.length || invoice_ids.has(i.invoice_id));
 
   const filtered_docs = filter_items(
     local_flat_data.case_documents,
     "case_documents",
-  ).filter((d) => case_ids.has(d.case_id));
+  ).filter((d) => !local_flat_data.cases.length || case_ids.has(d.case_id));
 
   const filtered_entries = filter_items(
     local_flat_data.accounting_entries,
     "accounting_entries",
-  ).filter((e) => !e.client_id || client_ids.has(e.client_id));
+  ).filter((e) => !e.client_id || !local_flat_data.clients.length || client_ids.has(e.client_id));
 
   return {
     ...local_flat_data,
@@ -524,9 +542,6 @@ const cleanup_local_files = async (deletions: SyncDeletion[]) => {
     for (const del of doc_deletions) {
       await db.delete(DOCS_FILES_STORE_NAME, del.record_id);
     }
-    console.log(
-      `Cleaned up ${doc_deletions.length} local files based on remote deletions.`,
-    );
   } catch (e) {
     console.error("Failed to cleanup local files:", e);
   }
@@ -535,43 +550,1688 @@ const cleanup_local_files = async (deletions: SyncDeletion[]) => {
 const cleanup_expired_documents = async (remote_docs: any[], supabase: any) => {
   try {
     const hours_72_ago = safe_revive_date(Date.now() - 72 * 60 * 60 * 1000);
-    const expired_docs = remote_docs.filter(
-      (d: any) => safe_revive_date(d.added_at) < hours_72_ago,
+    const expired_docs = (remote_docs || []).filter(
+      (d: any) => d.added_at && safe_revive_date(d.added_at) < hours_72_ago,
     );
 
     if (expired_docs.length > 0) {
-      console.log(
-        `Cleaning up ${expired_docs.length} expired documents from cloud...`,
-      );
-      const expired_ids = expired_docs.map((d: any) => d.id);
-      const expired_paths = expired_docs
-        .map((d: any) => d.storage_path)
-        .filter((p: any) => !!p);
-
-      // Delete from DB first
-      const { error: db_error } = await supabase
-        .from("case_documents")
-        .delete()
-        .in("id", expired_ids);
-      if (db_error) {
-        console.warn("Failed to delete expired docs metadata (non-fatal, ignored in background cleanup):", db_error);
-      } else {
-        // If DB delete success, delete from storage
-        // Note: We do NOT log these deletions to 'sync_deletions' because we WANT local clients to keep their copies (Archive behavior).
-        // Normal delete triggers might log them, but clients should be smart enough not to delete local files if they are 'synced'.
-        if (expired_paths.length > 0) {
-          const { error: storage_error } = await supabase.storage
-            .from("documents")
-            .remove(expired_paths);
-          if (storage_error) {
-            console.warn("Failed to delete expired docs files (non-fatal, ignored in background cleanup):", storage_error);
+      const removed_paths: string[] = [];
+      for (const doc of expired_docs) {
+        if (typeof supabase.rpc === "function") {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+            "atomic_delete_sync_record",
+            {
+              p_table_name: "case_documents",
+              p_record_id: doc.id,
+              p_user_id: doc.user_id || null,
+            },
+          );
+          const ok =
+            !rpcErr &&
+            (rpcRes === true ||
+              (rpcRes && typeof rpcRes === "object" && rpcRes.success === true));
+          if (ok && doc.storage_path) {
+            removed_paths.push(doc.storage_path);
+          } else if (isMissingRpcFunctionError(rpcErr, "atomic_delete_sync_record")) {
+            const { error: db_error } = await supabase
+              .from("case_documents")
+              .delete()
+              .eq("id", doc.id);
+            if (!db_error && doc.storage_path) {
+              removed_paths.push(doc.storage_path);
+            }
+          }
+        } else {
+          const { error: db_error } = await supabase
+            .from("case_documents")
+            .delete()
+            .eq("id", doc.id);
+          if (!db_error && doc.storage_path) {
+            removed_paths.push(doc.storage_path);
           }
         }
+      }
+      if (removed_paths.length > 0) {
+        await supabase.storage.from("documents").remove(removed_paths);
       }
     }
   } catch (err) {
     console.warn("Exception during background cleanup of expired documents:", err);
   }
+};
+
+const buildDeletedIdsSets = (
+  localDeletedIds: DeletedIds,
+  remoteDeletions: SyncDeletion[],
+) => {
+  const remote_deletion_ids_set = new Set<string>();
+  const remote_deletions_by_table: Record<string, Set<string>> = {
+    clients: new Set(),
+    cases: new Set(),
+    stages: new Set(),
+    sessions: new Set(),
+    admin_tasks: new Set(),
+    appointments: new Set(),
+    accounting_entries: new Set(),
+    invoices: new Set(),
+    invoice_items: new Set(),
+    assistants: new Set(),
+    case_documents: new Set(),
+    documents: new Set(),
+    profiles: new Set(),
+    site_finances: new Set(),
+    voice_tasks: new Set(),
+    voice_task_recipients: new Set(),
+  };
+
+  (remoteDeletions || []).forEach((d) => {
+    if (d.record_id) {
+      remote_deletion_ids_set.add(d.record_id);
+      const tbl = d.table_name || "";
+      if (remote_deletions_by_table[tbl]) {
+        remote_deletions_by_table[tbl].add(d.record_id);
+      }
+      if (tbl === "case_documents" || tbl === "documents") {
+        remote_deletions_by_table.documents.add(d.record_id);
+        remote_deletions_by_table.case_documents.add(d.record_id);
+      }
+    }
+  });
+
+  const deleted_ids_sets = {
+    clients: new Set([
+      ...(localDeletedIds.clients || []),
+      ...remote_deletions_by_table.clients,
+    ]),
+    cases: new Set([
+      ...(localDeletedIds.cases || []),
+      ...remote_deletions_by_table.cases,
+    ]),
+    stages: new Set([
+      ...(localDeletedIds.stages || []),
+      ...remote_deletions_by_table.stages,
+    ]),
+    sessions: new Set([
+      ...(localDeletedIds.sessions || []),
+      ...remote_deletions_by_table.sessions,
+    ]),
+    admin_tasks: new Set([
+      ...(localDeletedIds.admin_tasks || []),
+      ...remote_deletions_by_table.admin_tasks,
+    ]),
+    appointments: new Set([
+      ...(localDeletedIds.appointments || []),
+      ...remote_deletions_by_table.appointments,
+    ]),
+    accounting_entries: new Set([
+      ...(localDeletedIds.accounting_entries || []),
+      ...remote_deletions_by_table.accounting_entries,
+    ]),
+    invoices: new Set([
+      ...(localDeletedIds.invoices || []),
+      ...remote_deletions_by_table.invoices,
+    ]),
+    invoice_items: new Set([
+      ...(localDeletedIds.invoice_items || []),
+      ...remote_deletions_by_table.invoice_items,
+    ]),
+    assistants: new Set([
+      ...(localDeletedIds.assistants || []),
+      ...remote_deletions_by_table.assistants,
+    ]),
+    documents: new Set([
+      ...(localDeletedIds.documents || []),
+      ...remote_deletions_by_table.documents,
+    ]),
+    case_documents: new Set([
+      ...(localDeletedIds.documents || []),
+      ...remote_deletions_by_table.case_documents,
+    ]),
+    profiles: new Set([
+      ...(localDeletedIds.profiles || []),
+      ...remote_deletions_by_table.profiles,
+    ]),
+    site_finances: new Set([
+      ...(localDeletedIds.site_finances || []),
+      ...remote_deletions_by_table.site_finances,
+    ]),
+    voice_tasks: new Set([
+      ...(localDeletedIds.voice_tasks || []),
+      ...remote_deletions_by_table.voice_tasks,
+    ]),
+    voice_task_recipients: new Set([
+      ...(localDeletedIds.voice_task_recipients || []),
+      ...remote_deletions_by_table.voice_task_recipients,
+    ]),
+  };
+
+  return { remote_deletion_ids_set, deleted_ids_sets };
+};
+
+export const buildNextCursorState = (params: {
+  prevCursor: SyncCursorState | null;
+  userId: string;
+  officeOwnerId: string;
+  executionMode: SyncExecutionMode;
+  direction?: "bidirectional" | "push" | "pull";
+  fetchedTables?: string[];
+  targetedRecordTables?: Set<string>;
+  remoteFlatData: Partial<FlatData>;
+  mergedFlatData: Partial<FlatData>;
+  upsertedFlatData?: Partial<FlatData>;
+  attemptedUpserts?: Partial<FlatData>;
+  remoteDeletions: SyncDeletion[];
+  deletedIdsSets: Record<string, Set<string>>;
+  syncedAtIso: string;
+}): SyncCursorState => {
+  const base =
+    params.prevCursor && params.prevCursor.userId === params.userId
+      ? params.prevCursor
+      : createEmptySyncCursor(params.userId, params.officeOwnerId);
+
+  const nextTables = { ...base.tables };
+  const nextSyncedVersions: Record<string, SyncedRecordStamp> = {
+    ...base.syncedVersions,
+  };
+
+  // Prune any deleted records from the synced versions ledger
+  Object.entries(params.deletedIdsSets).forEach(([tbl, delSet]) => {
+    const normalizedTbl = tbl === "documents" ? "case_documents" : tbl;
+    delSet.forEach((delId) => {
+      delete nextSyncedVersions[makeSyncedLedgerKey(normalizedTbl, delId)];
+    });
+  });
+
+  const upsertedIdSetByTable = new Map<string, Set<string>>();
+  if (params.upsertedFlatData) {
+    Object.entries(params.upsertedFlatData).forEach(([tbl, arr]) => {
+      const idSet = new Set<string>();
+      if (Array.isArray(arr)) {
+        arr.forEach((item) => {
+          const id = getRecordEntityId(tbl, item);
+          if (id) idSet.add(id);
+        });
+      }
+      upsertedIdSetByTable.set(tbl, idSet);
+    });
+  }
+
+  const attemptedIdSetByTable = new Map<string, Set<string>>();
+  if (params.attemptedUpserts) {
+    Object.entries(params.attemptedUpserts).forEach(([tbl, arr]) => {
+      const idSet = new Set<string>();
+      if (Array.isArray(arr)) {
+        arr.forEach((item) => {
+          const id = getRecordEntityId(tbl, item);
+          if (id) idSet.add(id);
+        });
+      }
+      attemptedIdSetByTable.set(tbl, idSet);
+    });
+  }
+
+  const tableKeys = Object.keys(params.mergedFlatData || {}) as (keyof FlatData)[];
+  for (const tbl of tableKeys) {
+    if (tbl === "sync_deletions" || tbl === "audit_logs") continue;
+    const remoteRows = ((params.remoteFlatData as any)[tbl] as any[]) || [];
+    const upsertedRows = ((params.upsertedFlatData as any)?.[tbl] as any[]) || [];
+    const combinedFreshRows = [...remoteRows, ...upsertedRows];
+
+    const wasTableFetched =
+      params.executionMode === "full" ||
+      !params.fetchedTables ||
+      params.fetchedTables.includes(tbl);
+
+    const isTargetedOnly =
+      params.executionMode === "incremental" &&
+      Boolean(params.targetedRecordTables?.has(tbl));
+
+    // Advance chronological table cursor ONLY on full/table-wide cursor pulls,
+    // NEVER on single-record targeted Realtime fetches (avoids skipping older missed records).
+    if (wasTableFetched && !isTargetedOnly) {
+      nextTables[tbl] = updateTableCursorFromRows(
+        nextTables[tbl],
+        combinedFreshRows,
+        tbl,
+      );
+    }
+
+    const attemptedIds = attemptedIdSetByTable.get(tbl);
+    const confirmedUpsertedIds = upsertedIdSetByTable.get(tbl);
+    const remoteIds = new Set(
+      remoteRows.map((r) => getRecordEntityId(tbl, r)).filter(Boolean),
+    );
+    const mergedRows = ((params.mergedFlatData as any)[tbl] as any[]) || [];
+
+    const confirmedItemsForLedger = mergedRows.filter((item) => {
+      const id = getRecordEntityId(tbl, item);
+      if (!id) return false;
+      // If item was slated for upsert, confirm server returned it before stamping as clean!
+      if (attemptedIds?.has(id)) {
+        return Boolean(confirmedUpsertedIds?.has(id));
+      }
+      // If pulled in this cycle, stamp it (unless local was kept ahead and not uploaded)
+      if (remoteIds.has(id)) {
+        const remoteMatch = remoteRows.find(
+          (r) => getRecordEntityId(tbl, r) === id,
+        );
+        if (remoteMatch) {
+          const lMs = safe_revive_date(item?.updated_at || 0).getTime();
+          const rMs = safe_revive_date(remoteMatch?.updated_at || 0).getTime();
+          if (lMs > rMs && !confirmedUpsertedIds?.has(id)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      // Unchanged in bidirectional/push full sync -> baseline established,
+      // but NEVER stamp unpushed local-only items during a pull-only cycle!
+      if (params.executionMode === "full" && params.direction !== "pull") {
+        return true;
+      }
+      return false;
+    });
+
+    const updatedLedger = buildSyncedLedgerEntriesForTable(
+      tbl,
+      confirmedItemsForLedger,
+      nextSyncedVersions,
+    );
+    Object.assign(nextSyncedVersions, updatedLedger);
+  }
+
+  return {
+    version: 2,
+    userId: params.userId,
+    officeOwnerId: params.officeOwnerId,
+    fullSyncCompletedAt:
+      params.executionMode === "full"
+        ? params.syncedAtIso
+        : base.fullSyncCompletedAt || params.syncedAtIso,
+    lastSuccessfulSyncAt: params.syncedAtIso,
+    tables: nextTables,
+    deletions: updateDeletionsCursorFromRows(
+      base.deletions,
+      params.remoteDeletions || [],
+    ),
+    syncedVersions: nextSyncedVersions,
+    failedUploadDocIds: base.failedUploadDocIds || [],
+  };
+};
+
+const enforceRelationalIntegrity = (
+  merged_flat_data: Partial<FlatData>,
+  flat_upserts: Partial<FlatData>,
+  has_accessible_stage_hierarchy: boolean,
+  has_clients_scope: boolean = true,
+  has_cases_scope: boolean = true,
+) => {
+  // CRITICAL: Build valid IDs from merged_flat_data (preserved local + remote delta),
+  // NOT just remote_flat_data, so incremental partial fetches keep untouched children intact.
+  const valid_client_ids = new Set([
+    ...((merged_flat_data.clients || []).map((c) => c.id)),
+    ...((flat_upserts.clients || []).map((c) => c.id)),
+  ]);
+
+  if (has_clients_scope) {
+    if (flat_upserts.cases) {
+      flat_upserts.cases = flat_upserts.cases.filter((c) =>
+        valid_client_ids.has(c.client_id),
+      );
+    }
+    if (merged_flat_data.cases) {
+      merged_flat_data.cases = merged_flat_data.cases.filter((c) =>
+        valid_client_ids.has(c.client_id),
+      );
+    }
+  }
+
+  const valid_case_ids = new Set([
+    ...((merged_flat_data.cases || []).map((c) => c.id)),
+    ...((flat_upserts.cases || []).map((c) => c.id)),
+  ]);
+
+  if (has_cases_scope) {
+    if (flat_upserts.stages) {
+      flat_upserts.stages = flat_upserts.stages.filter((s) =>
+        valid_case_ids.has(s.case_id),
+      );
+    }
+    if (merged_flat_data.stages) {
+      merged_flat_data.stages = merged_flat_data.stages.filter((s) =>
+        valid_case_ids.has(s.case_id),
+      );
+    }
+    if (merged_flat_data.case_documents) {
+      merged_flat_data.case_documents = merged_flat_data.case_documents.filter(
+        (doc) => valid_case_ids.has(doc.case_id),
+      );
+    }
+    if (flat_upserts.case_documents) {
+      flat_upserts.case_documents = flat_upserts.case_documents.filter((doc) =>
+        valid_case_ids.has(doc.case_id),
+      );
+    }
+  }
+
+  const valid_stage_ids = new Set([
+    ...((merged_flat_data.stages || []).map((s) => s.id)),
+    ...((flat_upserts.stages || []).map((s) => s.id)),
+  ]);
+
+  if (has_accessible_stage_hierarchy) {
+    if (flat_upserts.sessions) {
+      flat_upserts.sessions = flat_upserts.sessions.filter(
+        (s) => !s.stage_id || valid_stage_ids.has(s.stage_id),
+      );
+    }
+    if (merged_flat_data.sessions) {
+      merged_flat_data.sessions = merged_flat_data.sessions.filter(
+        (s) => !s.stage_id || valid_stage_ids.has(s.stage_id),
+      );
+    }
+  }
+};
+
+export interface SmartSyncEngineDeps {
+  user: User;
+  effectiveUserId: string;
+  localData: AppData;
+  deletedIds: DeletedIds;
+  excludedDocIds?: Set<string>;
+  dirtyRecordsByTable?: DirtyRecordMap;
+  cursorStorage?: CursorStorageAdapter | null;
+  supabaseClient?: any;
+  isDirty?: boolean;
+  isActiveRun?: () => boolean;
+  onDataSynced: (
+    mergedData: AppData,
+    options?: { preserveDirty?: boolean; isRemoteOrigin?: boolean },
+  ) => Promise<void> | void;
+  onDeletionsSynced: (syncedDeletions: Partial<DeletedIds>) => void;
+  onDocumentsUploaded?: (uploadedDocIds: string[]) => void;
+  onDirtyRecordsCleared?: (clearedByTable?: Record<string, string[]>) => void;
+  getLatestLocalData?: () => AppData;
+  getLatestDeletedIds?: () => DeletedIds;
+  hasMutatedSinceStart?: () => boolean;
+  skipFileUploadsAndDb?: boolean;
+  log?: (type: SyncLogEntry["type"], message: string, details?: string) => void;
+  setStatus?: (status: SyncStatus, error?: string | null) => void;
+}
+
+export interface SmartSyncEngineOutcome {
+  result: SyncRunResult;
+  partialSuccess?: boolean;
+  mode: SyncExecutionMode;
+  fetchedRowCount: number;
+  uploadedRowCount: number;
+  deletionsFetchedCount: number;
+  cursor: SyncCursorState | null;
+  diagnostics: SyncCycleDiagnostics;
+}
+
+export const executeSmartSyncCycle = async (
+  deps: SmartSyncEngineDeps,
+  options?: {
+    direction?: "bidirectional" | "push" | "pull";
+    forceFull?: boolean;
+    hintedTables?: string[];
+    recordIdsByTable?: Record<string, string[]>;
+    deletionHints?: SyncDeletion[];
+    explicitDirtyOnly?: boolean;
+    cycleId?: number;
+    reason?: string;
+  },
+): Promise<SmartSyncEngineOutcome> => {
+  const direction = options?.direction || "bidirectional";
+  const cycleId = options?.cycleId ?? 1;
+  const reason =
+    options?.reason ||
+    (direction === "push"
+      ? "رفع التعديلات المحلية"
+      : direction === "pull"
+        ? "جلب التحديثات السحابية"
+        : options?.forceFull
+          ? "مزامنة كاملة"
+          : "مزامنة تفاضلية");
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
+  const isActive = deps.isActiveRun || (() => true);
+  const currentUser = deps.user;
+  const officeOwnerId = deps.effectiveUserId || currentUser.id;
+  const supabase = deps.supabaseClient || get_supabase_client();
+  if (!supabase) {
+    throw new Error("Supabase client not available.");
+  }
+
+  let local_flat_data = flattenAppDataForSync(deps.localData, officeOwnerId);
+
+  const is_local_effectively_empty =
+    local_flat_data.clients.length === 0 &&
+    local_flat_data.sessions.length === 0 &&
+    local_flat_data.admin_tasks.length === 0 &&
+    local_flat_data.appointments.length === 0 &&
+    local_flat_data.accounting_entries.length === 0 &&
+    local_flat_data.invoices.length === 0 &&
+    local_flat_data.case_documents.length === 0 &&
+    (local_flat_data.voice_tasks || []).length === 0;
+
+  const existingCursor = loadSyncCursor(
+    currentUser.id,
+    officeOwnerId,
+    deps.cursorStorage,
+  );
+
+  const executionMode = decideSyncExecutionMode({
+    cursor: existingCursor,
+    forceFull: options?.forceFull,
+    isLocalEffectivelyEmpty: is_local_effectively_empty,
+  });
+
+  let scannedLocalCount = 0;
+  let newRecordsCount = 0;
+  let modifiedRecordsCount = 0;
+  let unchangedRecordsCount = 0;
+  let plannedUploadCount = 0;
+  let confirmedUploadedCount = 0;
+  let failedUploadCount = 0;
+  let fetchedRowCount = 0;
+  let deletionsFetchedCount = 0;
+  let confirmedDeletedCount = 0;
+
+  const buildDiagnostics = (
+    outcome: SyncCycleDiagnostics["outcome"],
+  ): SyncCycleDiagnostics => {
+    const finishedMs = Date.now();
+    return {
+      cycleId,
+      reason,
+      mode: executionMode,
+      direction,
+      startedAt,
+      finishedAt: new Date(finishedMs).toISOString(),
+      durationMs: Math.max(0, finishedMs - startedMs),
+      scannedLocalCount,
+      newRecordsCount,
+      modifiedRecordsCount,
+      unchangedRecordsCount,
+      plannedUploadCount,
+      confirmedUploadedCount,
+      failedUploadCount,
+      downloadedCount: fetchedRowCount,
+      deletionsFetchedCount,
+      confirmedDeletedCount,
+      outcome,
+    };
+  };
+
+  const makeOutcome = (
+    result: SyncRunResult,
+    cursor: SyncCursorState | null,
+    partialSuccess?: boolean,
+  ): SmartSyncEngineOutcome => ({
+    result,
+    ...(partialSuccess ? { partialSuccess: true } : {}),
+    mode: executionMode,
+    fetchedRowCount,
+    uploadedRowCount: confirmedUploadedCount,
+    deletionsFetchedCount,
+    cursor,
+    diagnostics: buildDiagnostics(partialSuccess ? "partial" : result),
+  });
+
+  // Upload pending documents first on push/bidirectional
+  const uploaded_doc_ids: string[] = [];
+  let hadDocStateChange = false;
+  let docUploadFailureCount = 0;
+  if (direction === "push" || direction === "bidirectional") {
+    const pending_docs = (deps.localData.documents || []).filter(
+      (d) =>
+        d.local_state === "pending_upload" &&
+        !deps.excludedDocIds?.has(d.id),
+    );
+
+    if (pending_docs.length > 0 && !deps.skipFileUploadsAndDb) {
+      deps.log?.("info", `جاري رفع ${pending_docs.length} وثائق...`);
+      deps.setStatus?.("syncing", `جاري رفع ${pending_docs.length} وثائق...`);
+      const db = await get_db();
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+
+      await runBoundedConcurrency(
+        pending_docs,
+        SYNC_CONFIG.MAX_CONCURRENT_FILE_UPLOADS,
+        async (doc) => {
+          if (!isActive()) return;
+          try {
+            if (
+              doc.size &&
+              doc.size > SYNC_CONFIG.MAX_FILE_UPLOAD_SIZE_BYTES
+            ) {
+              doc.local_state = "error";
+              doc.updated_at = new Date().toISOString();
+              hadDocStateChange = true;
+              docUploadFailureCount += 1;
+              deps.log?.(
+                "warning",
+                `فشل رفع الوثيقة: ${doc.name}`,
+                "حجم الملف يتجاوز الحد الأقصى للمزامنة السحابية (5 ميغابايت)، وتم حفظه محلياً على جهازك بنجاح.",
+              );
+              return;
+            }
+
+            const file = await db.get(DOCS_FILES_STORE_NAME, doc.id);
+            if (!isActive()) return;
+            if (file) {
+              let storage_path = doc.storage_path || `${officeOwnerId}/${doc.case_id}/${doc.id}`;
+              const parts = storage_path.split("/");
+              const filename = parts.pop() || "";
+
+              if (
+                /[^a-zA-Z0-9._-]/.test(filename) ||
+                !filename.startsWith(doc.id)
+              ) {
+                const extension = filename.includes(".")
+                  ? filename.split(".").pop()
+                  : "";
+                const safe_filename = `${doc.id}${extension ? "." + extension : ""}`;
+                storage_path = [...parts, safe_filename].join("/");
+                doc.storage_path = storage_path;
+                doc.updated_at = new Date().toISOString();
+              }
+
+              const { error: upload_error } = await supabase.storage
+                .from("documents")
+                .upload(storage_path, file, { upsert: true });
+
+              if (upload_error) {
+                doc.local_state = "error";
+                doc.updated_at = new Date().toISOString();
+                hadDocStateChange = true;
+                docUploadFailureCount += 1;
+                deps.log?.(
+                  "warning",
+                  `فشل رفع الوثيقة: ${doc.name}`,
+                  upload_error.message,
+                );
+              } else {
+                doc.local_state = "synced";
+                doc.updated_at = new Date().toISOString();
+                hadDocStateChange = true;
+                uploaded_doc_ids.push(doc.id);
+              }
+            } else {
+              doc.local_state = "error";
+              doc.updated_at = new Date().toISOString();
+              hadDocStateChange = true;
+              docUploadFailureCount += 1;
+              deps.log?.("warning", `ملف الوثيقة مفقود محلياً: ${doc.name}`);
+            }
+          } catch (e: any) {
+            if (!isActive()) return;
+            doc.local_state = "error";
+            doc.updated_at = new Date().toISOString();
+            hadDocStateChange = true;
+            docUploadFailureCount += 1;
+            deps.log?.("error", `خطأ أثناء رفع الوثيقة: ${doc.name}`, e.message);
+          }
+        },
+        () => !isActive(),
+      );
+
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+
+      if (uploaded_doc_ids.length > 0 && deps.onDocumentsUploaded) {
+        deps.onDocumentsUploaded(uploaded_doc_ids);
+        deps.log?.("info", `تم رفع ${uploaded_doc_ids.length} وثائق إلى التخزين السحابي، جاري تثبيت بياناتها.`);
+      }
+      // Refresh local flat documents slice after in-place doc status updates
+      local_flat_data = flattenAppDataForSync(deps.localData, officeOwnerId);
+    }
+  }
+
+  // Determine dirty tables & per-record classification accurately (without false re-uploads)
+  const dirtySetByTable = new Map<string, Set<string>>();
+  const dirtyTablesSet = new Set<string>();
+  const syncedVersions = existingCursor?.syncedVersions;
+  const hasExplicitDirtyMap = Boolean(
+    deps.dirtyRecordsByTable &&
+      Object.values(deps.dirtyRecordsByTable).some(
+        (ids) => Array.isArray(ids) && ids.length > 0,
+      ),
+  );
+  const has_pending_deletions = Object.values(deps.deletedIds || {}).some(
+    (arr: any) => Array.isArray(arr) && arr.length > 0,
+  );
+
+  // Event-Driven fast paths:
+  // 1) Pure pull on incremental sync with zero pending local dirties skips hashing every clean row
+  // 2) Explicit-dirty-only push checks ONLY the dirty tables/IDs instead of scanning 5,000+ clean rows
+  const skipLocalScanForCleanPull =
+    executionMode === "incremental" &&
+    direction === "pull" &&
+    !deps.isDirty &&
+    !hasExplicitDirtyMap &&
+    !has_pending_deletions &&
+    uploaded_doc_ids.length === 0 &&
+    !hadDocStateChange;
+
+  const useExplicitTargetedDirtyScan =
+    executionMode === "incremental" &&
+    direction === "push" &&
+    Boolean(options?.explicitDirtyOnly) &&
+    hasExplicitDirtyMap;
+
+  if (!skipLocalScanForCleanPull) {
+    if (useExplicitTargetedDirtyScan) {
+      const targetDirtyTables = new Set<string>(
+        Object.keys(deps.dirtyRecordsByTable || {}).filter(
+          (t) =>
+            t !== "sync_deletions" &&
+            t !== "audit_logs" &&
+            t !== "profiles" &&
+            (deps.dirtyRecordsByTable?.[t]?.length || 0) > 0,
+        ),
+      );
+      if (uploaded_doc_ids.length > 0 || hadDocStateChange) {
+        targetDirtyTables.add("case_documents");
+      }
+
+      for (const tbl of targetDirtyTables) {
+        const rawExplicit = deps.dirtyRecordsByTable?.[tbl] || [];
+        const explicitDirtySet = new Set<string>(rawExplicit.map(String));
+        const dirtyIdsForTable = new Set<string>(explicitDirtySet);
+        const items = ((local_flat_data as any)[tbl] as any[]) || [];
+
+        for (const item of items) {
+          const id = String(getRecordEntityId(tbl, item));
+          if (!id) continue;
+          if (!explicitDirtySet.has(id) && !(tbl === "case_documents" && uploaded_doc_ids.includes(id))) {
+            continue;
+          }
+          scannedLocalCount += 1;
+          const classification = classifyLocalRecordSyncState(
+            tbl,
+            item,
+            syncedVersions,
+            explicitDirtySet,
+          );
+          if (classification === "new") {
+            newRecordsCount += 1;
+          } else if (classification === "modified") {
+            modifiedRecordsCount += 1;
+          } else {
+            unchangedRecordsCount += 1;
+          }
+          if (classification === "new" || classification === "modified") {
+            dirtyIdsForTable.add(id);
+          }
+        }
+
+        if (dirtyIdsForTable.size > 0) {
+          dirtySetByTable.set(tbl, dirtyIdsForTable);
+          dirtyTablesSet.add(tbl);
+        }
+      }
+    } else {
+      for (const tbl of Object.keys(local_flat_data) as (keyof FlatData)[]) {
+        if (tbl === "sync_deletions" || tbl === "audit_logs" || tbl === "profiles") {
+          continue;
+        }
+        const rawExplicit = deps.dirtyRecordsByTable?.[tbl] || [];
+        const explicitDirtySet = new Set<string>(rawExplicit.map(String));
+        const dirtyIdsForTable = new Set<string>(explicitDirtySet);
+        const items = ((local_flat_data as any)[tbl] as any[]) || [];
+
+        for (const item of items) {
+          const id = String(getRecordEntityId(tbl, item));
+          if (!id) continue;
+          scannedLocalCount += 1;
+          const classification = classifyLocalRecordSyncState(
+            tbl,
+            item,
+            syncedVersions,
+            explicitDirtySet,
+          );
+          if (classification === "new") {
+            newRecordsCount += 1;
+          } else if (classification === "modified") {
+            modifiedRecordsCount += 1;
+          } else {
+            unchangedRecordsCount += 1;
+          }
+          if (
+            executionMode === "incremental" &&
+            (classification === "new" || classification === "modified")
+          ) {
+            dirtyIdsForTable.add(id);
+          }
+        }
+
+        if (dirtyIdsForTable.size > 0) {
+          dirtySetByTable.set(tbl, dirtyIdsForTable);
+          dirtyTablesSet.add(tbl);
+        }
+      }
+    }
+  }
+
+  if (uploaded_doc_ids.length > 0 || hadDocStateChange) {
+    dirtyTablesSet.add("case_documents");
+  }
+
+  // On pure incremental push with zero local dirty items, zero pending deletions, and zero uploaded docs -> skip cleanly
+  if (
+    direction === "push" &&
+    executionMode === "incremental" &&
+    dirtyTablesSet.size === 0 &&
+    !has_pending_deletions &&
+    uploaded_doc_ids.length === 0 &&
+    !hadDocStateChange
+  ) {
+    deps.setStatus?.("synced", null);
+    deps.log?.(
+      "info",
+      "لا توجد تغييرات محلية بانتظار الرفع.",
+      formatSyncDiagnosticsSummary(buildDiagnostics("skipped")),
+    );
+    return makeOutcome("skipped", existingCursor);
+  }
+
+  // Extract cached profile for incremental mode to skip redundant profile lookup
+  const prev_local_profile = (local_flat_data.profiles || []).find(
+    (p: any) => p.id === currentUser.id,
+  );
+
+  // Decide which remote tables to query (and whether targeted record IDs can narrow conflict checks or pulls)
+  let tablesToFetch: string[] | undefined = undefined;
+  let effectiveRecordIdsByTable: Record<string, string[]> | undefined =
+    options?.recordIdsByTable;
+  if (executionMode === "incremental") {
+    if (direction === "push") {
+      // Conflict check ONLY on dirty tables & dirty record IDs (0 extra scans on clean tables/rows)
+      tablesToFetch = dirtyTablesSet.size > 0 ? Array.from(dirtyTablesSet) : [];
+      if (!effectiveRecordIdsByTable && dirtySetByTable.size > 0) {
+        const pushIds: Record<string, string[]> = {};
+        let canTargetAllPushTables = true;
+        dirtySetByTable.forEach((idSet, tbl) => {
+          if (idSet.size > 0 && idSet.size <= 100) {
+            pushIds[tbl] = Array.from(idSet);
+          } else {
+            canTargetAllPushTables = false;
+          }
+        });
+        if (canTargetAllPushTables && Object.keys(pushIds).length > 0) {
+          effectiveRecordIdsByTable = pushIds;
+        }
+      }
+    } else {
+      const hintedSet = new Set<string>(
+        (options?.hintedTables || []).filter((t) => t !== "sync_deletions"),
+      );
+      if (effectiveRecordIdsByTable) {
+        Object.entries(effectiveRecordIdsByTable).forEach(([tbl, ids]) => {
+          if (tbl !== "sync_deletions" && Array.isArray(ids) && ids.length > 0) {
+            hintedSet.add(tbl);
+          }
+        });
+      }
+      if (
+        hintedSet.size > 0 ||
+        (options?.hintedTables && options.hintedTables.length > 0) ||
+        (options?.deletionHints && options.deletionHints.length > 0)
+      ) {
+        tablesToFetch = Array.from(hintedSet);
+      }
+    }
+  }
+
+  const targetedRecordTables = new Set<string>();
+  if (executionMode === "incremental" && effectiveRecordIdsByTable && tablesToFetch) {
+    for (const tbl of tablesToFetch) {
+      const ids = effectiveRecordIdsByTable[tbl];
+      if (Array.isArray(ids) && ids.length > 0 && ids.length <= 100) {
+        targetedRecordTables.add(tbl);
+      }
+    }
+  }
+
+  // Build known office user IDs from local profiles to skip redundant profile lookups in incremental deletions fetch
+  let knownOfficeUserIds: string[] | undefined = undefined;
+  if (executionMode === "incremental") {
+    const idSet = new Set<string>([currentUser.id, officeOwnerId]);
+    (deps.localData.profiles || []).forEach((p) => {
+      if (p.id === officeOwnerId || p.lawyer_id === officeOwnerId) {
+        idSet.add(p.id);
+      }
+    });
+    knownOfficeUserIds = Array.from(idSet);
+  }
+
+  deps.setStatus?.(
+    "syncing",
+    executionMode === "full"
+      ? "جاري تهيئة النسخة المحلية الكاملة..."
+      : "جاري التحقق من التحديثات التفاضلية...",
+  );
+
+  const shouldFetchTables =
+    tablesToFetch === undefined || tablesToFetch.length > 0;
+
+  const targetedDeletionRecordIds =
+    executionMode === "incremental" &&
+    direction === "pull" &&
+    options?.deletionHints &&
+    options.deletionHints.length > 0 &&
+    !has_pending_deletions &&
+    (!tablesToFetch || tablesToFetch.length === 0)
+      ? Array.from(
+          new Set(
+            options.deletionHints.map((d) => d.record_id).filter(Boolean),
+          ),
+        )
+      : undefined;
+
+  const canApplyDirectRealtimeDeletions =
+    Boolean(targetedDeletionRecordIds && targetedDeletionRecordIds.length > 0) &&
+    Boolean(
+      options?.deletionHints?.every(
+        (d) => Boolean(d.table_name) && Boolean(d.record_id),
+      ),
+    );
+
+  const shouldFetchDeletions =
+    !canApplyDirectRealtimeDeletions &&
+    (executionMode === "full" ||
+      direction !== "pull" ||
+      !options?.hintedTables ||
+      options.hintedTables.length === 0 ||
+      options.hintedTables.includes("sync_deletions") ||
+      Boolean(options?.deletionHints && options.deletionHints.length > 0) ||
+      has_pending_deletions);
+
+  const [remote_data_raw, remote_deletions] = await Promise.all([
+    shouldFetchTables
+      ? fetch_data_from_supabase(officeOwnerId, {
+          mode: executionMode,
+          cursor: existingCursor,
+          tables: tablesToFetch,
+          recordIdsByTable: effectiveRecordIdsByTable,
+          includeSyncDeletions: false,
+          knownRequesterProfile:
+            executionMode === "incremental" ? prev_local_profile : undefined,
+          supabaseClient: supabase,
+        })
+      : Promise.resolve({} as Partial<FlatData>),
+    canApplyDirectRealtimeDeletions
+      ? Promise.resolve(options?.deletionHints || [])
+      : shouldFetchDeletions
+        ? fetch_deletions_from_supabase(officeOwnerId, {
+            mode: executionMode,
+            cursor: existingCursor?.deletions,
+            knownOfficeUserIds,
+            targetedRecordIds: targetedDeletionRecordIds,
+            supabaseClient: supabase,
+          })
+        : Promise.resolve([] as SyncDeletion[]),
+  ]);
+
+  deletionsFetchedCount = remote_deletions.length;
+  fetchedRowCount = Object.entries(remote_data_raw || {}).reduce(
+    (sum, [tbl, arr]) =>
+      tbl === "sync_deletions" || !Array.isArray(arr) ? sum : sum + arr.length,
+    0,
+  );
+
+  if (!isActive()) {
+    return makeOutcome("cancelled", existingCursor);
+  }
+
+  // Pull path aborts safely if local user modified data during fetch
+  if (
+    direction === "pull" &&
+    (deps.hasMutatedSinceStart?.() || deps.isDirty)
+  ) {
+    deps.setStatus?.("synced", null);
+    deps.log?.(
+      "info",
+      "تم تعليق تطبيق السحب السحابي لوجود تعديلات محلية قيد المعالجة.",
+      formatSyncDiagnosticsSummary(buildDiagnostics("skipped")),
+    );
+    return makeOutcome("skipped", existingCursor);
+  }
+
+  // Fast no-op exit on clean incremental cycle with 0 server changes, 0 deletions, and 0 dirty local records
+  if (
+    executionMode === "incremental" &&
+    fetchedRowCount === 0 &&
+    remote_deletions.length === 0 &&
+    dirtyTablesSet.size === 0 &&
+    !has_pending_deletions &&
+    uploaded_doc_ids.length === 0 &&
+    !hadDocStateChange &&
+    !deps.hasMutatedSinceStart?.()
+  ) {
+    const idleCursor: SyncCursorState = {
+      ...(existingCursor ||
+        createEmptySyncCursor(currentUser.id, officeOwnerId)),
+      lastSuccessfulSyncAt: new Date().toISOString(),
+    };
+    saveSyncCursor(idleCursor, deps.cursorStorage);
+    setStoredLastSyncTime(currentUser.id, Date.now());
+    deps.dirtyRecordsByTable && deps.onDirtyRecordsCleared?.();
+    deps.setStatus?.("synced", null);
+    deps.log?.(
+      "success",
+      "تمت المزامنة بنجاح.",
+      formatSyncDiagnosticsSummary(buildDiagnostics("completed")),
+    );
+    return makeOutcome("completed", idleCursor);
+  }
+
+  let remote_flat_data = transform_remote_to_local(remote_data_raw) as FlatData;
+  remote_flat_data = apply_deletions_to_local(
+    remote_flat_data,
+    remote_deletions,
+  );
+
+  if (
+    !deps.skipFileUploadsAndDb &&
+    remote_data_raw.case_documents &&
+    remote_data_raw.case_documents.length > 0
+  ) {
+    const hours_72_cutoff = Date.now() - 72 * 60 * 60 * 1000;
+    const hasExpiredDocs = remote_data_raw.case_documents.some(
+      (d: any) => d?.added_at && safe_revive_date(d.added_at).getTime() < hours_72_cutoff,
+    );
+    if (hasExpiredDocs) {
+      await cleanup_expired_documents(remote_data_raw.case_documents, supabase);
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+    }
+  }
+
+  // Apply remote deletions to local data and purge deleted cached files
+  local_flat_data = apply_deletions_to_local(local_flat_data, remote_deletions);
+  if (!deps.skipFileUploadsAndDb && remote_deletions.length > 0) {
+    await cleanup_local_files(remote_deletions);
+    if (!isActive()) {
+      return makeOutcome("cancelled", existingCursor);
+    }
+  }
+
+  // Enforce server permissions / visibility before diffing
+  const fresh_profile =
+    (remote_flat_data.profiles || []).find((p: any) => p.id === currentUser.id) ||
+    prev_local_profile;
+  const fresh_permissions = normalizePermissions(
+    fresh_profile?.permissions,
+    fresh_profile,
+  );
+  const resolved_office_owner_id =
+    fresh_profile?.lawyer_id || officeOwnerId || currentUser.id;
+
+  // If an assistant's permissions or office assignment changed during incremental mode,
+  // re-run once in full mode so newly unlocked records older than the previous cursor aren't missed.
+  if (
+    executionMode === "incremental" &&
+    !options?.forceFull &&
+    prev_local_profile &&
+    fresh_profile &&
+    isAssistantProfile(fresh_profile)
+  ) {
+    const prevPermsStr = JSON.stringify(
+      normalizePermissions(prev_local_profile.permissions, prev_local_profile),
+    );
+    const freshPermsStr = JSON.stringify(fresh_permissions);
+    if (
+      prevPermsStr !== freshPermsStr ||
+      prev_local_profile.lawyer_id !== fresh_profile.lawyer_id ||
+      prev_local_profile.is_approved !== fresh_profile.is_approved
+    ) {
+      return executeSmartSyncCycle(deps, {
+        ...options,
+        forceFull: true,
+        hintedTables: undefined,
+      });
+    }
+  }
+
+  if (isAssistantProfile(fresh_profile)) {
+    if (!canAssistantAccessOffice(fresh_profile, fresh_permissions)) {
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+      const lockedData = constructAppDataFromFlat(
+        { profiles: fresh_profile ? [fresh_profile] : [] },
+        resolved_office_owner_id,
+      );
+      await Promise.resolve(deps.onDataSynced(lockedData, { isRemoteOrigin: true }));
+      deps.setStatus?.("synced", null);
+      deps.log?.(
+        "success",
+        "تمت المزامنة بنجاح.",
+        formatSyncDiagnosticsSummary(buildDiagnostics("completed")),
+      );
+      return makeOutcome("completed", existingCursor);
+    }
+    remote_flat_data = enforceVisibilityOnFlatData(
+      remote_flat_data,
+      fresh_permissions,
+      fresh_profile,
+      resolved_office_owner_id,
+    );
+    local_flat_data = enforceVisibilityOnFlatData(
+      local_flat_data,
+      fresh_permissions,
+      fresh_profile,
+      resolved_office_owner_id,
+    );
+  }
+
+  const is_remote_effectively_empty =
+    !remote_data_raw ||
+    Object.values(remote_data_raw).every((arr: any) => !arr || arr.length === 0);
+
+  // Initial empty restore shortcut (only on full sync when local DB is completely empty)
+  if (
+    executionMode === "full" &&
+    is_local_effectively_empty &&
+    !is_remote_effectively_empty &&
+    !has_pending_deletions &&
+    !deps.hasMutatedSinceStart?.()
+  ) {
+    if (!isActive()) {
+      return makeOutcome("cancelled", existingCursor);
+    }
+    deps.log?.("info", "البيانات المحلية فارغة، جاري استعادة البيانات من السحابة...");
+    const { deleted_ids_sets } = buildDeletedIdsSets(
+      deps.deletedIds,
+      remote_deletions,
+    );
+    const fresh_data = constructAppDataFromFlat(
+      remote_flat_data,
+      resolved_office_owner_id,
+      deleted_ids_sets.assistants,
+    );
+    await Promise.resolve(deps.onDataSynced(fresh_data, { isRemoteOrigin: true }));
+    if (!isActive()) {
+      return makeOutcome("cancelled", existingCursor);
+    }
+    const syncedAtIso = new Date().toISOString();
+    const restoredFlat = flattenAppDataForSync(
+      fresh_data,
+      resolved_office_owner_id,
+    );
+    const restoredCursor = buildNextCursorState({
+      prevCursor: existingCursor,
+      userId: currentUser.id,
+      officeOwnerId: resolved_office_owner_id,
+      executionMode: "full",
+      direction,
+      remoteFlatData: remote_flat_data,
+      mergedFlatData: restoredFlat,
+      remoteDeletions: remote_deletions,
+      deletedIdsSets: deleted_ids_sets as any,
+      syncedAtIso,
+    });
+    saveSyncCursor(restoredCursor, deps.cursorStorage);
+    setStoredLastSyncTime(currentUser.id, Date.now());
+    deps.onDirtyRecordsCleared?.();
+    deps.setStatus?.("synced", null);
+    deps.log?.(
+      "success",
+      "تمت استعادة البيانات ومزامنتها بنجاح.",
+      formatSyncDiagnosticsSummary(buildDiagnostics("completed")),
+    );
+    return makeOutcome("completed", restoredCursor);
+  }
+
+  const { remote_deletion_ids_set, deleted_ids_sets } = buildDeletedIdsSets(
+    deps.deletedIds,
+    remote_deletions,
+  );
+
+  const flat_upserts: Partial<FlatData> = {};
+  const merged_flat_data: Partial<FlatData> = {};
+
+  for (const key of Object.keys(local_flat_data) as (keyof FlatData)[]) {
+    if (key === "sync_deletions" || key === "audit_logs") {
+      (merged_flat_data as any)[key] = (local_flat_data as any)[key] || [];
+      (flat_upserts as any)[key] = [];
+      continue;
+    }
+    const local_items = ((local_flat_data as any)[key] as any[]) || [];
+    const remote_items = ((remote_flat_data as any)[key] as any[]) || [];
+
+    // Profiles are server-authoritative (identity, role, subscription, office approval):
+    // Always pull/merge authoritative server profiles into local cache, never bulk-upsert back.
+    if (key === "profiles") {
+      const profileMap = new Map<string, any>();
+      const useFullRemoteSnapshot =
+        executionMode === "full" && remote_items.length > 0;
+      if (!useFullRemoteSnapshot) {
+        for (const lp of local_items) {
+          const pid = String(lp?.id || "");
+          if (
+            pid &&
+            !deleted_ids_sets.profiles.has(pid) &&
+            !remote_deletion_ids_set.has(pid)
+          ) {
+            profileMap.set(pid, lp);
+          }
+        }
+      }
+      for (const rp of remote_items) {
+        const pid = String(rp?.id || "");
+        if (
+          pid &&
+          !deleted_ids_sets.profiles.has(pid) &&
+          !remote_deletion_ids_set.has(pid)
+        ) {
+          profileMap.set(pid, rp);
+        }
+      }
+      (merged_flat_data as any).profiles = Array.from(profileMap.values());
+      (flat_upserts as any).profiles = [];
+      continue;
+    }
+    const deleted_set =
+      (deleted_ids_sets as any)[key] ||
+      (key === "case_documents" ? deleted_ids_sets.documents : undefined);
+
+    if (
+      executionMode === "incremental" &&
+      remote_items.length === 0 &&
+      remote_deletions.length === 0 &&
+      !has_pending_deletions &&
+      !dirtySetByTable.has(key) &&
+      !(key === "case_documents" && (uploaded_doc_ids.length > 0 || hadDocStateChange)) &&
+      (!deleted_set || deleted_set.size === 0)
+    ) {
+      (flat_upserts as any)[key] = [];
+      (merged_flat_data as any)[key] = local_items;
+      continue;
+    }
+
+    const { itemsToUpsert: items_to_upsert, mergedItems } =
+      diffFlatTableForSync({
+        key,
+        localItems: local_items,
+        remoteItems: remote_items,
+        deletedIdsSet: deleted_set,
+        parentDeletedCheck: (local_item: any) => {
+          if (
+            key === "cases" &&
+            deleted_ids_sets.clients.has(local_item.client_id)
+          )
+            return true;
+          if (
+            key === "stages" &&
+            deleted_ids_sets.cases.has(local_item.case_id)
+          )
+            return true;
+          if (
+            key === "sessions" &&
+            deleted_ids_sets.stages.has(local_item.stage_id)
+          )
+            return true;
+          if (
+            key === "invoice_items" &&
+            deleted_ids_sets.invoices.has(local_item.invoice_id)
+          )
+            return true;
+          if (
+            key === "case_documents" &&
+            deleted_ids_sets.cases.has(local_item.case_id)
+          )
+            return true;
+          return false;
+        },
+        remoteDeletionIdsSet: remote_deletion_ids_set,
+        uploadedDocIds: uploaded_doc_ids,
+        excludedDocIdsSet: deps.excludedDocIds,
+        getItemId: getSyncItemId,
+        syncMode: executionMode,
+        syncedVersions: existingCursor?.syncedVersions,
+        dirtyIdsSet: dirtySetByTable.get(key),
+      });
+
+    // In pull mode, keep local delta untouched without pushing until push/bidirectional runs
+    const upsertsForDirection =
+      direction === "pull" ? [] : items_to_upsert;
+
+    (flat_upserts as any)[key] = upsertsForDirection;
+    (merged_flat_data as any)[key] = mergedItems;
+  }
+
+  const has_accessible_stage_hierarchy =
+    !isAssistantProfile(fresh_profile) ||
+    (fresh_permissions.can_view_clients && fresh_permissions.can_view_cases);
+  const has_clients_scope =
+    !isAssistantProfile(fresh_profile) || fresh_permissions.can_view_clients;
+  const has_cases_scope =
+    !isAssistantProfile(fresh_profile) || fresh_permissions.can_view_cases;
+
+  enforceRelationalIntegrity(
+    merged_flat_data,
+    flat_upserts,
+    has_accessible_stage_hierarchy,
+    has_clients_scope,
+    has_cases_scope,
+  );
+
+  // Recount total_upserts after relational filtering
+  const total_upserts = Object.values(flat_upserts).reduce(
+    (acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0),
+    0,
+  );
+  plannedUploadCount = total_upserts;
+
+  let successful_deletions = get_initial_deleted_ids();
+  let storageDeleteFailed = false;
+  if (!isActive()) {
+    return makeOutcome("cancelled", existingCursor);
+  }
+
+  if (direction !== "pull") {
+    if (
+      !deps.skipFileUploadsAndDb &&
+      deps.deletedIds.document_paths &&
+      deps.deletedIds.document_paths.length > 0
+    ) {
+      deps.log?.("info", "جاري حذف الملفات من السحابة...");
+      deps.setStatus?.("syncing", "جاري حذف الملفات من السحابة...");
+      const { error: storage_error } = await supabase.storage
+        .from("documents")
+        .remove(deps.deletedIds.document_paths);
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+      if (!storage_error) {
+        successful_deletions.document_paths = deps.deletedIds.document_paths;
+        deps.log?.(
+          "info",
+          `تم حذف ${deps.deletedIds.document_paths.length} ملفات من التخزين السحابي.`,
+        );
+      } else {
+        storageDeleteFailed = true;
+        deps.log?.("error", "فشل حذف الملفات من السحابة.", storage_error.message);
+      }
+    }
+
+    const flat_deletes: Partial<FlatData> = {
+      clients: (deps.deletedIds.clients || []).map((id) => ({ id })) as any,
+      cases: (deps.deletedIds.cases || []).map((id) => ({ id })) as any,
+      stages: (deps.deletedIds.stages || []).map((id) => ({ id })) as any,
+      sessions: (deps.deletedIds.sessions || []).map((id) => ({ id })) as any,
+      admin_tasks: (deps.deletedIds.admin_tasks || []).map((id) => ({
+        id,
+      })) as any,
+      appointments: (deps.deletedIds.appointments || []).map((id) => ({
+        id,
+      })) as any,
+      accounting_entries: (deps.deletedIds.accounting_entries || []).map(
+        (id) => ({ id }),
+      ) as any,
+      assistants: (deps.deletedIds.assistants || []).map((name) => ({ name })),
+      invoices: (deps.deletedIds.invoices || []).map((id) => ({ id })) as any,
+      invoice_items: (deps.deletedIds.invoice_items || []).map((id) => ({
+        id,
+      })) as any,
+      case_documents: (deps.deletedIds.documents || []).map((id) => ({
+        id,
+      })) as any,
+      site_finances: (deps.deletedIds.site_finances || []).map((id) => ({
+        id,
+      })) as any,
+    };
+
+    const total_deletes = Object.values(flat_deletes).reduce(
+      (acc, arr) => acc + (arr?.length || 0),
+      0,
+    );
+
+    if (total_deletes > 0) {
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+      deps.log?.("info", `جاري حذف ${total_deletes} سجلات من السحابة...`);
+      deps.setStatus?.("syncing", "جاري حذف البيانات من السحابة...");
+
+      const mapConfirmedDeletions = (
+        confirmedByTable: Partial<Record<keyof FlatData, string[]>>,
+      ): Partial<DeletedIds> => {
+        const mapped: Partial<DeletedIds> = {};
+        if (confirmedByTable.clients?.length) mapped.clients = confirmedByTable.clients;
+        if (confirmedByTable.cases?.length) mapped.cases = confirmedByTable.cases;
+        if (confirmedByTable.stages?.length) mapped.stages = confirmedByTable.stages;
+        if (confirmedByTable.sessions?.length) mapped.sessions = confirmedByTable.sessions;
+        if (confirmedByTable.admin_tasks?.length) mapped.admin_tasks = confirmedByTable.admin_tasks;
+        if (confirmedByTable.appointments?.length) mapped.appointments = confirmedByTable.appointments;
+        if (confirmedByTable.accounting_entries?.length) mapped.accounting_entries = confirmedByTable.accounting_entries;
+        if (confirmedByTable.assistants?.length) mapped.assistants = confirmedByTable.assistants;
+        if (confirmedByTable.invoices?.length) mapped.invoices = confirmedByTable.invoices;
+        if (confirmedByTable.invoice_items?.length) mapped.invoice_items = confirmedByTable.invoice_items;
+        if (confirmedByTable.case_documents?.length) mapped.documents = confirmedByTable.case_documents;
+        if (confirmedByTable.site_finances?.length) mapped.site_finances = confirmedByTable.site_finances;
+        if (confirmedByTable.voice_tasks?.length) mapped.voice_tasks = confirmedByTable.voice_tasks;
+        if (confirmedByTable.voice_task_recipients?.length) {
+          mapped.voice_task_recipients = confirmedByTable.voice_task_recipients;
+        }
+        return mapped;
+      };
+
+      let deleteResult;
+      try {
+        deleteResult = await delete_data_from_supabase(
+          flat_deletes,
+          currentUser,
+          resolved_office_owner_id,
+          { supabaseClient: supabase, knownRequesterProfile: fresh_profile },
+        );
+      } catch (delErr: any) {
+        const partialConfirmed = delErr?.partialResult?.confirmedByTable;
+        if (partialConfirmed && Object.keys(partialConfirmed).length > 0) {
+          deps.onDeletionsSynced({
+            ...(successful_deletions.document_paths?.length
+              ? { document_paths: successful_deletions.document_paths }
+              : {}),
+            ...mapConfirmedDeletions(partialConfirmed),
+          });
+        } else if (successful_deletions.document_paths?.length) {
+          deps.onDeletionsSynced({
+            document_paths: successful_deletions.document_paths,
+          });
+        }
+        throw delErr;
+      }
+
+      if (!isActive()) {
+        return makeOutcome("cancelled", existingCursor);
+      }
+
+      const confirmedMapped = mapConfirmedDeletions(
+        deleteResult.confirmedByTable || {},
+      );
+      successful_deletions = {
+        ...successful_deletions,
+        ...confirmedMapped,
+      };
+      confirmedDeletedCount = (
+        Object.values(deleteResult.confirmedByTable || {}) as unknown[]
+      ).reduce<number>(
+        (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
+        0,
+      );
+      deps.log?.("info", `تم تأكيد حذف ${confirmedDeletedCount} سجلات على السحابة.`);
+    }
+  }
+
+  let upserted_flat_data: Partial<FlatData> = {};
+  let partialUpsertError: any = null;
+
+  if (total_upserts > 0 && direction !== "pull") {
+    if (!isActive()) {
+      return makeOutcome("cancelled", existingCursor);
+    }
+    deps.log?.("info", `جاري رفع ${total_upserts} سجلات إلى السحابة...`);
+    deps.setStatus?.("syncing", "جاري رفع البيانات إلى السحابة...");
+
+    let upserted_data_raw: Partial<Record<keyof FlatData, any[]>> = {};
+    try {
+      upserted_data_raw = await upsert_data_to_supabase(
+        flat_upserts as FlatData,
+        currentUser,
+        resolved_office_owner_id,
+        { supabaseClient: supabase, knownRequesterProfile: fresh_profile },
+      );
+    } catch (upsertErr: any) {
+      if (upsertErr?.partialResults) {
+        upserted_data_raw = upsertErr.partialResults;
+        partialUpsertError = upsertErr;
+      } else {
+        throw upsertErr;
+      }
+    }
+
+    if (!isActive()) {
+      return makeOutcome("cancelled", existingCursor);
+    }
+
+    upserted_flat_data = transform_remote_to_local(upserted_data_raw);
+    const upserted_data_map = new Map<string, any>();
+    Object.entries(upserted_flat_data).forEach(([tbl, arr]) => {
+      if (Array.isArray(arr)) {
+        confirmedUploadedCount += arr.length;
+        arr.forEach((item) =>
+          upserted_data_map.set(`${tbl}:${getSyncItemId(item)}`, item),
+        );
+      }
+    });
+
+    // If all attempted uploads failed with 0 confirmed records, treat as hard error (preserves error handling & retries)
+    if (partialUpsertError && confirmedUploadedCount === 0) {
+      throw partialUpsertError;
+    }
+
+    for (const key of Object.keys(merged_flat_data) as (keyof FlatData)[]) {
+      const merged_items = (merged_flat_data as any)[key];
+      if (Array.isArray(merged_items)) {
+        (merged_flat_data as any)[key] = merged_items.map((item: any) => {
+          const returned = upserted_data_map.get(
+            `${key}:${getSyncItemId(item)}`,
+          );
+          if (!returned) return item;
+          return {
+            ...item,
+            ...returned,
+            image_url: returned.image_url || item.image_url,
+            audio_url: returned.audio_url || item.audio_url,
+            tasks: returned.tasks || item.tasks,
+            notes: returned.notes || item.notes,
+          };
+        });
+      }
+    }
+    deps.log?.(
+      "info",
+      `تم استلام تأكيد الخادم لرفع ${confirmedUploadedCount} من أصل ${total_upserts} سجلات.`,
+    );
+  }
+
+  if (!isActive()) {
+    return makeOutcome("cancelled", existingCursor);
+  }
+
+  // Count any unconfirmed/failed records explicitly
+  const unconfirmedUpsertCount = (
+    Object.keys(flat_upserts) as (keyof FlatData)[]
+  ).reduce((sum, tbl) => {
+    const attempted = ((flat_upserts as any)[tbl] as any[]) || [];
+    if (attempted.length === 0) return sum;
+    const confirmed = new Set(
+      (((upserted_flat_data as any)[tbl] as any[]) || []).map((i) =>
+        getSyncItemId(i),
+      ),
+    );
+    return (
+      sum + attempted.filter((a) => !confirmed.has(getSyncItemId(a))).length
+    );
+  }, 0);
+
+  failedUploadCount = unconfirmedUpsertCount + docUploadFailureCount;
+  const has_unconfirmed_upserts = unconfirmedUpsertCount > 0;
+
+  const sanitized_merged_flat = isAssistantProfile(fresh_profile)
+    ? enforceVisibilityOnFlatData(
+        merged_flat_data as FlatData,
+        fresh_permissions,
+        fresh_profile,
+        resolved_office_owner_id,
+      )
+    : (merged_flat_data as FlatData);
+
+  const final_merged_data = constructAppDataFromFlat(
+    sanitized_merged_flat,
+    resolved_office_owner_id,
+    deleted_ids_sets.assistants,
+  );
+
+  const has_mid_sync_mutations = deps.hasMutatedSinceStart
+    ? deps.hasMutatedSinceStart()
+    : false;
+
+  const data_to_commit =
+    has_mid_sync_mutations && deps.getLatestLocalData && deps.getLatestDeletedIds
+      ? reconcileMidSyncAppData(
+          final_merged_data,
+          deps.getLatestLocalData(),
+          deps.getLatestDeletedIds(),
+        )
+      : final_merged_data;
+
+  const hasPendingPullDirtyItems =
+    direction === "pull" &&
+    (Object.keys(merged_flat_data) as (keyof FlatData)[]).some((tbl) => {
+      if (tbl === "sync_deletions" || tbl === "audit_logs" || tbl === "profiles") {
+        return false;
+      }
+      const remoteMap = new Map<any, any>(
+        (((remote_flat_data as any)[tbl] as any[]) || []).map((r) => [
+          getSyncItemId(r),
+          r,
+        ]),
+      );
+      return (((local_flat_data as any)[tbl] as any[]) || []).some((l) => {
+        const id = getSyncItemId(l);
+        if (
+          (deleted_ids_sets as any)[tbl]?.has(id) ||
+          remote_deletion_ids_set.has(id)
+        ) {
+          return false;
+        }
+        const r = remoteMap.get(id);
+        if (!r) {
+          return (
+            executionMode === "full" ||
+            isLocalRecordDirtyAgainstLedger(
+              tbl,
+              l,
+              existingCursor?.syncedVersions,
+            )
+          );
+        }
+        return (
+          safe_revive_date(l.updated_at || 0).getTime() >
+          safe_revive_date(r.updated_at || 0).getTime()
+        );
+      });
+    });
+
+  const preserveDirtyOnCommit =
+    has_mid_sync_mutations ||
+    has_unconfirmed_upserts ||
+    docUploadFailureCount > 0 ||
+    Boolean(partialUpsertError) ||
+    hasPendingPullDirtyItems;
+
+  if (!isActive()) {
+    return makeOutcome("cancelled", existingCursor);
+  }
+
+  // COMMIT ORDER RULE (STRICT):
+  // 1) Persist merged data into IndexedDB + state and AWAIT completion FIRST
+  await Promise.resolve(
+    deps.onDataSynced(data_to_commit, {
+      preserveDirty: preserveDirtyOnCommit,
+      isRemoteOrigin: true,
+    }),
+  );
+
+  if (!isActive()) {
+    return makeOutcome("cancelled", existingCursor);
+  }
+
+  // 2) Safely update & persist SyncCursorState (stamping ONLY server-confirmed / clean remote rows)
+  const syncedAtIso = new Date().toISOString();
+  const committedFlatForLedger = flattenAppDataForSync(
+    final_merged_data,
+    resolved_office_owner_id,
+  );
+  const nextCursor = buildNextCursorState({
+    prevCursor: existingCursor,
+    userId: currentUser.id,
+    officeOwnerId: resolved_office_owner_id,
+    executionMode,
+    direction,
+    fetchedTables: tablesToFetch,
+    targetedRecordTables,
+    remoteFlatData: remote_flat_data,
+    mergedFlatData: committedFlatForLedger,
+    upsertedFlatData: upserted_flat_data,
+    attemptedUpserts: flat_upserts,
+    remoteDeletions: remote_deletions,
+    deletedIdsSets: deleted_ids_sets as any,
+    syncedAtIso,
+  });
+
+  saveSyncCursor(nextCursor, deps.cursorStorage);
+  setStoredLastSyncTime(currentUser.id, Date.now());
+  deps.onDeletionsSynced(successful_deletions);
+
+  // 3) Clear dirty markers ONLY for confirmed items (keep unconfirmed/failed items dirty for retry)
+  if (!preserveDirtyOnCommit) {
+    deps.onDirtyRecordsCleared?.();
+  } else if (confirmedUploadedCount > 0) {
+    const cleared: Record<string, string[]> = {};
+    Object.entries(upserted_flat_data).forEach(([tbl, arr]) => {
+      if (Array.isArray(arr) && arr.length > 0) {
+        cleared[tbl] = arr.map((item) => String(getSyncItemId(item)));
+      }
+    });
+    deps.onDirtyRecordsCleared?.(cleared);
+  }
+
+  // 4) Final accurate status & final log message ONLY after all operations complete
+  const hadPartialFailure =
+    has_unconfirmed_upserts ||
+    docUploadFailureCount > 0 ||
+    Boolean(partialUpsertError) ||
+    storageDeleteFailed;
+
+  if (hadPartialFailure) {
+    const partialReason =
+      partialUpsertError?.message ||
+      (storageDeleteFailed
+        ? "تعذر حذف بعض الملفات من التخزين السحابي."
+        : `تعذر تأكيد رفع ${failedUploadCount} من أصل ${total_upserts || failedUploadCount} عناصر (تم حفظ ${confirmedUploadedCount} بنجاح وسيُعاد محاولة الباقي).`);
+    const diag = buildDiagnostics("partial");
+    deps.setStatus?.("error", partialReason);
+    deps.log?.("warning", partialReason, formatSyncDiagnosticsSummary(diag));
+    return makeOutcome("error", nextCursor, true);
+  }
+
+  if (direction === "pull" && (preserveDirtyOnCommit || dirtyTablesSet.size > 0 || has_pending_deletions)) {
+    const diag = buildDiagnostics("completed");
+    deps.setStatus?.("synced", null);
+    deps.log?.(
+      "info",
+      "تم جلب التحديثات السحابية وحفظها محلياً، وتوجد تعديلات محلية بانتظار الرفع.",
+      formatSyncDiagnosticsSummary(diag),
+    );
+    return makeOutcome("completed", nextCursor);
+  }
+
+  const diag = buildDiagnostics("completed");
+  deps.setStatus?.("synced", null);
+  deps.log?.("success", "تمت المزامنة بنجاح.", formatSyncDiagnosticsSummary(diag));
+
+  return makeOutcome("completed", nextCursor);
 };
 
 export const use_sync = ({
@@ -589,25 +2249,52 @@ export const use_sync = ({
   is_auth_loading,
   sync_status,
   is_dirty,
+  mutation_version_ref,
+  dirty_records_ref,
+  on_dirty_records_cleared,
+  on_sync_cycle_finished,
 }: UseSyncProps) => {
-  // Refs to store the latest values of data without triggering re-creation of manual_sync
   const user_ref = React.useRef(user);
   const effective_user_id_ref = React.useRef(effective_user_id);
   const local_data_ref = React.useRef(local_data);
   const deleted_ids_ref = React.useRef(deleted_ids);
   const excluded_doc_ids_ref = React.useRef(excluded_doc_ids);
-  // Track sync_status via ref to break dependency loop in useCallback
   const sync_status_ref = React.useRef(sync_status);
   const is_dirty_ref = React.useRef(is_dirty);
+  const sync_tracker_ref = React.useRef(createSyncRunTracker());
+  const sync_cycle_counter_ref = React.useRef<number>(0);
+  const fetch_timeout_ref = React.useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const schema_verified_user_ref = React.useRef<string | null>(null);
+  const pending_followup_ref = React.useRef<{
+    requested: boolean;
+    mode: "bidirectional" | "full" | "push" | "pull";
+    force: boolean;
+    explicitDirtyOnly: boolean;
+    hintedTables: Set<string>;
+    recordIdsByTable: Record<string, Set<string>>;
+    deletionHints: Map<string, SyncDeletion>;
+    reasons: Set<string>;
+  }>({
+    requested: false,
+    mode: "pull",
+    force: false,
+    explicitDirtyOnly: false,
+    hintedTables: new Set(),
+    recordIdsByTable: {},
+    deletionHints: new Map(),
+    reasons: new Set(),
+  });
 
-  // Callbacks refs
   const on_data_synced_ref = React.useRef(on_data_synced);
   const on_deletions_synced_ref = React.useRef(on_deletions_synced);
   const on_sync_status_change_ref = React.useRef(on_sync_status_change);
   const on_documents_uploaded_ref = React.useRef(on_documents_uploaded);
   const on_log_ref = React.useRef(on_log);
+  const on_dirty_records_cleared_ref = React.useRef(on_dirty_records_cleared);
+  const on_sync_cycle_finished_ref = React.useRef(on_sync_cycle_finished);
 
-  // Update refs on every render
   user_ref.current = user;
   effective_user_id_ref.current = effective_user_id;
   local_data_ref.current = local_data;
@@ -620,61 +2307,15 @@ export const use_sync = ({
   on_sync_status_change_ref.current = on_sync_status_change;
   on_documents_uploaded_ref.current = on_documents_uploaded;
   on_log_ref.current = on_log;
+  on_dirty_records_cleared_ref.current = on_dirty_records_cleared;
+  on_sync_cycle_finished_ref.current = on_sync_cycle_finished;
 
-  const flatten_data = (data: AppData): FlatData => {
-    const cases = data.clients.flatMap((c) =>
-      c.cases.map((cs) => ({ ...cs, client_id: c.id })),
-    );
-    const stages = cases.flatMap((cs) =>
-      cs.stages.map((st) => ({ ...st, case_id: cs.id })),
-    );
-    const stageSessions = stages.flatMap((st) =>
-      st.sessions.map((s) => ({ ...s, stage_id: st.id })),
-    );
-    const seenSessionIds = new Set(stageSessions.map((s) => s.id));
-    const standalone = (data.standalone_sessions || []).filter(
-      (s) => s && !seenSessionIds.has(s.id),
-    );
-    const sessions = [...stageSessions, ...standalone];
-    const invoice_items = data.invoices.flatMap((inv) =>
-      inv.items.map((item) => ({ ...item, invoice_id: inv.id })),
-    );
-
-    const assistants_with_user_id = data.assistants.map((a) => {
-      const user_id_to_use =
-        effective_user_id_ref.current || user_ref.current?.id;
-      if (typeof a === "string")
-        return { name: a, user_id: user_id_to_use || undefined };
-      const assistant_obj =
-        typeof a === "object" && a !== null ? a : { name: String(a) };
-      return {
-        ...assistant_obj,
-        user_id: (assistant_obj as any).user_id || user_id_to_use || undefined,
-      };
-    });
-
-    return {
-      clients: data.clients.map(({ cases, ...client }) => client),
-      cases: cases.map(({ stages, ...caseItem }) => caseItem),
-      stages: stages.map(({ sessions, ...stage }) => stage),
-      sessions,
-      admin_tasks: data.admin_tasks,
-      appointments: data.appointments,
-      accounting_entries: data.accounting_entries,
-      assistants: assistants_with_user_id,
-      invoices: data.invoices.map(({ items, ...inv }) => inv),
-      invoice_items,
-      case_documents: data.documents,
-      profiles: data.profiles,
-      site_finances: data.site_finances,
-      audit_logs: data.audit_logs || [],
-      sync_deletions: [], // Local data doesn't track deletions this way
-      voice_tasks: data.voice_tasks || [],
-      voice_task_recipients: data.voice_task_recipients || [],
-    };
-  };
+  React.useEffect(() => {
+    schema_verified_user_ref.current = null;
+  }, [user?.id]);
 
   const set_status = (status: SyncStatus, error: string | null = null) => {
+    sync_status_ref.current = status;
     on_sync_status_change_ref.current(status, error);
   };
 
@@ -686,10 +2327,252 @@ export const use_sync = ({
     if (on_log_ref.current) on_log_ref.current({ type, message, details });
   };
 
+  const mergePendingFollowUp = (req: {
+    mode: "bidirectional" | "full" | "push" | "pull";
+    force?: boolean;
+    explicitDirtyOnly?: boolean;
+    hintedTables?: string[];
+    recordIdsByTable?: Record<string, string[]>;
+    deletionHints?: SyncDeletion[];
+    reason?: string;
+  }) => {
+    const q = pending_followup_ref.current;
+    if (!q.requested) {
+      q.requested = true;
+      q.mode = req.mode;
+    } else if (q.mode === "full" || req.mode === "full") {
+      q.mode = "full";
+    } else if (
+      q.mode === "bidirectional" ||
+      req.mode === "bidirectional" ||
+      q.mode !== req.mode
+    ) {
+      q.mode = "bidirectional";
+    }
+    if (req.force) q.force = true;
+    if (req.explicitDirtyOnly) q.explicitDirtyOnly = true;
+    (req.hintedTables || []).forEach((t) => q.hintedTables.add(t));
+    if (req.recordIdsByTable) {
+      Object.entries(req.recordIdsByTable).forEach(([tbl, ids]) => {
+        if (!q.recordIdsByTable[tbl]) q.recordIdsByTable[tbl] = new Set();
+        ids.forEach((id) => q.recordIdsByTable[tbl].add(id));
+      });
+    }
+    if (req.deletionHints) {
+      req.deletionHints.forEach((d) => {
+        if (d.table_name && d.record_id) {
+          q.deletionHints.set(`${d.table_name}:${d.record_id}`, d);
+        }
+      });
+    }
+    if (req.reason) q.reasons.add(req.reason);
+  };
+
+  const ensureSchemaReadyForCycle = async (
+    currentUserId: string,
+    runId: number,
+    cycleId: number,
+    reason: string,
+  ): Promise<boolean> => {
+    log("info", `دورة #${cycleId} (${reason}): بدء المزامنة والتحقق من الاتصال.`);
+    if (schema_verified_user_ref.current === currentUserId) {
+      return true;
+    }
+    set_status("syncing", "التحقق من الخادم...");
+    const schema_check = await check_supabase_schema();
+    if (!sync_tracker_ref.current.isActiveRun(runId)) return false;
+
+    if (!schema_check.success) {
+      if (schema_check.error === "unconfigured") {
+        set_status("unconfigured");
+        log("error", "Supabase غير مهيأ.");
+      } else if (schema_check.error === "uninitialized") {
+        set_status(
+          "uninitialized",
+          `قاعدة البيانات غير مهيأة: ${schema_check.message}`,
+        );
+        log("error", "قاعدة البيانات غير مهيأة.", schema_check.message);
+      } else {
+        set_status("error", `فشل الاتصال: ${schema_check.message}`);
+        log("error", "فشل الاتصال بالخادم.", schema_check.message);
+      }
+      return false;
+    }
+
+    schema_verified_user_ref.current = currentUserId;
+    return true;
+  };
+
+  const handleSyncError = (err: any, prefix: string = "فشل المزامنة"): SyncRunResult => {
+    const error_message_raw = String(err?.message || "").toLowerCase();
+    let error_message = err?.message || "حدث خطأ غير متوقع.";
+    console.error("CRITICAL: Sync failed with error:", err);
+    log("error", `${prefix}.`, error_message);
+
+    if (
+      error_message_raw.includes("failed to fetch") ||
+      error_message_raw.includes("abort") ||
+      error_message_raw.includes("lock") ||
+      error_message_raw.includes("network")
+    ) {
+      error_message =
+        "تعذر الاتصال بالخادم. يرجى التحقق من اتصالك بالإنترنت، أو التأكد من أن مشروع Supabase الخاص بك يعمل (غير متوقف).";
+    }
+
+    const isSchemaMismatch =
+      (error_message_raw.includes("column") &&
+        error_message_raw.includes("does not exist")) ||
+      (error_message_raw.includes("relation") &&
+        error_message_raw.includes("does not exist"));
+
+    if (isSchemaMismatch) {
+      schema_verified_user_ref.current = null;
+      set_status(
+        "uninitialized",
+        `هناك عدم تطابق في مخطط قاعدة البيانات: ${error_message}`,
+      );
+      return "error";
+    }
+    if (err?.table) error_message = `[جدول: ${err.table}] ${error_message}`;
+    set_status("error", `${prefix}: ${error_message}`);
+    return "error";
+  };
+
+  const manual_sync_ref = React.useRef<
+    ((options?: ManualSyncOptions) => Promise<SyncRunResult>) | null
+  >(null);
+  const executePullRunRef = React.useRef<
+    ((
+      hintedTables?: string[],
+      reason?: string,
+      extras?: {
+        recordIdsByTable?: Record<string, string[]>;
+        deletionHints?: SyncDeletion[];
+      },
+    ) => Promise<SyncRunResult>) | null
+  >(null);
+
+  const scheduleFollowUpIfNeeded = (wasCancelled: boolean) => {
+    if (
+      wasCancelled ||
+      !pending_followup_ref.current.requested ||
+      sync_tracker_ref.current.isRunning()
+    ) {
+      return;
+    }
+    const q = pending_followup_ref.current;
+    const nextMode = q.mode;
+    const nextForce = q.force;
+    const nextExplicitDirtyOnly = q.explicitDirtyOnly;
+    const nextTables = Array.from(q.hintedTables);
+    const nextRecordIdsByTable: Record<string, string[]> = {};
+    Object.entries(q.recordIdsByTable).forEach(([tbl, idSet]) => {
+      if (idSet.size > 0) nextRecordIdsByTable[tbl] = Array.from(idSet);
+    });
+    const nextDeletionHints = Array.from(q.deletionHints.values());
+    const nextReason =
+      Array.from(q.reasons).join(" + ") || "متابعة طلب أثناء دورة سابقة";
+
+    q.requested = false;
+    q.mode = "pull";
+    q.force = false;
+    q.explicitDirtyOnly = false;
+    q.hintedTables.clear();
+    q.recordIdsByTable = {};
+    q.deletionHints.clear();
+    q.reasons.clear();
+
+    if (fetch_timeout_ref.current) {
+      clearTimeout(fetch_timeout_ref.current);
+      fetch_timeout_ref.current = null;
+    }
+    fetch_timeout_ref.current = setTimeout(() => {
+      fetch_timeout_ref.current = null;
+      if (nextMode === "pull") {
+        void executePullRunRef.current?.(
+          nextTables.length > 0 ? nextTables : undefined,
+          nextReason,
+          {
+            recordIdsByTable:
+              Object.keys(nextRecordIdsByTable).length > 0
+                ? nextRecordIdsByTable
+                : undefined,
+            deletionHints:
+              nextDeletionHints.length > 0 ? nextDeletionHints : undefined,
+          },
+        );
+      } else {
+        void manual_sync_ref.current?.({
+          mode: nextMode,
+          force: nextForce,
+          explicitDirtyOnly: nextExplicitDirtyOnly,
+          recordIdsByTable:
+            Object.keys(nextRecordIdsByTable).length > 0
+              ? nextRecordIdsByTable
+              : undefined,
+          deletionHints:
+            nextDeletionHints.length > 0 ? nextDeletionHints : undefined,
+          reason: nextReason,
+        });
+      }
+    }, 220);
+  };
+
+  const cancel_sync = React.useCallback(() => {
+    const hadPendingTimeout = Boolean(fetch_timeout_ref.current);
+    if (fetch_timeout_ref.current) {
+      clearTimeout(fetch_timeout_ref.current);
+      fetch_timeout_ref.current = null;
+    }
+    pending_followup_ref.current.requested = false;
+    pending_followup_ref.current.mode = "pull";
+    pending_followup_ref.current.force = false;
+    pending_followup_ref.current.explicitDirtyOnly = false;
+    pending_followup_ref.current.hintedTables.clear();
+    pending_followup_ref.current.recordIdsByTable = {};
+    pending_followup_ref.current.deletionHints.clear();
+    pending_followup_ref.current.reasons.clear();
+
+    const wasRunning =
+      sync_tracker_ref.current.isRunning() ||
+      sync_status_ref.current === "syncing" ||
+      hadPendingTimeout;
+
+    sync_tracker_ref.current.cancelAll();
+    globalSyncMutex.releaseLock();
+
+    if (wasRunning) {
+      log("warning", "تم إيقاف المزامنة يدوياً.");
+    }
+    set_status("synced", "تم إيقاف المزامنة");
+  }, []);
+
   const manual_sync = React.useCallback(
-    async (options?: { force?: boolean }) => {
-      if (sync_status_ref.current === "syncing") return;
-      if (is_auth_loading) return;
+    async (options?: ManualSyncOptions): Promise<SyncRunResult> => {
+      const requestedMode = options?.mode || "bidirectional";
+      const requestedReason =
+        options?.reason ||
+        (requestedMode === "push"
+          ? "رفع تعديلات محلية"
+          : requestedMode === "full"
+            ? "مزامنة يدوية كاملة"
+            : "مزامنة ثنائية");
+
+      if (
+        sync_tracker_ref.current.isRunning() ||
+        sync_status_ref.current === "syncing"
+      ) {
+        mergePendingFollowUp({
+          mode: requestedMode,
+          force: options?.force,
+          explicitDirtyOnly: options?.explicitDirtyOnly,
+          recordIdsByTable: options?.recordIdsByTable,
+          deletionHints: options?.deletionHints,
+          reason: requestedReason,
+        });
+        return "skipped";
+      }
+      if (is_auth_loading) return "skipped";
 
       const has_pending_deletions = Object.values(
         deleted_ids_ref.current || {},
@@ -697,20 +2580,28 @@ export const use_sync = ({
       const has_pending_docs = (
         local_data_ref.current?.documents || []
       ).some((d) => d.local_state === "pending_upload");
+      const has_queued_dirty = hasDirtyRecordsInMap(dirty_records_ref?.current);
 
-      // Optimization: Skip sync only if no local changes, no pending deletions, no pending docs, and already synced, unless forced
+      const current_user = user_ref.current;
+      const officeOwnerId =
+        effective_user_id_ref.current || current_user?.id || null;
+      const existingCursor = current_user
+        ? loadSyncCursor(current_user.id, officeOwnerId)
+        : null;
+
       if (
+        !options?.force &&
+        options?.mode !== "full" &&
         !is_dirty_ref.current &&
+        !has_queued_dirty &&
         !has_pending_deletions &&
         !has_pending_docs &&
         sync_status_ref.current === "synced" &&
-        !options?.force
+        existingCursor?.fullSyncCompletedAt
       ) {
-        console.log("Skipping sync: no local changes and already synced.");
-        return;
+        return "skipped";
       }
 
-      const current_user = user_ref.current;
       if (!is_online || !current_user) {
         set_status(
           "error",
@@ -718,904 +2609,379 @@ export const use_sync = ({
             ? "يجب تسجيل الدخول للمزامنة."
             : "يجب أن تكون متصلاً بالإنترنت للمزامنة.",
         );
-        return;
+        return "error";
       }
 
-      log("info", "بدء المزامنة... التحقق من الاتصال.");
-      set_status("syncing", "التحقق من الخادم...");
-      const schema_check = await check_supabase_schema();
-      if (!schema_check.success) {
-        if (schema_check.error === "unconfigured") {
-          set_status("unconfigured");
-          log("error", "Supabase غير مهيأ.");
-        } else if (schema_check.error === "uninitialized") {
-          set_status(
-            "uninitialized",
-            `قاعدة البيانات غير مهيأة: ${schema_check.message}`,
-          );
-          log("error", "قاعدة البيانات غير مهيأة.", schema_check.message);
-        } else {
-          set_status("error", `فشل الاتصال: ${schema_check.message}`);
-          log("error", "فشل الاتصال بالخادم.", schema_check.message);
-        }
-        return;
+      if (fetch_timeout_ref.current) {
+        clearTimeout(fetch_timeout_ref.current);
+        fetch_timeout_ref.current = null;
       }
 
-      try {
-        log("info", "جاري فحص الملفات المحلية قبل الرفع...");
-        // 0. Upload Pending Files FIRST
-        const pending_docs = local_data_ref.current.documents.filter(
-          (d) => d.local_state === "pending_upload",
-        );
-        const uploaded_doc_ids: string[] = [];
+      const lockKey = `lawyer_sync_lock_${officeOwnerId || current_user.id}`;
+      const mutexRes = await globalSyncMutex.runExclusive(
+        lockKey,
+        async () => {
+          const runId = sync_tracker_ref.current.beginRun();
+          if (runId === null) return "skipped";
 
-        if (pending_docs.length > 0) {
-          log("info", `جاري رفع ${pending_docs.length} وثائق...`);
-          set_status("syncing", `جاري رفع ${pending_docs.length} وثائق...`);
-          const supabase = get_supabase_client();
-          const db = await get_db();
+          const cycleId = ++sync_cycle_counter_ref.current;
+          const sync_start_mutation_version = mutation_version_ref?.current ?? 0;
+          let wasCancelled = false;
 
-          for (const doc of pending_docs) {
-            try {
-              // Check file size limit before upload attempt (Supabase default bucket limit is ~5MB)
-              if (doc.size && doc.size > 5 * 1024 * 1024) {
-                doc.local_state = "error";
-                doc.updated_at = new Date().toISOString();
-                console.warn(`[File Size Limit] Document ${doc.name} (${(doc.size / (1024 * 1024)).toFixed(1)}MB) exceeds max upload size limit (5MB). Kept locally.`);
-                log(
-                  "warning",
-                  `فشل رفع الوثيقة: ${doc.name}`,
-                  "حجم الملف يتجاوز الحد الأقصى للمزامنة السحابية (5 ميغابايت)، وتم حفظه محلياً على جهازك بنجاح.",
-                );
-                continue;
-              }
-
-              const file = await db.get(DOCS_FILES_STORE_NAME, doc.id);
-              if (file) {
-                let storage_path = doc.storage_path;
-                // Sanitize storage_path to avoid "Invalid key" errors (Supabase/S3)
-                // We use doc.id + extension for maximum safety as raw filenames often cause issues
-                const parts = storage_path.split("/");
-                const filename = parts.pop() || "";
-
-                // Check if filename contains problematic characters or doesn't follow the safe format
-                if (
-                  /[^a-zA-Z0-9._-]/.test(filename) ||
-                  !filename.startsWith(doc.id)
-                ) {
-                  const extension = filename.includes(".")
-                    ? filename.split(".").pop()
-                    : "";
-                  const safe_filename = `${doc.id}${extension ? "." + extension : ""}`;
-
-                  storage_path = [...parts, safe_filename].join("/");
-                  doc.storage_path = storage_path; // Mutate the object so it gets saved with the new path
-                  doc.updated_at = new Date().toISOString(); // Ensure it gets upserted to DB
-                }
-
-                const { error: upload_error } = await supabase!.storage
-                  .from("documents")
-                  .upload(storage_path, file, {
-                    upsert: true,
-                  });
-
-                if (upload_error) {
-                  doc.local_state = "error";
-                  doc.updated_at = new Date().toISOString();
-
-                  const is_size_error =
-                    upload_error.message?.includes("exceeded the maximum allowed size") ||
-                    upload_error.message?.includes("maximum allowed size") ||
-                    upload_error.message?.includes("413") ||
-                    (upload_error as any).statusCode === "413";
-
-                  if (is_size_error) {
-                    console.warn(`[File Size Limit] Document ${doc.name} exceeds cloud storage limit:`, upload_error.message);
-                  } else {
-                    console.error(`Failed to upload ${doc.name}:`, upload_error);
-                  }
-
-                  const reason = is_size_error
-                    ? "تجاوز الملف الحد الأقصى المسموح به للمزامنة السحابية (5 ميغابايت)، ويبقى محفوظاً محلياً على جهازك."
-                    : upload_error.message;
-
-                  log(
-                    "warning",
-                    `فشل رفع الوثيقة: ${doc.name}`,
-                    reason,
-                  );
-                } else {
-                  doc.local_state = "synced";
-                  doc.updated_at = new Date().toISOString();
-                  uploaded_doc_ids.push(doc.id);
-                }
-              } else {
-                console.warn(`File for doc ${doc.id} missing in IndexedDB`);
-                doc.local_state = "error";
-                doc.updated_at = new Date().toISOString();
-                log("warning", `ملف الوثيقة مفقود محلياً: ${doc.name}`);
-              }
-            } catch (e: any) {
-              console.error(`Error uploading doc ${doc.id}:`, e);
-              doc.local_state = "error";
-              doc.updated_at = new Date().toISOString();
-              log("error", `خطأ أثناء رفع الوثيقة: ${doc.name}`, e.message);
-            }
-          }
-
-          if (uploaded_doc_ids.length > 0 && on_documents_uploaded) {
-            on_documents_uploaded(uploaded_doc_ids);
-            log("success", `تم رفع ${uploaded_doc_ids.length} وثائق بنجاح.`);
-          }
-        }
-
-        // 1. Fetch Remote Data AND Deletions Log
-        log("info", "جاري تحميل قاعدة البيانات بالكامل للعمل دون اتصال...");
-        set_status("syncing", "جاري جلب البيانات من السحابة...");
-
-        // FETCH IN PARALLEL for speed
-        const [remote_data_raw, remote_deletions] = await Promise.all([
-          fetch_data_from_supabase(effective_user_id_ref.current || current_user.id),
-          fetch_deletions_from_supabase(effective_user_id_ref.current || current_user.id)
-        ]);
-        
-        log("info", "تم جلب البيانات، جاري الدمج والمزامنة المحلية...");
-        let remote_flat_data = transform_remote_to_local(remote_data_raw) as FlatData;
-        remote_flat_data = apply_deletions_to_local(
-          remote_flat_data,
-          remote_deletions,
-        );
-
-        // 1.5 Cloud Cleanup (72h Rule)
-        const supabase = get_supabase_client();
-        if (supabase && remote_data_raw.case_documents) {
-          await cleanup_expired_documents(
-            remote_data_raw.case_documents,
-            supabase,
-          );
-        }
-
-        // 2. Prepare Local Data
-        let local_flat_data = flatten_data(local_data_ref.current);
-
-        // 3. Apply Remote Deletions
-        local_flat_data = apply_deletions_to_local(
-          local_flat_data,
-          remote_deletions,
-        );
-        await cleanup_local_files(remote_deletions);
-
-        // 3.5 Enforce fresh server permissions & manager restriction before diff/merge (purges stale local cache)
-        const fresh_profile =
-          (remote_flat_data.profiles || []).find((p: any) => p.id === current_user.id) ||
-          (local_flat_data.profiles || []).find((p: any) => p.id === current_user.id);
-        const fresh_permissions = normalizePermissions(
-          fresh_profile?.permissions,
-          fresh_profile,
-        );
-        const office_owner_id =
-          fresh_profile?.lawyer_id || effective_user_id_ref.current || current_user.id;
-        if (isAssistantProfile(fresh_profile)) {
-          if (!canAssistantAccessOffice(fresh_profile, fresh_permissions)) {
-            const lockedData = construct_data(
-              { profiles: fresh_profile ? [fresh_profile] : [] },
-              office_owner_id,
+          try {
+            const schemaOk = await ensureSchemaReadyForCycle(
+              current_user.id,
+              runId,
+              cycleId,
+              requestedReason,
             );
-            on_data_synced(lockedData);
-            set_status("synced");
-            return;
-          }
-          remote_flat_data = enforceVisibilityOnFlatData(
-            remote_flat_data,
-            fresh_permissions,
-            fresh_profile,
-            office_owner_id,
-          );
-          local_flat_data = enforceVisibilityOnFlatData(
-            local_flat_data,
-            fresh_permissions,
-            fresh_profile,
-            office_owner_id,
-          );
-        }
-
-        const is_local_effectively_empty =
-          local_flat_data.clients.length === 0 &&
-          local_flat_data.sessions.length === 0 &&
-          local_flat_data.admin_tasks.length === 0 &&
-          local_flat_data.appointments.length === 0 &&
-          local_flat_data.accounting_entries.length === 0 &&
-          local_flat_data.invoices.length === 0 &&
-          local_flat_data.case_documents.length === 0 &&
-          local_flat_data.voice_tasks.length === 0;
-        const has_pending_deletions = Object.values(
-          deleted_ids_ref.current,
-        ).some((arr: any) => arr.length > 0);
-        const is_remote_effectively_empty =
-          !remote_data_raw ||
-          Object.values(remote_data_raw).every((arr: any) => arr?.length === 0);
-
-        if (
-          is_local_effectively_empty &&
-          !is_remote_effectively_empty &&
-          !has_pending_deletions
-        ) {
-          log(
-            "info",
-            "البيانات المحلية فارغة، جاري استعادة البيانات من السحابة...",
-          );
-          const fresh_data = construct_data(
-            remote_flat_data,
-            office_owner_id,
-            deleted_ids_ref.current.assistants,
-          );
-          on_data_synced(fresh_data);
-          set_status("synced");
-          log("success", "تمت استعادة البيانات بنجاح.");
-          return;
-        }
-
-        const flat_upserts: Partial<FlatData> = {};
-        const merged_flat_data: Partial<FlatData> = {};
-        let total_upserts = 0;
-
-        const remote_deletion_ids_set = new Set<string>();
-        const remote_deletions_by_table: Record<string, Set<string>> = {
-          clients: new Set(),
-          cases: new Set(),
-          stages: new Set(),
-          sessions: new Set(),
-          admin_tasks: new Set(),
-          appointments: new Set(),
-          accounting_entries: new Set(),
-          invoices: new Set(),
-          invoice_items: new Set(),
-          assistants: new Set(),
-          case_documents: new Set(),
-          documents: new Set(),
-          profiles: new Set(),
-          site_finances: new Set(),
-        };
-
-        (remote_deletions || []).forEach((d) => {
-          if (d.record_id) {
-            remote_deletion_ids_set.add(d.record_id);
-            const tbl = d.table_name || "";
-            if (remote_deletions_by_table[tbl]) {
-              remote_deletions_by_table[tbl].add(d.record_id);
+            if (!sync_tracker_ref.current.isActiveRun(runId)) {
+              wasCancelled = true;
+              return "cancelled";
             }
-            if (tbl === "case_documents" || tbl === "documents") {
-              remote_deletions_by_table.documents.add(d.record_id);
-              remote_deletions_by_table.case_documents.add(d.record_id);
+            if (!schemaOk) return "error";
+
+            const direction =
+              requestedMode === "push"
+                ? "push"
+                : requestedMode === "pull"
+                  ? "pull"
+                  : "bidirectional";
+
+            const outcome = await executeSmartSyncCycle(
+              {
+                user: current_user,
+                effectiveUserId: officeOwnerId || current_user.id,
+                localData: local_data_ref.current,
+                deletedIds: deleted_ids_ref.current,
+                excludedDocIds: excluded_doc_ids_ref.current,
+                dirtyRecordsByTable: dirty_records_ref?.current,
+                isDirty: is_dirty_ref.current,
+                isActiveRun: () => sync_tracker_ref.current.isActiveRun(runId),
+                onDataSynced: on_data_synced_ref.current,
+                onDeletionsSynced: on_deletions_synced_ref.current,
+                onDocumentsUploaded: on_documents_uploaded_ref.current,
+                onDirtyRecordsCleared: on_dirty_records_cleared_ref.current,
+                getLatestLocalData: () => local_data_ref.current,
+                getLatestDeletedIds: () => deleted_ids_ref.current,
+                hasMutatedSinceStart: () =>
+                  mutation_version_ref
+                    ? mutation_version_ref.current !== sync_start_mutation_version
+                    : false,
+                log,
+                setStatus: set_status,
+              },
+              {
+                direction,
+                forceFull: requestedMode === "full",
+                recordIdsByTable: options?.recordIdsByTable,
+                deletionHints: options?.deletionHints,
+                explicitDirtyOnly: options?.explicitDirtyOnly,
+                cycleId,
+                reason: requestedReason,
+              },
+            );
+
+            if (outcome.result === "cancelled") {
+              wasCancelled = true;
             }
+            return outcome.result;
+          } catch (err: any) {
+            if (!sync_tracker_ref.current.isActiveRun(runId)) {
+              wasCancelled = true;
+              return "cancelled";
+            }
+            return handleSyncError(err, "فشل المزامنة");
+          } finally {
+            sync_tracker_ref.current.finishRun(runId);
+            on_sync_cycle_finished_ref.current?.(wasCancelled);
+            scheduleFollowUpIfNeeded(wasCancelled);
           }
+        },
+        SYNC_CONFIG.SYNC_MUTEX_TIMEOUT_MS,
+        () => {
+          sync_tracker_ref.current.cancelAll();
+        },
+      );
+
+      if (!mutexRes.acquired) {
+        mergePendingFollowUp({
+          mode: requestedMode,
+          force: options?.force,
+          explicitDirtyOnly: options?.explicitDirtyOnly,
+          recordIdsByTable: options?.recordIdsByTable,
+          deletionHints: options?.deletionHints,
+          reason: requestedReason,
         });
-
-        const deleted_ids_sets = {
-          clients: new Set([
-            ...deleted_ids_ref.current.clients,
-            ...remote_deletions_by_table.clients,
-          ]),
-          cases: new Set([
-            ...deleted_ids_ref.current.cases,
-            ...remote_deletions_by_table.cases,
-          ]),
-          stages: new Set([
-            ...deleted_ids_ref.current.stages,
-            ...remote_deletions_by_table.stages,
-          ]),
-          sessions: new Set([
-            ...deleted_ids_ref.current.sessions,
-            ...remote_deletions_by_table.sessions,
-          ]),
-          admin_tasks: new Set([
-            ...deleted_ids_ref.current.admin_tasks,
-            ...remote_deletions_by_table.admin_tasks,
-          ]),
-          appointments: new Set([
-            ...deleted_ids_ref.current.appointments,
-            ...remote_deletions_by_table.appointments,
-          ]),
-          accounting_entries: new Set([
-            ...deleted_ids_ref.current.accounting_entries,
-            ...remote_deletions_by_table.accounting_entries,
-          ]),
-          invoices: new Set([
-            ...deleted_ids_ref.current.invoices,
-            ...remote_deletions_by_table.invoices,
-          ]),
-          invoice_items: new Set([
-            ...deleted_ids_ref.current.invoice_items,
-            ...remote_deletions_by_table.invoice_items,
-          ]),
-          assistants: new Set([
-            ...deleted_ids_ref.current.assistants,
-            ...remote_deletions_by_table.assistants,
-          ]),
-          documents: new Set([
-            ...deleted_ids_ref.current.documents,
-            ...remote_deletions_by_table.documents,
-          ]),
-          case_documents: new Set([
-            ...deleted_ids_ref.current.documents,
-            ...remote_deletions_by_table.case_documents,
-          ]),
-          profiles: new Set([
-            ...deleted_ids_ref.current.profiles,
-            ...remote_deletions_by_table.profiles,
-          ]),
-          site_finances: new Set([
-            ...deleted_ids_ref.current.site_finances,
-            ...remote_deletions_by_table.site_finances,
-          ]),
-          voice_tasks: new Set([
-            ...(deleted_ids_ref.current.voice_tasks || []),
-            ...(remote_deletions_by_table.voice_tasks || []),
-          ]),
-          voice_task_recipients: new Set([
-            ...(deleted_ids_ref.current.voice_task_recipients || []),
-            ...(remote_deletions_by_table.voice_task_recipients || []),
-          ]),
-        };
-
-        for (const key of Object.keys(local_flat_data) as (keyof FlatData)[]) {
-          const local_items = (local_flat_data as any)[key] as any[];
-          const remote_items = ((remote_flat_data as any)[key] as any[]) || [];
-          const local_map = new Map(
-            local_items.map((i) => [getSyncItemId(i), i]),
-          );
-          const remote_map = new Map(
-            remote_items.map((i) => [getSyncItemId(i), i]),
-          );
-          const final_merged_items = new Map<string, any>();
-          const items_to_upsert: any[] = [];
-
-          for (const local_item of local_items) {
-            const id = getSyncItemId(local_item);
-
-            if (key === "case_documents") {
-              const doc = local_item as CaseDocument;
-              if (
-                doc.local_state === "pending_upload" &&
-                !uploaded_doc_ids.includes(doc.id)
-              ) {
-                final_merged_items.set(doc.id, local_item);
-                continue;
-              }
-            }
-
-            let is_parent_deleted = false;
-            if (
-              key === "cases" &&
-              deleted_ids_sets.clients.has(local_item.client_id)
-            )
-              is_parent_deleted = true;
-            if (
-              key === "stages" &&
-              deleted_ids_sets.cases.has(local_item.case_id)
-            )
-              is_parent_deleted = true;
-            if (
-              key === "sessions" &&
-              deleted_ids_sets.stages.has(local_item.stage_id)
-            )
-              is_parent_deleted = true;
-            if (
-              key === "invoice_items" &&
-              deleted_ids_sets.invoices.has(local_item.invoice_id)
-            )
-              is_parent_deleted = true;
-            if (
-              key === "case_documents" &&
-              deleted_ids_sets.cases.has(local_item.case_id)
-            )
-              is_parent_deleted = true;
-            if (is_parent_deleted) continue;
-
-            const remote_item = remote_map.get(id);
-            if (remote_item) {
-              const local_date = safe_revive_date(
-                local_item.updated_at || 0,
-              ).getTime();
-              const remote_date = safe_revive_date(
-                remote_item.updated_at || 0,
-              ).getTime();
-
-              if (local_date > remote_date + 1000) {
-                items_to_upsert.push(local_item);
-                final_merged_items.set(id, local_item);
-              } else if (remote_date > local_date) {
-                // Remote is newer, take it but preserve local image_url, audio_url, tasks & notes if missing on remote
-                const merged = {
-                  ...local_item,
-                  ...remote_item,
-                  image_url: remote_item.image_url || local_item.image_url,
-                  audio_url: remote_item.audio_url || local_item.audio_url,
-                  tasks: remote_item.tasks || local_item.tasks,
-                  notes: remote_item.notes || local_item.notes,
-                };
-                if (key === "case_documents") {
-                  merged.local_state =
-                    (local_item as any).local_state === "synced"
-                      ? "synced"
-                      : "pending_download";
-                }
-                final_merged_items.set(id, merged);
-              } else {
-                // Dates are equal, keep local to preserve local_state, image_url, audio_url, tasks & notes
-                const merged = {
-                  ...remote_item,
-                  ...local_item,
-                  image_url: local_item.image_url || remote_item.image_url,
-                  audio_url: local_item.audio_url || remote_item.audio_url,
-                  tasks: local_item.tasks || remote_item.tasks,
-                  notes: local_item.notes || remote_item.notes,
-                };
-                final_merged_items.set(id, merged);
-              }
-            } else {
-              // Local item is NOT in remote_map
-              const local_date = safe_revive_date(
-                local_item.updated_at || 0,
-              ).getTime();
-              const is_deleted =
-                (deleted_ids_sets as any)[key]?.has(id) ||
-                (deleted_ids_sets as any)[
-                  key === "case_documents" ? "documents" : key
-                ]?.has(id) ||
-                remote_deletion_ids_set.has(id);
-
-              const storedLastSync = getStoredLastSyncTime(current_user.id);
-
-              // An item is remotely deleted if:
-              // 1. It is explicitly listed in sync_deletions (remote_deletion_ids_set)
-              // 2. OR this device has previously synced (storedLastSync > 0), and this item was updated
-              //    before that last sync (local_date < storedLastSync - 5000), but is now missing from remote_map.
-              //    This means it was deleted on the cloud or by another device, so it must not be resurrected.
-              const is_remotely_deleted = remote_deletion_ids_set.has(id);
-
-              if (!is_deleted && !is_remotely_deleted) {
-                // Genuinely new local offline item created after the last sync
-                items_to_upsert.push(local_item);
-                final_merged_items.set(id, local_item);
-              } else {
-                console.log(
-                  `[Sync] Skipping upload and purging deleted item in ${key}: ${id} (is_deleted=${is_deleted}, is_remotely_deleted=${is_remotely_deleted})`,
-                );
-              }
-            }
-          }
-
-          for (const remote_item of remote_items) {
-            const id = getSyncItemId(remote_item);
-            if (!local_map.has(id)) {
-              let is_deleted = false;
-              const deleted_set = (deleted_ids_sets as any)[key];
-              if (deleted_set) is_deleted = deleted_set.has(id);
-              if (remote_deletion_ids_set.has(id)) is_deleted = true;
-              if (
-                key === "case_documents" &&
-                excluded_doc_ids_ref.current &&
-                excluded_doc_ids_ref.current.has(id)
-              )
-                is_deleted = true;
-              if (!is_deleted) {
-                const merged = { ...remote_item };
-                if (key === "case_documents") {
-                  merged.local_state = "pending_download";
-                }
-                final_merged_items.set(id, merged);
-              }
-            }
-          }
-          (flat_upserts as any)[key] = items_to_upsert;
-          (merged_flat_data as any)[key] = Array.from(
-            final_merged_items.values(),
-          );
-          total_upserts += items_to_upsert.length;
-        }
-
-        const valid_client_ids = new Set([
-          ...(remote_flat_data.clients || []).map((c) => c.id),
-          ...(flat_upserts.clients || []).map((c) => c.id),
-        ]);
-
-        if (flat_upserts.cases)
-          flat_upserts.cases = flat_upserts.cases.filter((c) =>
-            valid_client_ids.has(c.client_id),
-          );
-        const valid_case_ids = new Set([
-          ...(remote_flat_data.cases || []).map((c) => c.id),
-          ...(flat_upserts.cases || []).map((c) => c.id),
-        ]);
-        if (flat_upserts.stages)
-          flat_upserts.stages = flat_upserts.stages.filter((s) =>
-            valid_case_ids.has(s.case_id),
-          );
-        const valid_stage_ids = new Set([
-          ...(remote_flat_data.stages || []).map((s) => s.id),
-          ...(flat_upserts.stages || []).map((s) => s.id),
-        ]);
-        if (flat_upserts.sessions)
-          flat_upserts.sessions = flat_upserts.sessions.filter((s) =>
-            valid_stage_ids.has(s.stage_id),
-          );
-        if (merged_flat_data.cases)
-          merged_flat_data.cases = merged_flat_data.cases.filter((c) =>
-            valid_client_ids.has(c.client_id),
-          );
-        if (merged_flat_data.stages)
-          merged_flat_data.stages = merged_flat_data.stages.filter((s) =>
-            valid_case_ids.has(s.case_id),
-          );
-        if (merged_flat_data.sessions)
-          merged_flat_data.sessions = merged_flat_data.sessions.filter((s) =>
-            valid_stage_ids.has(s.stage_id),
-          );
-        if (merged_flat_data.case_documents)
-          merged_flat_data.case_documents =
-            merged_flat_data.case_documents.filter((doc) =>
-              valid_case_ids.has(doc.case_id),
-            );
-        if (flat_upserts.case_documents)
-          flat_upserts.case_documents = flat_upserts.case_documents.filter(
-            (doc) => valid_case_ids.has(doc.case_id),
-          );
-
-        let successful_deletions = get_initial_deleted_ids();
-
-        if (
-          deleted_ids_ref.current.document_paths &&
-          deleted_ids_ref.current.document_paths.length > 0
-        ) {
-          log("info", "جاري حذف الملفات من السحابة...");
-          set_status("syncing", "جاري حذف الملفات من السحابة...");
-          const supabase = get_supabase_client();
-          if (supabase) {
-            const { error: storage_error } = await supabase.storage
-              .from("documents")
-              .remove(deleted_ids_ref.current.document_paths);
-            if (!storage_error) {
-              successful_deletions.document_paths =
-                deleted_ids_ref.current.document_paths;
-              log(
-                "success",
-                `تم حذف ${deleted_ids_ref.current.document_paths.length} ملفات بنجاح.`,
-              );
-            } else {
-              log(
-                "error",
-                "فشل حذف الملفات من السحابة.",
-                storage_error.message,
-              );
-            }
-          }
-        }
-
-        const flat_deletes: Partial<FlatData> = {
-          clients: deleted_ids_ref.current.clients.map((id) => ({ id })) as any,
-          cases: deleted_ids_ref.current.cases.map((id) => ({ id })) as any,
-          stages: deleted_ids_ref.current.stages.map((id) => ({ id })) as any,
-          sessions: deleted_ids_ref.current.sessions.map((id) => ({
-            id,
-          })) as any,
-          admin_tasks: deleted_ids_ref.current.admin_tasks.map((id) => ({
-            id,
-          })) as any,
-          appointments: deleted_ids_ref.current.appointments.map((id) => ({
-            id,
-          })) as any,
-          accounting_entries: deleted_ids_ref.current.accounting_entries.map(
-            (id) => ({ id }),
-          ) as any,
-          assistants: deleted_ids_ref.current.assistants.map((name) => ({
-            name,
-          })),
-          invoices: deleted_ids_ref.current.invoices.map((id) => ({
-            id,
-          })) as any,
-          invoice_items: deleted_ids_ref.current.invoice_items.map((id) => ({
-            id,
-          })) as any,
-          case_documents: deleted_ids_ref.current.documents.map((id) => ({
-            id,
-          })) as any,
-          site_finances: deleted_ids_ref.current.site_finances.map((id) => ({
-            id,
-          })) as any,
-        };
-
-        const total_deletes = Object.values(flat_deletes).reduce(
-          (acc, arr) => acc + (arr?.length || 0),
-          0,
-        );
-        if (total_deletes > 0) {
-          log("info", `جاري حذف ${total_deletes} سجلات من السحابة...`);
-          set_status("syncing", "جاري حذف البيانات من السحابة...");
-          await delete_data_from_supabase(
-            flat_deletes,
-            current_user,
-            effective_user_id_ref.current || current_user.id,
-          );
-          successful_deletions = {
-            ...successful_deletions,
-            ...deleted_ids_ref.current,
-          };
-          log("success", `تم حذف ${total_deletes} سجلات بنجاح.`);
-        }
-
-        if (total_upserts > 0) {
-          log("info", `جاري رفع ${total_upserts} سجلات إلى السحابة...`);
-          set_status("syncing", "جاري رفع البيانات إلى السحابة...");
-          const upserted_data_raw = await upsert_data_to_supabase(
-            flat_upserts as FlatData,
-            current_user,
-            effective_user_id_ref.current || current_user.id,
-          );
-          const upserted_flat_data =
-            transform_remote_to_local(upserted_data_raw);
-          const upserted_data_map = new Map();
-          Object.values(upserted_flat_data).forEach((arr) =>
-            (arr as any[])?.forEach((item) =>
-              upserted_data_map.set(getSyncItemId(item), item),
-            ),
-          );
-
-          for (const key of Object.keys(
-            merged_flat_data,
-          ) as (keyof FlatData)[]) {
-            const merged_items = (merged_flat_data as any)[key];
-            if (Array.isArray(merged_items))
-              (merged_flat_data as any)[key] = merged_items.map(
-                (item: any) => {
-                  const returned = upserted_data_map.get(getSyncItemId(item));
-                  if (!returned) return item;
-                  return {
-                    ...item,
-                    ...returned,
-                    image_url: returned.image_url || item.image_url,
-                    audio_url: returned.audio_url || item.audio_url,
-                    tasks: returned.tasks || item.tasks,
-                    notes: returned.notes || item.notes,
-                  };
-                },
-              );
-          }
-          log("success", `تم رفع ${total_upserts} سجلات بنجاح.`);
-        }
-
-        const sanitized_merged_flat = isAssistantProfile(fresh_profile)
-          ? enforceVisibilityOnFlatData(
-              merged_flat_data as FlatData,
-              fresh_permissions,
-              fresh_profile,
-              office_owner_id,
-            )
-          : (merged_flat_data as FlatData);
-
-        const final_merged_data = construct_data(
-          sanitized_merged_flat,
-          office_owner_id,
-          deleted_ids_sets.assistants,
-        );
-        setStoredLastSyncTime(current_user.id, Date.now());
-        on_data_synced_ref.current(final_merged_data);
-        on_deletions_synced_ref.current(successful_deletions);
-        set_status("synced");
-        log("success", "تمت المزامنة بنجاح.");
-      } catch (err: any) {
-        const error_message_raw = String(err.message || "").toLowerCase();
-        let error_message = err.message || "حدث خطأ غير متوقع.";
-        console.error("CRITICAL: Sync failed with error:", err);
-        log("error", "فشل المزامنة.", error_message);
-
-        if (
-          error_message_raw.includes("failed to fetch") ||
-          error_message_raw.includes("abort") ||
-          error_message_raw.includes("lock") ||
-          error_message_raw.includes("network")
-        ) {
-          error_message =
-            "تعذر الاتصال بالخادم. يرجى التحقق من اتصالك بالإنترنت، أو التأكد من أن مشروع Supabase الخاص بك يعمل (غير متوقف).";
-        }
-
-        const isSchemaMismatch =
-          (error_message_raw.includes("column") &&
-            error_message_raw.includes("does not exist")) ||
-          (error_message_raw.includes("relation") &&
-            error_message_raw.includes("does not exist"));
-
-        if (isSchemaMismatch) {
-          set_status(
-            "uninitialized",
-            `هناك عدم تطابق في مخطط قاعدة البيانات: ${error_message}`,
-          );
-          return;
-        }
-        if (err.table) error_message = `[جدول: ${err.table}] ${error_message}`;
-        set_status("error", `فشل المزامنة: ${error_message}`);
+        log("info", "دورة مزامنة قيد التنفيذ حالياً، تم جدولة دورة متابعة فور انتهائها.");
+        return "skipped";
       }
+      if (mutexRes.error) {
+        sync_tracker_ref.current.cancelAll();
+        on_sync_cycle_finished_ref.current?.(true);
+        return handleSyncError(mutexRes.error, "انتهت مهلة المزامنة");
+      }
+      return mutexRes.result ?? "completed";
     },
     [is_online, is_auth_loading],
   );
+  manual_sync_ref.current = manual_sync;
 
-  const fetch_timeout_ref = React.useRef<NodeJS.Timeout | null>(null);
+  const push_local_changes = React.useCallback(
+    async (options?: {
+      reason?: string;
+      explicitDirtyOnly?: boolean;
+    }): Promise<SyncRunResult> => {
+      return manual_sync({
+        mode: "push",
+        explicitDirtyOnly: options?.explicitDirtyOnly ?? true,
+        reason: options?.reason || "رفع التعديلات المحلية",
+      });
+    },
+    [manual_sync],
+  );
 
-  const fetch_and_refresh = React.useCallback(async () => {
-    if (fetch_timeout_ref.current) {
-      clearTimeout(fetch_timeout_ref.current);
-    }
-
-    fetch_timeout_ref.current = setTimeout(async () => {
-      if (sync_status_ref.current === "syncing" || is_auth_loading) return;
-      const current_user = user_ref.current;
-      if (!is_online || !current_user) return;
-
-      set_status("syncing", "جاري تحديث البيانات...");
-
-      try {
-        // Fetch in parallel for better performance
-        const [remote_data_raw, remote_deletions] = await Promise.all([
-          fetch_data_from_supabase(
-            effective_user_id_ref.current || current_user.id,
-          ),
-          fetch_deletions_from_supabase(
-            effective_user_id_ref.current || current_user.id,
-          ),
-        ]);
-
-        let remote_flat_data_untyped =
-          transform_remote_to_local(remote_data_raw) as FlatData;
-        remote_flat_data_untyped = apply_deletions_to_local(
-          remote_flat_data_untyped,
-          remote_deletions,
-        );
-
-        const deleted_ids_sets = {
-          clients: new Set(deleted_ids_ref.current.clients),
-          cases: new Set(deleted_ids_ref.current.cases),
-          stages: new Set(deleted_ids_ref.current.stages),
-          sessions: new Set(deleted_ids_ref.current.sessions),
-          admin_tasks: new Set(deleted_ids_ref.current.admin_tasks),
-          appointments: new Set(deleted_ids_ref.current.appointments),
-          accounting_entries: new Set(deleted_ids_ref.current.accounting_entries),
-          invoices: new Set(deleted_ids_ref.current.invoices),
-          invoice_items: new Set(deleted_ids_ref.current.invoice_items),
-          assistants: new Set(deleted_ids_ref.current.assistants),
-          documents: new Set(deleted_ids_ref.current.documents),
-          profiles: new Set(deleted_ids_ref.current.profiles),
-          site_finances: new Set(deleted_ids_ref.current.site_finances),
-          voice_tasks: new Set(deleted_ids_ref.current.voice_tasks || []),
-          voice_task_recipients: new Set(deleted_ids_ref.current.voice_task_recipients || []),
-        };
-
-        const remote_flat_data: Partial<FlatData> = {};
-        for (const key of Object.keys(
-          remote_flat_data_untyped,
-        ) as (keyof FlatData)[]) {
-          const deleted_set = (deleted_ids_sets as any)[key];
-          if (deleted_set && deleted_set.size > 0) {
-            (remote_flat_data as any)[key] = (
-              (remote_flat_data_untyped as any)[key] || []
-            ).filter((item: any) => !deleted_set.has(getSyncItemId(item)));
-          } else {
-            (remote_flat_data as any)[key] = (remote_flat_data_untyped as any)[
-              key
-            ];
-          }
-        }
-
-        let local_flat_data = flatten_data(local_data_ref.current);
-        local_flat_data = apply_deletions_to_local(
-          local_flat_data,
-          remote_deletions,
-        );
-        await cleanup_local_files(remote_deletions);
-
-        const fresh_profile =
-          (remote_flat_data.profiles || []).find((p: any) => p.id === current_user.id) ||
-          (local_flat_data.profiles || []).find((p: any) => p.id === current_user.id);
-        const fresh_permissions = normalizePermissions(
-          fresh_profile?.permissions,
-          fresh_profile,
-        );
-        const office_owner_id =
-          fresh_profile?.lawyer_id || effective_user_id_ref.current || current_user.id;
-        const filtered_remote_flat_data = isAssistantProfile(fresh_profile)
-          ? !canAssistantAccessOffice(fresh_profile, fresh_permissions)
-            ? { profiles: fresh_profile ? [fresh_profile] : [] }
-            : enforceVisibilityOnFlatData(
-                remote_flat_data,
-                fresh_permissions,
-                fresh_profile,
-                office_owner_id,
-              )
-          : remote_flat_data;
-        if (isAssistantProfile(fresh_profile)) {
-          if (!canAssistantAccessOffice(fresh_profile, fresh_permissions)) {
-            const lockedData = construct_data(
-              { profiles: fresh_profile ? [fresh_profile] : [] },
-              office_owner_id,
-            );
-            setStoredLastSyncTime(current_user.id, Date.now());
-            on_data_synced_ref.current(lockedData);
-            set_status("synced");
-            return;
-          }
-          local_flat_data = enforceVisibilityOnFlatData(
-            local_flat_data,
-            fresh_permissions,
-            fresh_profile,
-            office_owner_id,
-          );
-        }
-
-        const remote_deletion_ids_set = new Set<string>();
-        (remote_deletions || []).forEach((d) => {
-          if (d.record_id) remote_deletion_ids_set.add(d.record_id);
+  const executePullRun = React.useCallback(
+    async (
+      hintedTables?: string[],
+      reason: string = "سحب التحديثات السحابية",
+      extras?: {
+        recordIdsByTable?: Record<string, string[]>;
+        deletionHints?: SyncDeletion[];
+      },
+    ): Promise<SyncRunResult> => {
+      if (
+        sync_tracker_ref.current.isRunning() ||
+        sync_status_ref.current === "syncing"
+      ) {
+        mergePendingFollowUp({
+          mode: "pull",
+          hintedTables,
+          recordIdsByTable: extras?.recordIdsByTable,
+          deletionHints: extras?.deletionHints,
+          reason,
         });
-
-        const merged_flat_data: Partial<FlatData> = {};
-        const storedLastSync = getStoredLastSyncTime(current_user.id);
-
-        const all_keys = Array.from(
-          new Set([
-            ...Object.keys(local_flat_data),
-            ...Object.keys(filtered_remote_flat_data),
-          ]),
-        ) as (keyof FlatData)[];
-
-        for (const key of all_keys) {
-          const remote_items = (filtered_remote_flat_data as any)[key] || [];
-          const local_items = (local_flat_data as any)[key] || [];
-
-          const merged_items = merge_for_refresh(
-            local_items,
-            remote_items,
-            key,
-            storedLastSync,
-            (deleted_ids_sets as any)[key],
-            remote_deletion_ids_set,
-          );
-          (merged_flat_data as any)[key] = merged_items;
-        }
-
-        const sanitized_merged_flat = isAssistantProfile(fresh_profile)
-          ? enforceVisibilityOnFlatData(
-              merged_flat_data as FlatData,
-              fresh_permissions,
-              fresh_profile,
-              office_owner_id,
-            )
-          : (merged_flat_data as FlatData);
-
-        const final_merged_data = construct_data(
-          sanitized_merged_flat,
-          office_owner_id,
-          deleted_ids_sets.assistants,
-        );
-        setStoredLastSyncTime(current_user.id, Date.now());
-        on_data_synced_ref.current(final_merged_data);
-        set_status("synced");
-      } catch (err: any) {
-        const error_message_raw = String(err.message || "").toLowerCase();
-        let error_message = err.message || "حدث خطأ غير متوقع.";
-        if (
-          error_message_raw.includes("failed to fetch") ||
-          error_message_raw.includes("abort") ||
-          error_message_raw.includes("lock") ||
-          error_message_raw.includes("network")
-        ) {
-          error_message =
-            "تعذر الاتصال بالخادم. يرجى التحقق من اتصالك بالإنترنت، أو التأكد من أن مشروع Supabase الخاص بك يعمل (غير متوقف).";
-        } else {
-          console.error("Fetch error:", err);
-        }
-        set_status("error", `فشل التحديث: ${error_message}`);
+        return "skipped";
       }
-    }, 500);
-  }, [is_online, is_auth_loading]);
+      if (is_auth_loading) return "skipped";
 
+      const has_pending_deletions_now = Object.values(
+        deleted_ids_ref.current || {},
+      ).some((arr: any) => Array.isArray(arr) && arr.length > 0);
+      if (
+        is_dirty_ref.current ||
+        hasDirtyRecordsInMap(dirty_records_ref?.current) ||
+        has_pending_deletions_now
+      ) {
+        // Local modifications waiting -> run bidirectional so local edits are preserved and pushed atomically
+        return manual_sync({
+          mode: "bidirectional",
+          recordIdsByTable: extras?.recordIdsByTable,
+          deletionHints: extras?.deletionHints,
+          reason: `${reason} مع وجود تعديلات محلية`,
+        });
+      }
 
-  return { manual_sync, fetch_and_refresh };
+      const current_user = user_ref.current;
+      if (!is_online || !current_user) return "skipped";
+
+      const officeOwnerId =
+        effective_user_id_ref.current || current_user.id;
+      const lockKey = `lawyer_sync_lock_${officeOwnerId}`;
+
+      const mutexRes = await globalSyncMutex.runExclusive(
+        lockKey,
+        async () => {
+          const runId = sync_tracker_ref.current.beginRun();
+          if (runId === null) return "skipped";
+
+          const cycleId = ++sync_cycle_counter_ref.current;
+          const refresh_start_mutation_version = mutation_version_ref?.current ?? 0;
+          let wasCancelled = false;
+
+          try {
+            const schemaOk = await ensureSchemaReadyForCycle(
+              current_user.id,
+              runId,
+              cycleId,
+              reason,
+            );
+            if (!sync_tracker_ref.current.isActiveRun(runId)) {
+              wasCancelled = true;
+              return "cancelled";
+            }
+            if (!schemaOk) return "error";
+
+            const outcome = await executeSmartSyncCycle(
+              {
+                user: current_user,
+                effectiveUserId: officeOwnerId,
+                localData: local_data_ref.current,
+                deletedIds: deleted_ids_ref.current,
+                excludedDocIds: excluded_doc_ids_ref.current,
+                dirtyRecordsByTable: dirty_records_ref?.current,
+                isDirty: is_dirty_ref.current,
+                isActiveRun: () => sync_tracker_ref.current.isActiveRun(runId),
+                onDataSynced: on_data_synced_ref.current,
+                onDeletionsSynced: on_deletions_synced_ref.current,
+                onDocumentsUploaded: on_documents_uploaded_ref.current,
+                onDirtyRecordsCleared: on_dirty_records_cleared_ref.current,
+                getLatestLocalData: () => local_data_ref.current,
+                getLatestDeletedIds: () => deleted_ids_ref.current,
+                hasMutatedSinceStart: () =>
+                  mutation_version_ref
+                    ? mutation_version_ref.current !== refresh_start_mutation_version
+                    : false,
+                log,
+                setStatus: set_status,
+              },
+              {
+                direction: "pull",
+                hintedTables,
+                recordIdsByTable: extras?.recordIdsByTable,
+                deletionHints: extras?.deletionHints,
+                cycleId,
+                reason,
+              },
+            );
+
+            if (outcome.result === "cancelled") {
+              wasCancelled = true;
+            }
+            return outcome.result;
+          } catch (err: any) {
+            if (!sync_tracker_ref.current.isActiveRun(runId)) {
+              wasCancelled = true;
+              return "cancelled";
+            }
+            return handleSyncError(err, "فشل التحديث");
+          } finally {
+            sync_tracker_ref.current.finishRun(runId);
+            on_sync_cycle_finished_ref.current?.(wasCancelled);
+            scheduleFollowUpIfNeeded(wasCancelled);
+          }
+        },
+        SYNC_CONFIG.SYNC_MUTEX_TIMEOUT_MS,
+        () => {
+          sync_tracker_ref.current.cancelAll();
+        },
+      );
+
+      if (!mutexRes.acquired) {
+        mergePendingFollowUp({
+          mode: "pull",
+          hintedTables,
+          recordIdsByTable: extras?.recordIdsByTable,
+          deletionHints: extras?.deletionHints,
+          reason,
+        });
+        return "skipped";
+      }
+      if (mutexRes.error) {
+        sync_tracker_ref.current.cancelAll();
+        on_sync_cycle_finished_ref.current?.(true);
+        return handleSyncError(mutexRes.error, "انتهت مهلة التحديث");
+      }
+      return mutexRes.result ?? "completed";
+    },
+    [is_online, is_auth_loading, manual_sync],
+  );
+  executePullRunRef.current = executePullRun;
+
+  const fetch_and_refresh = React.useCallback(
+    async (options?: PullSyncOptions): Promise<SyncRunResult> => {
+      if (options?.immediate) {
+        if (fetch_timeout_ref.current) {
+          clearTimeout(fetch_timeout_ref.current);
+          fetch_timeout_ref.current = null;
+        }
+        return executePullRun(
+          options.hintedTables,
+          options.reason || "سحب فوري من السحابة",
+          {
+            recordIdsByTable: options.recordIdsByTable,
+            deletionHints: options.deletionHints,
+          },
+        );
+      }
+
+      if (options?.hintedTables) {
+        options.hintedTables.forEach((t) =>
+          pending_followup_ref.current.hintedTables.add(t),
+        );
+      }
+      if (options?.recordIdsByTable) {
+        Object.entries(options.recordIdsByTable).forEach(([tbl, ids]) => {
+          if (!pending_followup_ref.current.recordIdsByTable[tbl]) {
+            pending_followup_ref.current.recordIdsByTable[tbl] = new Set();
+          }
+          ids.forEach((id) =>
+            pending_followup_ref.current.recordIdsByTable[tbl].add(id),
+          );
+        });
+      }
+      if (options?.deletionHints) {
+        options.deletionHints.forEach((d) => {
+          if (d.table_name && d.record_id) {
+            pending_followup_ref.current.deletionHints.set(
+              `${d.table_name}:${d.record_id}`,
+              d,
+            );
+          }
+        });
+      }
+
+      if (fetch_timeout_ref.current) {
+        clearTimeout(fetch_timeout_ref.current);
+        fetch_timeout_ref.current = null;
+      }
+
+      return new Promise((resolve) => {
+        fetch_timeout_ref.current = setTimeout(async () => {
+          fetch_timeout_ref.current = null;
+          const accumulatedTables = Array.from(
+            pending_followup_ref.current.hintedTables,
+          );
+          const accumulatedRecordIds: Record<string, string[]> = {};
+          Object.entries(
+            pending_followup_ref.current.recordIdsByTable,
+          ).forEach(([tbl, idSet]) => {
+            if (idSet.size > 0) accumulatedRecordIds[tbl] = Array.from(idSet);
+          });
+          const accumulatedDeletionHints = Array.from(
+            pending_followup_ref.current.deletionHints.values(),
+          );
+          pending_followup_ref.current.hintedTables.clear();
+          pending_followup_ref.current.recordIdsByTable = {};
+          pending_followup_ref.current.deletionHints.clear();
+
+          const res = await executePullRun(
+            accumulatedTables.length > 0 ? accumulatedTables : undefined,
+            options?.reason || "تحديث مجدول من السحابة",
+            {
+              recordIdsByTable:
+                Object.keys(accumulatedRecordIds).length > 0
+                  ? accumulatedRecordIds
+                  : undefined,
+              deletionHints:
+                accumulatedDeletionHints.length > 0
+                  ? accumulatedDeletionHints
+                  : undefined,
+            },
+          );
+          resolve(res);
+        }, SYNC_CONFIG.REALTIME_DEBOUNCE_MS);
+      });
+    },
+    [executePullRun],
+  );
+
+  return {
+    manual_sync,
+    push_local_changes,
+    pull_remote_changes: fetch_and_refresh,
+    fetch_and_refresh,
+    cancel_sync,
+    is_sync_running: () => sync_tracker_ref.current.isRunning(),
+  };
 };

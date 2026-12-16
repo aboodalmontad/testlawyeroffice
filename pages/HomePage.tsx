@@ -1011,7 +1011,14 @@ const HomePage: React.FC<HomePageProps> = ({
     newDate: Date,
     newReason: string,
   ) => {
-    postpone_session(sessionId, to_input_date_string(newDate), newReason);
+    const warning = postpone_session(
+      sessionId,
+      to_input_date_string(newDate),
+      newReason,
+    );
+    if (warning) {
+      showFeedback(warning, "warning");
+    }
   };
   const handle_update_session = (
     sessionId: string,

@@ -75,6 +75,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     unfiltered_data,
     is_update_available,
     manual_sync,
+    cancel_sync,
     sync_status,
   } = useData();
   const { showFeedback, confirm } = useFeedback();
@@ -87,7 +88,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const isSyncActive = is_syncing || sync_status === "syncing";
 
   const handle_admin_sync = async () => {
-    if (isSyncActive) return;
+    if (isSyncActive) {
+      cancel_sync();
+      set_is_syncing(false);
+      showFeedback("تم إيقاف المزامنة.", "warning");
+      return;
+    }
     if (!is_online) {
       showFeedback("لا يوجد اتصال بالإنترنت لإجراء المزامنة.", "warning");
       return;
@@ -95,8 +101,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     set_is_syncing(true);
     try {
       showFeedback("جاري مزامنة وتحديث كافة بيانات لوحة التحكم من السحابة...", "info");
-      await manual_sync({ force: true });
-      showFeedback("تمت مزامنة وتحديث جميع بيانات لوحة التحكم بنجاح.", "success");
+      const result = await manual_sync({ force: true });
+      if (result === "completed") {
+        showFeedback("تمت مزامنة وتحديث جميع بيانات لوحة التحكم بنجاح.", "success");
+      }
     } catch (error: any) {
       console.error("Admin sync failed:", error);
       showFeedback(`فشلت المزامنة: ${error?.message || "تعذر إكمال العملية"}`, "error");
@@ -332,9 +340,13 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="flex items-center gap-2">
               <button
                 onClick={handle_admin_sync}
-                disabled={isSyncActive || !is_online}
+                disabled={!is_online && !isSyncActive}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-95 rounded-lg sm:rounded-full shadow-sm transition-all disabled:opacity-50"
-                title="مزامنة وتحديث كافة بيانات لوحة التحكم من السحابة"
+                title={
+                  isSyncActive
+                    ? "اضغط لإيقاف المزامنة"
+                    : "مزامنة وتحديث كافة بيانات لوحة التحكم من السحابة"
+                }
               >
                 <ArrowPathIcon
                   className={`w-3.5 h-3.5 ${isSyncActive ? "animate-spin" : ""}`}

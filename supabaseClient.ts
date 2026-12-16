@@ -52,6 +52,19 @@ async function robustFetch(
   }
 
   const isAuthEndpoint = urlStr && urlStr.includes("/auth/v1/");
+  let requestAbortController: AbortController | null = null;
+  let requestTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  if (!fetchInit?.signal && typeof AbortController !== "undefined") {
+    requestAbortController = new AbortController();
+    fetchInit = {
+      ...(fetchInit || {}),
+      signal: requestAbortController.signal,
+    };
+    requestTimeoutId = setTimeout(() => {
+      requestAbortController?.abort();
+    }, 25000);
+  }
 
   try {
     const response = await fetch(fetchInput, fetchInit);
@@ -70,11 +83,16 @@ async function robustFetch(
 
     return response;
   } catch (error) {
+    if (requestTimeoutId) {
+      clearTimeout(requestTimeoutId);
+      requestTimeoutId = null;
+    }
     const message = String(error).toLowerCase();
     const isNetworkError =
       message.includes("failed to fetch") ||
       message.includes("network") ||
       message.includes("aborted") ||
+      message.includes("abort") ||
       message.includes("timeout") ||
       message.includes("connection");
 
@@ -89,6 +107,10 @@ async function robustFetch(
     }
 
     throw error;
+  } finally {
+    if (requestTimeoutId) {
+      clearTimeout(requestTimeoutId);
+    }
   }
 }
 

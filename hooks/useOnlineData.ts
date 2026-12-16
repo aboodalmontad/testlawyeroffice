@@ -22,6 +22,40 @@ import {
   isAssistantProfile,
   normalizePermissions,
 } from "../utils/visibilityControl";
+import {
+  calculateBackoffWithJitter,
+  canUseIncrementalCursorForTable,
+  computeSafeDeletionLookbackId,
+  computeSafeSinceIso,
+  deduplicateRecordsById,
+  deduplicateSyncDeletions,
+  globalLookupCache,
+  markTableUpdatedAtUnsupported,
+  SYNC_CONFIG,
+  SYNC_TABLE_CAPABILITIES,
+  SYNC_TABLE_SELECT_COLUMNS,
+  SyncCursorState,
+  SyncExecutionMode,
+} from "../utils/smartSync";
+
+export interface FetchDataOptions {
+  mode?: SyncExecutionMode;
+  cursor?: SyncCursorState | null;
+  tables?: string[];
+  recordIdsByTable?: Record<string, string[]>;
+  includeSyncDeletions?: boolean;
+  knownRequesterProfile?: Partial<Profile> | null;
+  supabaseClient?: any;
+  onTableFallback?: (table: string) => void;
+}
+
+export interface FetchDeletionsOptions {
+  mode?: SyncExecutionMode;
+  cursor?: SyncCursorState["deletions"] | null;
+  knownOfficeUserIds?: string[];
+  targetedRecordIds?: string[];
+  supabaseClient?: any;
+}
 
 export type FlatData = {
   clients: Omit<Client, "cases">[];
@@ -43,8 +77,24 @@ export type FlatData = {
   voice_task_recipients: any[];
 };
 
-export const check_supabase_schema = async () => {
-  const supabase = get_supabase_client();
+export interface DeleteSyncRecordResult {
+  table: string;
+  recordId: string;
+  success: boolean;
+  deleted: boolean;
+  logged: boolean;
+  alreadyDeleted?: boolean;
+  reason?: string;
+}
+
+export interface DeleteDataResult {
+  confirmedByTable: Partial<Record<keyof FlatData, string[]>>;
+  failedByTable: Partial<Record<keyof FlatData, Array<{ id: string; error: string }>>>;
+  results: DeleteSyncRecordResult[];
+}
+
+export const check_supabase_schema = async (supabaseClientOverride?: any) => {
+  const supabase = supabaseClientOverride || get_supabase_client();
   if (!supabase) {
     return {
       success: false,
@@ -132,9 +182,12 @@ export const check_supabase_schema = async () => {
 
 export const fetch_data_from_supabase = async (
   user_id?: string,
+  options?: FetchDataOptions,
 ): Promise<Partial<FlatData>> => {
-  const supabase = get_supabase_client();
+  const supabase = options?.supabaseClient || get_supabase_client();
   if (!supabase) throw new Error("Supabase client not available.");
+  const syncMode: SyncExecutionMode = options?.mode || "full";
+  const includeSyncDeletions = options?.includeSyncDeletions !== false;
 
   // 1. Determine if the REQUESTER is an admin or restricted assistant
   const {
@@ -146,11 +199,25 @@ export const fetch_data_from_supabase = async (
   let requesterProfile: any = null;
 
   if (currentUser) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("id, full_name, role, lawyer_id, permissions, is_approved, is_active")
-      .eq("id", currentUser.id)
-      .maybeSingle();
+    const cacheKey = `profile_${currentUser.id}`;
+    let profile: any =
+      syncMode === "incremental"
+        ? (options?.knownRequesterProfile &&
+          options.knownRequesterProfile.id === currentUser.id
+            ? options.knownRequesterProfile
+            : globalLookupCache.get(cacheKey, 60 * 1000))
+        : null;
+
+    if (!profile) {
+      const { data: fetchedProfile } = await supabase
+        .from("profiles")
+        .select(SYNC_TABLE_SELECT_COLUMNS.profiles || "id, full_name, role, lawyer_id, permissions, is_approved, is_active, updated_at")
+        .eq("id", currentUser.id)
+        .maybeSingle();
+      profile = fetchedProfile;
+      if (profile) globalLookupCache.set(cacheKey, profile);
+    }
+
     requesterProfile = profile;
     is_admin_user = profile?.role === "admin";
     lawyer_id = profile?.lawyer_id;
@@ -223,78 +290,125 @@ export const fetch_data_from_supabase = async (
 
   // For the query logic below, we'll use is_admin_user to mean "should fetch everything"
   const effective_is_admin = should_fetch_everything;
+  const fallbackSelectAllTables = new Set<string>();
 
-  const query = (table: string, all_user_ids?: string[]) => {
-    let q = supabase.from(table).select("*");
+  const query = (
+    table: string,
+    all_user_ids?: string[],
+    applyIncrementalFilter: boolean = true,
+  ) => {
+    const selectCols = fallbackSelectAllTables.has(table)
+      ? "*"
+      : SYNC_TABLE_SELECT_COLUMNS[table] || "*";
+    let q = supabase.from(table).select(selectCols);
 
-    if (table === "profiles" && is_admin_user) {
-      return q;
-    }
-
-    if (all_user_ids && all_user_ids.length > 0) {
-      // Specific user backup (including assistants if applicable)
-      if (
-        table !== "profiles" &&
-        table !== "assistants" &&
-        table !== "voice_tasks" &&
-        table !== "voice_task_recipients"
-      ) {
-        q = q.in("user_id", all_user_ids);
-      }
-      if (table === "assistants") {
-        q = q.in("user_id", all_user_ids);
-      }
-      if (table === "profiles") {
-        q = q.in("id", all_user_ids);
-      }
-      if (table === "voice_tasks") {
-        q = q.in("sender_id", all_user_ids);
-      }
-      if (table === "voice_task_recipients") {
-        q = q.in("recipient_id", all_user_ids);
-      }
-    } else if (!effective_is_admin) {
-      // Not admin and no user_id? Use passed user_id, or lawyer_id if available (for assistants), otherwise currentUser.id
-      const user_id_to_query = lawyer_id || user_id || currentUser?.id;
-      if (user_id_to_query) {
+    if (!(table === "profiles" && is_admin_user)) {
+      if (all_user_ids && all_user_ids.length > 0) {
         if (
           table !== "profiles" &&
           table !== "assistants" &&
           table !== "voice_tasks" &&
           table !== "voice_task_recipients"
         ) {
-          q = q.eq("user_id", user_id_to_query);
+          q = q.in("user_id", all_user_ids);
         }
         if (table === "assistants") {
-          q = q.eq("user_id", user_id_to_query);
+          q = q.in("user_id", all_user_ids);
         }
         if (table === "profiles") {
-          q = q.or(
-            `id.eq.${user_id_to_query},lawyer_id.eq.${user_id_to_query}`,
-          );
+          q = q.in("id", all_user_ids);
         }
         if (table === "voice_tasks") {
-          q = q.eq("sender_id", user_id_to_query);
+          q = q.in("sender_id", all_user_ids);
         }
         if (table === "voice_task_recipients") {
-          q = q.eq("recipient_id", user_id_to_query);
+          q = q.in("recipient_id", all_user_ids);
+        }
+      } else if (!effective_is_admin) {
+        const user_id_to_query = lawyer_id || user_id || currentUser?.id;
+        if (user_id_to_query) {
+          if (
+            table !== "profiles" &&
+            table !== "assistants" &&
+            table !== "voice_tasks" &&
+            table !== "voice_task_recipients"
+          ) {
+            q = q.eq("user_id", user_id_to_query);
+          }
+          if (table === "assistants") {
+            q = q.eq("user_id", user_id_to_query);
+          }
+          if (table === "profiles") {
+            q = q.or(
+              `id.eq.${user_id_to_query},lawyer_id.eq.${user_id_to_query}`,
+            );
+          }
+          if (table === "voice_tasks") {
+            q = q.eq("sender_id", user_id_to_query);
+          }
+          if (table === "voice_task_recipients") {
+            q = q.eq("recipient_id", user_id_to_query);
+          }
+        }
+        if (
+          enforceAssistantScope &&
+          requesterVisibility.isManagerRestricted &&
+          (table === "admin_tasks" || table === "sessions")
+        ) {
+          q = q
+            .not("assignee", "is", null)
+            .neq("assignee", "بدون تخصيص")
+            .neq("assignee", "الجميع");
         }
       }
-      if (
-        enforceAssistantScope &&
-        requesterVisibility.isManagerRestricted &&
-        (table === "admin_tasks" || table === "sessions")
-      ) {
-        q = q
-          .not("assignee", "is", null)
-          .neq("assignee", "بدون تخصيص")
-          .neq("assignee", "الجميع");
+    }
+
+    const cap = SYNC_TABLE_CAPABILITIES[table];
+    const targetedIds = options?.recordIdsByTable?.[table];
+    const hasTargetedIds =
+      Array.isArray(targetedIds) &&
+      targetedIds.length > 0 &&
+      targetedIds.length <= 100 &&
+      Boolean(cap?.idField);
+
+    if (hasTargetedIds && cap?.idField) {
+      q = q.in(cap.idField, targetedIds);
+    } else if (
+      applyIncrementalFilter &&
+      syncMode === "incremental" &&
+      canUseIncrementalCursorForTable(table)
+    ) {
+      const tableCursor = options?.cursor?.tables?.[table];
+      if (tableCursor?.updatedAt && cap?.updatedAtField) {
+        const safeSince = computeSafeSinceIso(
+          tableCursor.updatedAt,
+          SYNC_CONFIG.SAFETY_OVERLAP_MS,
+        );
+        q = q.gte(cap.updatedAtField, safeSince || tableCursor.updatedAt);
       }
     }
+
+    if (cap?.updatedAtField && canUseIncrementalCursorForTable(table)) {
+      q = q.order(cap.updatedAtField, { ascending: true });
+    }
+    if (cap?.idField) {
+      q = q.order(cap.idField, { ascending: true });
+    }
+
     return q;
   };
 
   const fetch_table = async (table: string, all_user_ids?: string[]) => {
+    if (
+      options?.tables &&
+      options.tables.length > 0 &&
+      !options.tables.includes(table)
+    ) {
+      return [];
+    }
+    if (table === "site_finances" && !effective_is_admin) {
+      return [];
+    }
     if (enforceAssistantScope) {
       if (table === "clients" && !requesterVisibility.canViewClients) return [];
       if ((table === "cases" || table === "stages") && !requesterVisibility.canViewCases) {
@@ -317,10 +431,9 @@ export const fetch_data_from_supabase = async (
     }
     let all_data: any[] = [];
     let from = 0;
-    const PAGE_SIZE = 1000;
+    const PAGE_SIZE = SYNC_CONFIG.DEFAULT_PAGE_SIZE;
     let has_more = true;
-
-    console.log(`Starting fetch for table: ${table}...`);
+    let useIncrementalFilter = syncMode === "incremental";
 
     while (has_more) {
       let table_attempt = 0;
@@ -329,10 +442,11 @@ export const fetch_data_from_supabase = async (
 
       while (table_attempt < table_max_retries) {
         try {
-          const res = await query(table, all_user_ids).range(
-            from,
-            from + PAGE_SIZE - 1,
-          );
+          const res = await query(
+            table,
+            all_user_ids,
+            useIncrementalFilter,
+          ).range(from, from + PAGE_SIZE - 1);
           if (res.error) throw res.error;
           chunk = res.data || [];
           break;
@@ -340,14 +454,41 @@ export const fetch_data_from_supabase = async (
           const message = String(err.message || "").toLowerCase();
           const is_missing_table_error =
             err.code === "42P01" ||
-            (message.includes("relation") && message.includes("does not exist")) ||
-            message.includes("does not exist");
+            (message.includes("relation") && message.includes("does not exist"));
 
           if (is_missing_table_error) {
             console.warn(
-              `Table "${table}" does not exist in Supabase database. Gracefully skipping and returning empty array.`
+              `Table "${table}" does not exist in Supabase database. Gracefully skipping and returning empty array.`,
             );
             return [];
+          }
+
+          const is_missing_updated_at_error =
+            (err.code === "42703" ||
+              err.code === "PGRST204" ||
+              message.includes("column") ||
+              message.includes("does not exist")) &&
+            message.includes("updated_at");
+
+          if (is_missing_updated_at_error && canUseIncrementalCursorForTable(table)) {
+            console.warn(
+              `Table "${table}" does not support updated_at cursor on this DB. Falling back cleanly to unfiltered fetch.`,
+            );
+            markTableUpdatedAtUnsupported(table);
+            options?.onTableFallback?.(table);
+            useIncrementalFilter = false;
+            from = 0;
+            all_data = [];
+            continue;
+          }
+
+          const is_missing_column_error =
+            err.code === "42703" ||
+            err.code === "PGRST204" ||
+            (message.includes("column") && message.includes("does not exist"));
+          if (is_missing_column_error && !fallbackSelectAllTables.has(table)) {
+            fallbackSelectAllTables.add(table);
+            continue;
           }
 
           table_attempt++;
@@ -362,21 +503,16 @@ export const fetch_data_from_supabase = async (
               `Fetch table ${table} attempt ${table_attempt} failed: ${message}. Retrying...`,
             );
             await new Promise((resolve) =>
-              setTimeout(resolve, 300 * table_attempt + Math.random() * 300),
+              setTimeout(resolve, calculateBackoffWithJitter(table_attempt)),
             );
             continue;
           }
-          console.warn(
-            `Non-retryable or permanent error fetching table "${table}": ${message}. Gracefully skipping to prevent sync crash.`
-          );
-          return [];
+          // Abort sync cycle rather than advancing cursors when a table fetch fails
+          throw err;
         }
       }
 
       all_data = [...all_data, ...chunk];
-      console.log(
-        `Fetched ${chunk.length} records from ${table} (Total: ${all_data.length})`,
-      );
 
       if (chunk.length < PAGE_SIZE) {
         has_more = false;
@@ -386,14 +522,12 @@ export const fetch_data_from_supabase = async (
     }
 
     if (all_data.length === 0 && from > 0) {
-      // This case should be handled by the throw inside the loop,
-      // but as a safety check:
       throw new Error(
         `Failed to fetch data from ${table} after multiple attempts.`,
       );
     }
 
-    return all_data;
+    return deduplicateRecordsById(table, all_data);
   };
 
   const max_retries = 2;
@@ -401,26 +535,25 @@ export const fetch_data_from_supabase = async (
 
   while (attempt < max_retries) {
     try {
-      // Ensure session is fresh before parallel calls to avoid lock stealing
-      await supabase.auth.getSession();
-
-      // Determine all relevant user IDs if a specific user_id is provided
+      // Determine all relevant user IDs if a specific user_id backup is requested
       let all_user_ids: string[] | undefined = undefined;
       let all_profile_ids: string[] | undefined = undefined;
-      if (user_id && !should_fetch_everything) {
+      if (user_id && !should_fetch_everything && is_admin_user) {
         const { data: assistants } = await supabase
           .from("profiles")
           .select("id")
           .eq("lawyer_id", user_id);
-        all_user_ids = [user_id, ...(assistants?.map((a) => a.id) || [])];
+        all_user_ids = [user_id, ...(assistants?.map((a: any) => a.id) || [])];
         all_profile_ids = [...all_user_ids];
         if (currentUser?.id && !all_profile_ids.includes(currentUser.id)) {
           all_profile_ids.push(currentUser.id);
         }
       }
 
-      // Helper to fetch tables in small controlled batches (2 at a time) to prevent mobile/Android socket exhaustion
-      const run_in_batches = async <T>(tasks: (() => Promise<T>)[], batch_size = 2): Promise<T[]> => {
+      const run_in_batches = async <T>(
+        tasks: (() => Promise<T>)[],
+        batch_size: number = SYNC_CONFIG.INCREMENTAL_BATCH_SIZE,
+      ): Promise<T[]> => {
         const results: T[] = [];
         for (let i = 0; i < tasks.length; i += batch_size) {
           const batch = tasks.slice(i, i + batch_size);
@@ -430,7 +563,11 @@ export const fetch_data_from_supabase = async (
         return results;
       };
 
-      // Fetch tables in batches to maximize reliability on Android mobile devices
+      const batchSize =
+        syncMode === "incremental"
+          ? SYNC_CONFIG.INCREMENTAL_BATCH_SIZE
+          : 5;
+
       const [
         clients,
         admin_tasks,
@@ -447,64 +584,31 @@ export const fetch_data_from_supabase = async (
         sync_deletions,
         voice_tasks,
         voice_task_recipients,
-      ] = await run_in_batches([
-        () => fetch_table("clients", all_user_ids),
-        () => fetch_table("admin_tasks", all_user_ids),
-        () => fetch_table("appointments", all_user_ids),
-        () => fetch_table("accounting_entries", all_user_ids),
-        () => fetch_table("assistants", all_user_ids),
-        () => fetch_table("invoices", all_user_ids),
-        () => fetch_table("cases", all_user_ids),
-        () => fetch_table("stages", all_user_ids),
-        () => fetch_table("sessions", all_user_ids),
-        () => fetch_table("invoice_items", all_user_ids),
-        () => fetch_table("case_documents", all_user_ids),
-        () => fetch_table("site_finances", all_user_ids),
-        () => fetch_table("sync_deletions", all_user_ids),
-        () => fetch_table("voice_tasks", all_user_ids),
-        () => fetch_table("voice_task_recipients", all_user_ids),
-      ], 5);
-
-      // Profiles logic: If admin and no specific user request, fetch all.
-      let profiles;
-      if (all_profile_ids) {
-        profiles = await fetch_table("profiles", all_profile_ids);
-      } else if (should_fetch_everything) {
-        profiles = await fetch_table("profiles");
-      } else if (currentUser?.id) {
-        let p_attempt = 0;
-        const target_id = user_id || currentUser.id;
-        while (p_attempt < 3) {
-          try {
-            const res = await supabase
-              .from("profiles")
-              .select("*")
-              .or(`id.eq.${target_id},lawyer_id.eq.${target_id}`);
-            if (res.error) {
-              const fallbackRes = await supabase
-                .from("profiles")
-                .select("*")
-                .eq("id", target_id);
-              if (fallbackRes.error) throw fallbackRes.error;
-              profiles = fallbackRes.data || [];
-            } else {
-              profiles = res.data || [];
-            }
-            break;
-          } catch (err: any) {
-            p_attempt++;
-            if (p_attempt < 3) {
-              await new Promise((resolve) =>
-                setTimeout(resolve, 300 * p_attempt),
-              );
-              continue;
-            }
-            throw err;
-          }
-        }
-      } else {
-        profiles = await fetch_table("profiles");
-      }
+        profiles,
+      ] = await run_in_batches(
+        [
+          () => fetch_table("clients", all_user_ids),
+          () => fetch_table("admin_tasks", all_user_ids),
+          () => fetch_table("appointments", all_user_ids),
+          () => fetch_table("accounting_entries", all_user_ids),
+          () => fetch_table("assistants", all_user_ids),
+          () => fetch_table("invoices", all_user_ids),
+          () => fetch_table("cases", all_user_ids),
+          () => fetch_table("stages", all_user_ids),
+          () => fetch_table("sessions", all_user_ids),
+          () => fetch_table("invoice_items", all_user_ids),
+          () => fetch_table("case_documents", all_user_ids),
+          () => fetch_table("site_finances", all_user_ids),
+          () =>
+            includeSyncDeletions && syncMode === "full"
+              ? fetch_table("sync_deletions", all_user_ids)
+              : Promise.resolve([]),
+          () => fetch_table("voice_tasks", all_user_ids),
+          () => fetch_table("voice_task_recipients", all_user_ids),
+          () => fetch_table("profiles", all_profile_ids),
+        ],
+        batchSize,
+      );
 
       const rawPayload = {
         clients,
@@ -526,11 +630,27 @@ export const fetch_data_from_supabase = async (
       };
 
       if (enforceAssistantScope) {
-        const officeOwnerId = lawyer_id || currentUser?.id;
+        const freshProfileFromBatch = (profiles || []).find(
+          (p: any) => p.id === currentUser?.id,
+        );
+        const effectiveRequesterProfile =
+          freshProfileFromBatch || requesterProfile;
+        const effectiveRequesterPermissions = effectiveRequesterProfile
+          ? normalizePermissions(
+              effectiveRequesterProfile.permissions,
+              effectiveRequesterProfile,
+            )
+          : requesterPermissions;
+        if (freshProfileFromBatch && currentUser) {
+          globalLookupCache.set(`profile_${currentUser.id}`, freshProfileFromBatch);
+        }
+
+        const officeOwnerId =
+          effectiveRequesterProfile?.lawyer_id || lawyer_id || currentUser?.id;
         return enforceVisibilityOnFlatData(
           rawPayload,
-          requesterPermissions,
-          requesterProfile,
+          effectiveRequesterPermissions,
+          effectiveRequesterProfile,
           officeOwnerId,
         );
       }
@@ -566,9 +686,11 @@ export const fetch_data_from_supabase = async (
 
 export const fetch_deletions_from_supabase = async (
   user_id?: string,
+  options?: FetchDeletionsOptions,
 ): Promise<SyncDeletion[]> => {
-  const supabase = get_supabase_client();
+  const supabase = options?.supabaseClient || get_supabase_client();
   if (!supabase) return [];
+  const syncMode: SyncExecutionMode = options?.mode || "full";
   const thirty_days_ago = new Date(
     Date.now() - 30 * 24 * 60 * 60 * 1000,
   ).toISOString();
@@ -578,8 +700,10 @@ export const fetch_deletions_from_supabase = async (
 
   while (attempt < max_retries) {
     try {
-      let target_user_ids: string[] = [];
-      if (user_id) {
+      let target_user_ids: string[] = options?.knownOfficeUserIds
+        ? [...options.knownOfficeUserIds]
+        : [];
+      if (target_user_ids.length === 0 && user_id) {
         target_user_ids.push(user_id);
         const { data: profile } = await supabase
           .from("profiles")
@@ -595,86 +719,254 @@ export const fetch_deletions_from_supabase = async (
           .select("id")
           .eq("lawyer_id", lawyer_id);
         if (assistants) {
-          assistants.forEach((a) => {
+          assistants.forEach((a: any) => {
             if (!target_user_ids.includes(a.id)) target_user_ids.push(a.id);
           });
         }
       }
 
-      let query = supabase.from("sync_deletions").select("*");
-      if (target_user_ids.length > 0) {
-        const filterStr =
-          target_user_ids.map((id) => `user_id.eq.${id}`).join(",") +
-          ",user_id.is.null";
-        query = query.or(filterStr);
-      }
-      const { data, error } = await query
-        .gte("deleted_at", thirty_days_ago)
-        .order("deleted_at", { ascending: false })
-        .limit(20000);
+      const PAGE_SIZE = SYNC_CONFIG.DEFAULT_PAGE_SIZE;
+      let all_deletions: SyncDeletion[] = [];
+      let from = 0;
+      let has_more = true;
 
-      if (error) {
-        // Fallback query if gte fails on column type
-        const fallback = await supabase
-          .from("sync_deletions")
-          .select("*")
-          .order("id", { ascending: false })
-          .limit(10000);
-        if (!fallback.error && fallback.data) {
-          return fallback.data;
+      while (has_more) {
+        const delCols = SYNC_TABLE_SELECT_COLUMNS.sync_deletions || "*";
+        let query = supabase.from("sync_deletions").select(delCols);
+        if (target_user_ids.length > 0) {
+          const filterStr =
+            target_user_ids.map((id) => `user_id.eq.${id}`).join(",") +
+            ",user_id.is.null";
+          query = query.or(filterStr);
         }
-        const message = String(error.message || "").toLowerCase();
-        if (
-          message.includes("abort") ||
-          message.includes("lock") ||
-          message.includes("failed to fetch")
-        ) {
-          if (attempt < max_retries - 1) {
-            attempt++;
-            await new Promise((resolve) =>
-              setTimeout(resolve, 500 * attempt + Math.random() * 500),
+
+        const safeLookbackId =
+          syncMode === "incremental"
+            ? computeSafeDeletionLookbackId(
+                options?.cursor?.lastDeletionRowId,
+                SYNC_CONFIG.DELETION_ID_LOOKBACK,
+              )
+            : null;
+        const safeSinceDel =
+          syncMode === "incremental"
+            ? computeSafeSinceIso(
+                options?.cursor?.lastDeletedAt,
+                SYNC_CONFIG.DELETION_SAFETY_OVERLAP_MS,
+              )
+            : null;
+
+        const targetedDeletionIds = options?.targetedRecordIds;
+        const hasTargetedDeletionIds =
+          Array.isArray(targetedDeletionIds) &&
+          targetedDeletionIds.length > 0 &&
+          targetedDeletionIds.length <= 100;
+
+        if (hasTargetedDeletionIds) {
+          query = query
+            .in("record_id", targetedDeletionIds)
+            .order("id", { ascending: true });
+        } else if (syncMode === "incremental" && (safeLookbackId !== null || safeSinceDel)) {
+          if (safeLookbackId !== null && safeSinceDel) {
+            query = query.or(
+              `id.gt.${safeLookbackId},deleted_at.gte.${safeSinceDel}`,
             );
-            continue;
+          } else if (safeLookbackId !== null) {
+            query = query.gt("id", safeLookbackId);
+          } else if (safeSinceDel) {
+            query = query.gte("deleted_at", safeSinceDel);
           }
+          query = query.order("id", { ascending: true });
+        } else {
+          query = query
+            .gte("deleted_at", thirty_days_ago)
+            .order("id", { ascending: true });
         }
-        console.warn("Fetch deletions error (non-fatal):", error.message);
-        return [];
+
+        const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
+        if (error) {
+          const message = String(error.message || "").toLowerCase();
+          const is_missing_table_error =
+            error.code === "42P01" ||
+            (message.includes("relation") && message.includes("does not exist"));
+          if (is_missing_table_error) {
+            console.warn("sync_deletions table does not exist; skipping.");
+            return [];
+          }
+          throw error;
+        }
+        const chunk = (data || []) as SyncDeletion[];
+        all_deletions = [...all_deletions, ...chunk];
+        if (chunk.length < PAGE_SIZE) {
+          has_more = false;
+        } else {
+          from += PAGE_SIZE;
+        }
       }
-      return data || [];
+      return deduplicateSyncDeletions(all_deletions);
     } catch (err: any) {
       const message = String(err.message || "").toLowerCase();
       if (
+        err?.code === "42P01" ||
+        (message.includes("relation") && message.includes("does not exist"))
+      ) {
+        return [];
+      }
+      if (
         (message.includes("abort") ||
           message.includes("lock") ||
-          message.includes("failed to fetch")) &&
+          message.includes("failed to fetch") ||
+          message.includes("network")) &&
         attempt < max_retries - 1
       ) {
         attempt++;
         await new Promise((resolve) =>
-          setTimeout(resolve, 500 * attempt + Math.random() * 500),
+          setTimeout(resolve, calculateBackoffWithJitter(attempt)),
         );
         continue;
       }
-      console.warn("Fetch deletions failed (non-fatal):", err);
-      return [];
+      throw err;
     }
   }
-  return [];
+  throw new Error("فشل جلب سجل المحذوفات من السحابة بعد عدة محاولات.");
+};
+
+export const isMissingRpcFunctionError = (
+  err: any,
+  fnName = "atomic_delete_sync_record",
+): boolean => {
+  if (!err) return false;
+  const code = String(err.code || "").toUpperCase();
+  const message = String(err.message || "").toLowerCase();
+  const details = String(err.details || "").toLowerCase();
+  const hint = String(err.hint || "").toLowerCase();
+  const combined = `${message} ${details} ${hint}`;
+  const fnLower = fnName.toLowerCase();
+
+  if (code === "PGRST202" || code === "42883") {
+    return true;
+  }
+  return (
+    combined.includes(fnLower) &&
+    (combined.includes("could not find the function") ||
+      combined.includes("schema cache") ||
+      combined.includes("does not exist") ||
+      combined.includes("not found"))
+  );
+};
+
+const OFFICE_USER_ID_DELETE_TABLES = new Set<keyof FlatData>([
+  "clients",
+  "cases",
+  "stages",
+  "sessions",
+  "admin_tasks",
+  "appointments",
+  "accounting_entries",
+  "invoices",
+  "invoice_items",
+  "case_documents",
+  "assistants",
+]);
+
+const executeLegacyTableDelete = async (
+  supabase: any,
+  table: keyof FlatData,
+  primaryKeyColumn: string,
+  recordId: string,
+  officeUserId: string,
+): Promise<{ deleted: boolean; logged: boolean }> => {
+  let deleteQuery = supabase
+    .from(table)
+    .delete()
+    .eq(primaryKeyColumn, recordId);
+  if (officeUserId && OFFICE_USER_ID_DELETE_TABLES.has(table)) {
+    deleteQuery = deleteQuery.eq("user_id", officeUserId);
+  }
+  const { error: delError } = await deleteQuery;
+  if (delError) {
+    throw delError;
+  }
+
+  let logged = false;
+  if (table !== "profiles" && officeUserId) {
+    try {
+      const { data: existingTombstone, error: selectTombErr } = await supabase
+        .from("sync_deletions")
+        .select("id")
+        .eq("table_name", table)
+        .eq("record_id", recordId)
+        .eq("user_id", officeUserId)
+        .limit(1)
+        .maybeSingle();
+
+      if (!selectTombErr && existingTombstone) {
+        logged = true;
+      } else {
+        const { error: insertTombErr } = await supabase
+          .from("sync_deletions")
+          .insert({
+            table_name: table,
+            record_id: recordId,
+            user_id: officeUserId,
+            deleted_at: new Date().toISOString(),
+          });
+        if (!insertTombErr) {
+          logged = true;
+        } else {
+          const tombCode = String(insertTombErr?.code || "").toUpperCase();
+          const tombMsg = String(insertTombErr?.message || "").toLowerCase();
+          const isIgnorable =
+            tombCode === "42P01" ||
+            tombCode === "PGRST205" ||
+            tombCode === "23505" ||
+            (tombMsg.includes("relation") && tombMsg.includes("does not exist")) ||
+            tombMsg.includes("duplicate");
+          if (!isIgnorable) {
+            console.warn(
+              `Legacy sync_deletions tombstone warning for ${table}:${recordId}:`,
+              insertTombErr,
+            );
+          }
+        }
+      }
+    } catch (tombErr) {
+      console.warn(
+        `Legacy sync_deletions tombstone check skipped for ${table}:${recordId}:`,
+        tombErr,
+      );
+    }
+  }
+
+  return { deleted: true, logged };
 };
 
 export const delete_data_from_supabase = async (
   deletions: Partial<FlatData>,
   user: User,
   effective_user_id?: string,
-) => {
-  const supabase = get_supabase_client();
+  options?: { supabaseClient?: any; knownRequesterProfile?: any },
+): Promise<DeleteDataResult> => {
+  const supabase = options?.supabaseClient || get_supabase_client();
   if (!supabase) throw new Error("Supabase client not available.");
+  const hasRpcSupport = typeof supabase.rpc === "function";
+  if (!hasRpcSupport && typeof supabase.from !== "function") {
+    throw new Error("Supabase client does not support RPC or query execution.");
+  }
+  let useLegacyFallback = !hasRpcSupport;
+  let loggedFallbackNotice = false;
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id, full_name, role, lawyer_id, permissions, is_approved, is_active")
-    .eq("id", user.id)
-    .maybeSingle();
+  let profile: any =
+    options?.knownRequesterProfile && options.knownRequesterProfile.id === user.id
+      ? options.knownRequesterProfile
+      : null;
+  if (!profile) {
+    const { data: fetchedProfile } = await supabase
+      .from("profiles")
+      .select("id, full_name, role, lawyer_id, permissions, is_approved, is_active")
+      .eq("id", user.id)
+      .maybeSingle();
+    profile = fetchedProfile;
+  }
 
   const is_admin_user = profile?.role === "admin";
   if (!is_admin_user && effective_user_id) {
@@ -714,112 +1006,261 @@ export const delete_data_from_supabase = async (
       ? effective_user_id
       : profile?.lawyer_id || user.id;
 
+  const confirmedByTable: Partial<Record<keyof FlatData, string[]>> = {};
+  const failedByTable: Partial<Record<keyof FlatData, Array<{ id: string; error: string }>>> = {};
+  const results: DeleteSyncRecordResult[] = [];
+  let firstError: any = null;
+
+  const isAssistantTableDeleteAllowed = (table: keyof FlatData): boolean => {
+    if (!isAssistant) return true;
+    switch (table) {
+      case "admin_tasks":
+        return Boolean(requesterPerms.can_delete_admin_task);
+      case "sessions":
+        return Boolean(requesterPerms.can_delete_session);
+      case "clients":
+        return Boolean(requesterPerms.can_delete_client);
+      case "cases":
+      case "stages":
+        return Boolean(requesterPerms.can_delete_case && requesterPerms.can_view_clients);
+      case "case_documents":
+        return Boolean(requesterPerms.can_delete_document);
+      case "accounting_entries":
+        return Boolean(requesterPerms.can_delete_financial_entry);
+      case "invoices":
+      case "invoice_items":
+        return Boolean(requesterPerms.can_manage_invoices);
+      case "appointments":
+        return Boolean(requesterPerms.can_view_agenda);
+      case "voice_tasks":
+      case "voice_task_recipients":
+        return true;
+      case "assistants":
+      case "site_finances":
+      case "profiles":
+      default:
+        return false;
+    }
+  };
+
   for (const table of deletion_order) {
     const items_to_delete = (deletions as any)[table];
-    if (items_to_delete && items_to_delete.length > 0) {
-      if (isAssistant) {
-        if (table === "admin_tasks" && !requesterPerms.can_delete_admin_task) continue;
-        if (table === "sessions" && !requesterPerms.can_delete_session) continue;
-        if (table === "clients" && !requesterPerms.can_delete_client) continue;
-        if (table === "cases" && !requesterPerms.can_delete_case) continue;
-      }
+    if (!items_to_delete || items_to_delete.length === 0) continue;
 
-      const primary_key_column = table === "assistants" ? "name" : "id";
-      const filtered_items_to_delete =
-        isAssistant &&
-        (table === "admin_tasks" || table === "sessions") &&
-        requesterPerms.only_assigned_tasks_and_sessions
-          ? items_to_delete.filter((item: any) =>
-              canAccessSpecificRecord({
-                table: table as "admin_tasks" | "sessions",
-                record: item,
-                permissions: requesterPerms,
-                profile,
-                expectedOfficeOwnerId: user_id_to_use,
-              }),
-            )
-          : items_to_delete;
+    if (!isAssistantTableDeleteAllowed(table)) {
+      const msg = `ليس لديك صلاحية حذف سجلات جدول ${table}.`;
+      failedByTable[table] = items_to_delete.map((it: any) => ({
+        id: String(it?.[table === "assistants" ? "name" : "id"] ?? ""),
+        error: msg,
+      }));
+      if (!firstError) firstError = new Error(msg);
+      continue;
+    }
 
-      if (filtered_items_to_delete.length === 0) continue;
-      const ids = filtered_items_to_delete.map((i: any) => i[primary_key_column]);
+    const primary_key_column = table === "assistants" ? "name" : "id";
+    const filtered_items_to_delete =
+      isAssistant &&
+      (table === "admin_tasks" || table === "sessions") &&
+      requesterPerms.only_assigned_tasks_and_sessions
+        ? items_to_delete.filter((item: any) => {
+            // If assignee metadata is unavailable on tombstone ID only, delegate check to SQL RPC
+            if (item?.assignee === undefined && item?.assignee_id === undefined) {
+              return true;
+            }
+            return canAccessSpecificRecord({
+              table: table as "admin_tasks" | "sessions",
+              record: item,
+              permissions: requesterPerms,
+              profile,
+              expectedOfficeOwnerId: user_id_to_use,
+            });
+          })
+        : items_to_delete;
 
+    if (filtered_items_to_delete.length === 0) continue;
+    const ids: string[] = Array.from(
+      new Set<string>(
+        filtered_items_to_delete
+          .map((i: any) => String(i?.[primary_key_column] ?? "").trim())
+          .filter(Boolean),
+      ),
+    );
+
+    for (const recordId of ids) {
       let attempt = 0;
+      let recordSucceeded = false;
+      let lastRecordErr: any = null;
+
       while (attempt < max_retries) {
         try {
-          if (table !== "profiles") {
-            const now = new Date().toISOString();
-            const deletions_log: any[] = ids.map((id: string) => ({
-              table_name: table,
-              record_id: id,
-              user_id: user_id_to_use,
-              deleted_at: now,
-            }));
-            if (user?.id && user.id !== user_id_to_use) {
-              ids.forEach((id: string) => {
-                deletions_log.push({
-                  table_name: table,
-                  record_id: id,
-                  user_id: user.id,
-                  deleted_at: now,
-                });
-              });
-            }
-            const { error: log_error } = await supabase
-              .from("sync_deletions")
-              .insert(deletions_log);
-            if (log_error) {
-              console.warn(`[SyncDeletions Log] Non-fatal log warning for ${table}:`, log_error.message);
-            }
-          }
-          let delQuery = supabase
-            .from(table)
-            .delete()
-            .in(primary_key_column, ids);
-          if (
-            !is_admin_user &&
-            table !== "profiles" &&
-            table !== "voice_tasks" &&
-            table !== "voice_task_recipients"
-          ) {
-            delQuery = delQuery.eq("user_id", user_id_to_use);
-          }
-          const { error } = await delQuery;
-          if (error) throw error;
-          break; // Success
-        } catch (err: any) {
-          const message = String(err.message || "").toLowerCase();
-          const is_missing_table_error =
-            err.code === "42P01" ||
-            (message.includes("relation") && message.includes("does not exist")) ||
-            message.includes("does not exist");
-
-          if (is_missing_table_error) {
-            console.warn(
-              `Table "${table}" does not exist in Supabase database during deletion. Gracefully skipping.`
+          if (!useLegacyFallback) {
+            const { data: rpcData, error: rpcError } = await supabase.rpc(
+              "atomic_delete_sync_record",
+              {
+                p_table_name: table,
+                p_record_id: recordId,
+                p_user_id: user_id_to_use,
+              },
             );
-            break; // Stop attempting for this table and skip gracefully
+
+            if (rpcError) {
+              if (isMissingRpcFunctionError(rpcError, "atomic_delete_sync_record")) {
+                useLegacyFallback = true;
+                if (!loggedFallbackNotice) {
+                  loggedFallbackNotice = true;
+                  console.warn(
+                    "atomic_delete_sync_record RPC not found in schema cache; falling back to direct table delete + sync_deletions.",
+                    rpcError,
+                  );
+                }
+              } else {
+                throw rpcError;
+              }
+            } else {
+              const parsedSuccess =
+                rpcData === true ||
+                (rpcData && typeof rpcData === "object" && rpcData.success === true);
+
+              if (!parsedSuccess) {
+                const reason =
+                  rpcData && typeof rpcData === "object" && rpcData.reason
+                    ? String(rpcData.reason)
+                    : `atomic_delete_sync_record returned failure for ${table}:${recordId}`;
+                throw new Error(reason);
+              }
+
+              if (!confirmedByTable[table]) confirmedByTable[table] = [];
+              confirmedByTable[table]!.push(recordId);
+              results.push({
+                table,
+                recordId,
+                success: true,
+                deleted:
+                  typeof rpcData === "object" ? Boolean(rpcData.deleted) : true,
+                logged:
+                  typeof rpcData === "object" ? Boolean(rpcData.logged) : true,
+                alreadyDeleted:
+                  typeof rpcData === "object"
+                    ? Boolean(rpcData.already_deleted)
+                    : false,
+                reason:
+                  typeof rpcData === "object" && rpcData.reason
+                    ? String(rpcData.reason)
+                    : undefined,
+              });
+              recordSucceeded = true;
+              break;
+            }
           }
 
-          if (
-            (message.includes("abort") ||
-              message.includes("lock") ||
-              message.includes("failed to fetch")) &&
-            attempt < max_retries - 1
-          ) {
+          // Fallback path when atomic_delete_sync_record has not yet been deployed to Supabase
+          const legacyRes = await executeLegacyTableDelete(
+            supabase,
+            table,
+            primary_key_column,
+            recordId,
+            user_id_to_use,
+          );
+          if (!confirmedByTable[table]) confirmedByTable[table] = [];
+          confirmedByTable[table]!.push(recordId);
+          results.push({
+            table,
+            recordId,
+            success: true,
+            deleted: legacyRes.deleted,
+            logged: legacyRes.logged,
+            alreadyDeleted: false,
+            reason: "legacy_direct_delete_fallback",
+          });
+          recordSucceeded = true;
+          break;
+        } catch (err: any) {
+          lastRecordErr = err;
+          const message = String(err?.message || "").toLowerCase();
+          const code = String(err?.code || "").toUpperCase();
+          const isMissingOptionalTable =
+            (code === "42P01" ||
+              code === "PGRST205" ||
+              (message.includes("could not find the table") &&
+                message.includes("schema cache"))) &&
+            (table === "voice_tasks" ||
+              table === "voice_task_recipients" ||
+              table === "site_finances");
+
+          if (isMissingOptionalTable) {
+            if (!confirmedByTable[table]) confirmedByTable[table] = [];
+            confirmedByTable[table]!.push(recordId);
+            results.push({
+              table,
+              recordId,
+              success: true,
+              deleted: false,
+              logged: false,
+              reason: "optional_table_missing",
+            });
+            recordSucceeded = true;
+            break;
+          }
+
+          const isRetryable =
+            message.includes("abort") ||
+            message.includes("lock") ||
+            message.includes("failed to fetch") ||
+            message.includes("network") ||
+            message.includes("timeout");
+
+          if (isRetryable && attempt < max_retries - 1) {
             attempt++;
             console.warn(
-              `delete_data_from_supabase ${table} attempt ${attempt} failed: ${message}. Retrying...`,
+              `atomic_delete_sync_record ${table}:${recordId} attempt ${attempt} failed: ${message}. Retrying...`,
             );
             await new Promise((resolve) =>
-              setTimeout(resolve, 500 * attempt + Math.random() * 500),
+              setTimeout(resolve, calculateBackoffWithJitter(attempt)),
             );
             continue;
           }
-          throw err;
+          break;
+        }
+      }
+
+      if (!recordSucceeded) {
+        const errMsg =
+          lastRecordErr?.message || `فشل الحذف الذري للسجل ${table}:${recordId}`;
+        if (!failedByTable[table]) failedByTable[table] = [];
+        failedByTable[table]!.push({ id: recordId, error: errMsg });
+        results.push({
+          table,
+          recordId,
+          success: false,
+          deleted: false,
+          logged: false,
+          reason: errMsg,
+        });
+        if (!firstError) {
+          firstError = lastRecordErr || new Error(errMsg);
         }
       }
     }
   }
+
+  if (firstError) {
+    const errWithMeta: any =
+      firstError instanceof Error
+        ? firstError
+        : new Error(String(firstError?.message || firstError));
+    errWithMeta.partialResult = {
+      confirmedByTable,
+      failedByTable,
+      results,
+    } satisfies DeleteDataResult;
+    throw errWithMeta;
+  }
+
+  return {
+    confirmedByTable,
+    failedByTable,
+    results,
+  };
 };
 
 export const ensureVoiceTasksBucket = async (supabase: any) => {
@@ -840,17 +1281,25 @@ export const upsert_data_to_supabase = async (
   data: Partial<FlatData>,
   user: User,
   effective_user_id?: string,
+  options?: { supabaseClient?: any; knownRequesterProfile?: any },
 ) => {
-  const supabase = get_supabase_client();
+  const supabase = options?.supabaseClient || get_supabase_client();
   if (!supabase) throw new Error("Supabase client not available.");
 
-  // Fetch profile to determine the correct user_id (lawyer_id if assistant) and role
-  const { data: profile, error: profile_error } = await supabase
-    .from("profiles")
-    .select("id, full_name, lawyer_id, role, permissions, is_approved, is_active")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (profile_error) throw profile_error;
+  // Reuse verified requester profile from sync cycle when available to avoid extra round-trip
+  let profile: any =
+    options?.knownRequesterProfile && options.knownRequesterProfile.id === user.id
+      ? options.knownRequesterProfile
+      : null;
+  if (!profile) {
+    const { data: fetchedProfile, error: profile_error } = await supabase
+      .from("profiles")
+      .select("id, full_name, lawyer_id, role, permissions, is_approved, is_active")
+      .eq("id", user.id)
+      .maybeSingle();
+    if (profile_error) throw profile_error;
+    profile = fetchedProfile;
+  }
 
   const is_admin_user = profile?.role === "admin";
   if (!is_admin_user && effective_user_id) {
@@ -887,8 +1336,16 @@ export const upsert_data_to_supabase = async (
   const is_admin_frontend =
     DESIGNATED_ADMIN_EMAILS.includes(user.email || "") || is_admin_user;
 
-  // Ensure public voice_tasks bucket exists in Supabase Storage
-  await ensureVoiceTasksBucket(supabase);
+  const needsVoiceBucket =
+    (data.voice_tasks?.length || 0) > 0 ||
+    (data.admin_tasks || []).some(
+      (t: any) =>
+        typeof t?.audio_url === "string" &&
+        t.audio_url.startsWith("data:audio/"),
+    );
+  if (needsVoiceBucket) {
+    await ensureVoiceTasksBucket(supabase);
+  }
 
   // Upload any local Base64 audio recordings to Supabase Storage before preparing payload
   if (data.admin_tasks && data.admin_tasks.length > 0) {
@@ -957,18 +1414,18 @@ export const upsert_data_to_supabase = async (
     })),
     sessions: data.sessions?.map((s: any) => ({
       id: s.id,
-      court: s.court,
-      case_number: s.case_number,
+      court: s.court || "",
+      case_number: s.case_number || "",
       date: s.date,
-      client_name: s.client_name,
-      opponent_name: s.opponent_name,
-      postponement_reason: s.postponement_reason,
-      next_postponement_reason: s.next_postponement_reason,
-      is_postponed: s.is_postponed,
-      next_session_date: s.next_session_date,
-      assignee: s.assignee,
+      client_name: s.client_name || "",
+      opponent_name: s.opponent_name || "",
+      postponement_reason: s.postponement_reason || null,
+      next_postponement_reason: s.next_postponement_reason || null,
+      is_postponed: Boolean(s.is_postponed),
+      next_session_date: s.next_session_date || null,
+      assignee: s.assignee || null,
       stage_id: s.stage_id,
-      stage_decision_date: s.stage_decision_date,
+      stage_decision_date: s.stage_decision_date || null,
       updated_at: s.updated_at,
       user_id: s.user_id || user_id_to_use,
     })),
@@ -1087,6 +1544,7 @@ export const upsert_data_to_supabase = async (
     assistants: data.assistants?.map((item: any) => ({
       name: item.name,
       user_id: item.user_id || user_id_to_use,
+      ...(item.updated_at ? { updated_at: item.updated_at } : {}),
     })),
     invoices: data.invoices?.map((inv) => ({
       id: inv.id,
@@ -1264,6 +1722,23 @@ export const upsert_data_to_supabase = async (
     return cleaned;
   };
 
+  const CORE_SYNC_TABLES = new Set([
+    "clients",
+    "cases",
+    "stages",
+    "sessions",
+    "admin_tasks",
+    "appointments",
+    "accounting_entries",
+    "invoices",
+    "invoice_items",
+    "case_documents",
+    "assistants",
+    "site_finances",
+    "voice_tasks",
+    "voice_task_recipients",
+  ]);
+
   const upsert_table = async (
     table: string,
     records: any[] | undefined,
@@ -1271,6 +1746,7 @@ export const upsert_data_to_supabase = async (
   ) => {
     if (!records || records.length === 0) return [];
 
+    const isCoreTable = CORE_SYNC_TABLES.has(table);
     const max_retries = 3;
     let attempt = 0;
 
@@ -1289,6 +1765,7 @@ export const upsert_data_to_supabase = async (
               `Error in batch upsert for ${table}: ${error.message}. Attempting one-by-one fallback...`,
             );
             const successful_records: any[] = [];
+            let firstPermanentError: any = null;
             for (const rec of records) {
               try {
                 const { data: single_data, error: single_error } = await supabase
@@ -1327,6 +1804,7 @@ export const upsert_data_to_supabase = async (
 
                   if (recovered) continue;
 
+                  if (!firstPermanentError) firstPermanentError = current_err;
                   console.warn(
                     `Skipping invalid record in ${table} due to error:`,
                     current_err,
@@ -1335,8 +1813,17 @@ export const upsert_data_to_supabase = async (
                   successful_records.push(...single_data);
                 }
               } catch (single_e) {
+                if (!firstPermanentError) firstPermanentError = single_e;
                 console.warn(`Error upserting record in ${table}:`, single_e);
               }
+            }
+            if (isCoreTable && firstPermanentError && successful_records.length < records.length) {
+              const errMsg = firstPermanentError?.message || `فشل حفظ بعض السجلات في جدول ${table}`;
+              const errObj: any = new Error(errMsg);
+              errObj.table = table;
+              errObj.partialTableRecords = successful_records;
+              errObj.failedCount = records.length - successful_records.length;
+              throw errObj;
             }
             return successful_records;
           }
@@ -1381,21 +1868,28 @@ export const upsert_data_to_supabase = async (
             }
           }
 
+          const finalErrMsg = String(current_batch_err?.message || message || "").toLowerCase();
           if (
-            message.includes("abort") ||
-            message.includes("lock") ||
-            message.includes("failed to fetch")
+            finalErrMsg.includes("abort") ||
+            finalErrMsg.includes("lock") ||
+            finalErrMsg.includes("failed to fetch")
           ) {
             if (attempt < max_retries - 1) {
               attempt++;
               console.warn(
-                `upsert_table ${table} attempt ${attempt} failed: ${message}. Retrying...`,
+                `upsert_table ${table} attempt ${attempt} failed: ${finalErrMsg}. Retrying...`,
               );
               await new Promise((resolve) =>
                 setTimeout(resolve, 500 * attempt + Math.random() * 500),
               );
               continue;
             }
+          }
+          if (isCoreTable) {
+            const errObj: any = new Error(current_batch_err?.message || error.message);
+            errObj.table = table;
+            errObj.failedCount = records.length;
+            throw errObj;
           }
           console.warn(
             `Non-retryable or permanent upsert error on table "${table}": ${message}. Gracefully skipping to prevent sync crash.`
@@ -1404,6 +1898,9 @@ export const upsert_data_to_supabase = async (
         }
         return response_data || [];
       } catch (err: any) {
+        if (err?.table === table) {
+          throw err;
+        }
         const message = String(err.message || "").toLowerCase();
         const is_missing_table_error =
           err.code === "42P01" ||
@@ -1429,36 +1926,122 @@ export const upsert_data_to_supabase = async (
           );
           continue;
         }
+        if (isCoreTable) {
+          const errObj: any = new Error(err?.message || `فشل رفع بيانات ${table}`);
+          errObj.table = table;
+          errObj.failedCount = records.length;
+          throw errObj;
+        }
         console.warn(
           `Non-retryable or permanent upsert error on table "${table}" in catch: ${message}. Gracefully skipping to prevent sync crash.`
         );
         return [];
       }
     }
+    if (isCoreTable) {
+      const errObj: any = new Error(`تعذر حفظ التعديلات في جدول ${table} بعد عدة محاولات.`);
+      errObj.table = table;
+      errObj.failedCount = records.length;
+      throw errObj;
+    }
     console.warn(`Failed to upsert to ${table} after multiple attempts. Gracefully skipping.`);
     return [];
   };
 
   const results: Partial<Record<keyof FlatData, any[]>> = {};
-  const profiles_to_upsert = (data_to_upsert.profiles || []).filter(
+  const failedTables: Array<{ table: string; error: any; failedCount: number }> = [];
+
+  const runTableUpsert = async (
+    key: keyof FlatData,
+    tableName: string,
+    rows: any[] | undefined,
+    onConflict?: string,
+  ): Promise<any[]> => {
+    try {
+      const upserted = await upsert_table(tableName, rows, onConflict);
+      results[key] = upserted;
+      return upserted;
+    } catch (err: any) {
+      results[key] = Array.isArray(err?.partialTableRecords) ? err.partialTableRecords : [];
+      failedTables.push({
+        table: tableName,
+        error: err,
+        failedCount: Number(err?.failedCount || rows?.length || 0),
+      });
+      return results[key] || [];
+    }
+  };
+
+  const profiles_to_update = (data_to_upsert.profiles || []).filter(
     (p) => p.id === user.id || is_admin_user,
   );
-  results.profiles = await upsert_table("profiles", profiles_to_upsert);
-  results.assistants = await upsert_table(
+  if (profiles_to_update.length > 0) {
+    const updatedProfiles: any[] = [];
+    for (const p of profiles_to_update) {
+      try {
+        const updatePayload: Record<string, any> =
+          is_admin_user
+            ? {
+                full_name: p.full_name,
+                mobile_number: p.mobile_number,
+                is_approved: p.is_approved,
+                is_active: p.is_active,
+                mobile_verified: p.mobile_verified,
+                trial_used: p.trial_used,
+                subscription_start_date: p.subscription_start_date,
+                subscription_end_date: p.subscription_end_date,
+                role: p.role,
+                permissions: p.permissions,
+                lawyer_id: p.lawyer_id,
+                admin_tasks_layout: p.admin_tasks_layout,
+                updated_at: p.updated_at || new Date().toISOString(),
+              }
+            : {
+                full_name: p.full_name,
+                admin_tasks_layout: p.admin_tasks_layout,
+                updated_at: p.updated_at || new Date().toISOString(),
+              };
+        const { data: profData, error: profErr } = await supabase
+          .from("profiles")
+          .update(updatePayload)
+          .eq("id", p.id)
+          .select();
+        if (profErr) {
+          console.warn(
+            `Skipped profile update during sync (${p.id}): ${profErr.message}`,
+          );
+        } else if (profData) {
+          updatedProfiles.push(...profData);
+        }
+      } catch (profEx: any) {
+        console.warn(
+          `Exception updating profile during sync (${p.id}):`,
+          profEx?.message || profEx,
+        );
+      }
+    }
+    results.profiles = updatedProfiles;
+  } else {
+    results.profiles = [];
+  }
+  await runTableUpsert(
+    "assistants",
     "assistants",
     data_to_upsert.assistants,
     "name,user_id",
   );
-  results.clients = await upsert_table("clients", data_to_upsert.clients);
-  results.cases = await upsert_table("cases", data_to_upsert.cases);
-  results.stages = await upsert_table("stages", data_to_upsert.stages);
-  results.sessions = await upsert_table("sessions", data_to_upsert.sessions);
-  results.invoices = await upsert_table("invoices", data_to_upsert.invoices);
-  results.invoice_items = await upsert_table(
+  await runTableUpsert("clients", "clients", data_to_upsert.clients);
+  await runTableUpsert("cases", "cases", data_to_upsert.cases);
+  await runTableUpsert("stages", "stages", data_to_upsert.stages);
+  await runTableUpsert("sessions", "sessions", data_to_upsert.sessions);
+  await runTableUpsert("invoices", "invoices", data_to_upsert.invoices);
+  await runTableUpsert(
+    "invoice_items",
     "invoice_items",
     data_to_upsert.invoice_items,
   );
-  results.case_documents = await upsert_table(
+  await runTableUpsert(
+    "case_documents",
     "case_documents",
     data_to_upsert.case_documents,
   );
@@ -1513,7 +2096,8 @@ export const upsert_data_to_supabase = async (
   });
 
   // Sequentialize the rest to avoid lock stealing
-  const upserted_admin_tasks = await upsert_table(
+  const upserted_admin_tasks = await runTableUpsert(
+    "admin_tasks",
     "admin_tasks",
     admin_tasks_for_postgres,
   );
@@ -1553,30 +2137,40 @@ export const upsert_data_to_supabase = async (
       is_voice_task: isVoice || !!audio,
     };
   });
-  results.appointments = await upsert_table(
-    "appointments",
-    data_to_upsert.appointments,
-  );
-  results.accounting_entries = await upsert_table(
+  await runTableUpsert("appointments", "appointments", data_to_upsert.appointments);
+  await runTableUpsert(
+    "accounting_entries",
     "accounting_entries",
     data_to_upsert.accounting_entries,
   );
   if (is_admin_frontend) {
-    results.site_finances = await upsert_table(
+    await runTableUpsert(
+      "site_finances",
       "site_finances",
       data_to_upsert.site_finances,
     );
   } else {
     results.site_finances = [];
   }
-  results.voice_tasks = await upsert_table(
-    "voice_tasks",
-    data_to_upsert.voice_tasks,
-  );
-  results.voice_task_recipients = await upsert_table(
+  await runTableUpsert("voice_tasks", "voice_tasks", data_to_upsert.voice_tasks);
+  await runTableUpsert(
+    "voice_task_recipients",
     "voice_task_recipients",
     data_to_upsert.voice_task_recipients,
   );
+
+  if (failedTables.length > 0) {
+    const primaryErr = failedTables[0].error;
+    const summaryMsg =
+      failedTables.length === 1
+        ? primaryErr?.message || `فشل رفع بيانات جدول ${failedTables[0].table}`
+        : `فشل رفع بيانات ${failedTables.length} جداول (${failedTables.map((f) => f.table).join("، ")})`;
+    const aggregateErr: any = new Error(summaryMsg);
+    aggregateErr.table = failedTables[0].table;
+    aggregateErr.failedTables = failedTables.map((f) => f.table);
+    aggregateErr.partialResults = results;
+    throw aggregateErr;
+  }
 
   return results;
 };
@@ -1640,7 +2234,11 @@ export const transform_remote_to_local = (remote: any): Partial<FlatData> => {
     }),
     appointments: remote.appointments || [],
     accounting_entries: remote.accounting_entries || [],
-    assistants: (remote.assistants || []).map((a: any) => ({ name: a.name })),
+    assistants: (remote.assistants || []).map((a: any) => ({
+      name: a.name,
+      ...(a.user_id ? { user_id: a.user_id } : {}),
+      ...(a.updated_at ? { updated_at: a.updated_at } : {}),
+    })),
     invoices: remote.invoices || [],
     invoice_items: remote.invoice_items || [],
     case_documents: remote.case_documents || [],

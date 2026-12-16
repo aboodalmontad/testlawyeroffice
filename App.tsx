@@ -65,6 +65,8 @@ interface NavbarProps {
   is_dirty: boolean;
   is_online: boolean;
   on_manual_sync: () => void;
+  on_cancel_sync?: () => void;
+  is_sync_paused?: boolean;
   on_generate_agenda: (e: React.MouseEvent) => void;
   userName: string;
   is_auto_sync_enabled: boolean;
@@ -83,6 +85,8 @@ const Navbar: React.FC<NavbarProps> = ({
   is_dirty,
   is_online,
   on_manual_sync,
+  on_cancel_sync,
+  is_sync_paused,
   on_generate_agenda,
   userName,
   is_auto_sync_enabled,
@@ -160,6 +164,8 @@ const Navbar: React.FC<NavbarProps> = ({
           is_dirty={is_dirty}
           is_online={is_online}
           on_manual_sync={on_manual_sync}
+          on_cancel_sync={on_cancel_sync}
+          is_sync_paused={is_sync_paused}
           is_auto_sync_enabled={is_auto_sync_enabled}
           sync_log={sync_log}
           on_clear_log={on_clear_log}
@@ -588,6 +594,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   const isOnline = data.is_online; // Use isOnline from data instead of calling useOnlineStatus again
 
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
+  const [showAuditDownloadBanner, setShowAuditDownloadBanner] = useState(true);
 
   const createMissingProfile = async () => {
     if (!session?.user || !supabase) return;
@@ -632,8 +639,17 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           : to_input_date_string(fortyFiveDaysLater),
       };
 
-      const { error } = await supabase.from("profiles").upsert([newProfile]);
-      if (error) throw error;
+      const { data: existingProfile, error: lookupError } = await supabase
+        .from("profiles")
+        .select("id")
+        .eq("id", user.id)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+
+      if (!existingProfile) {
+        const { error } = await supabase.from("profiles").insert([newProfile]);
+        if (error && error.code !== "23505") throw error;
+      }
 
       console.log("Profile created successfully");
       // Refresh data to pick up the new profile
@@ -953,9 +969,17 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
             <div className="flex flex-col gap-2">
               <button
-                onClick={() => data.manual_sync({ force: true })}
-                disabled={(data.sync_status as string) === "syncing"}
-                className="w-full py-2 bg-blue-600 text-white rounded-lg font-medium disabled:opacity-50 flex items-center justify-center gap-2"
+                onClick={() =>
+                  (data.sync_status as string) === "syncing"
+                    ? data.cancel_sync()
+                    : data.manual_sync({ force: true })
+                }
+                className="w-full py-2 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 flex items-center justify-center gap-2"
+                title={
+                  (data.sync_status as string) === "syncing"
+                    ? "اضغط لإيقاف المزامنة"
+                    : "إعادة محاولة المزامنة"
+                }
               >
                 {(data.sync_status as string) === "syncing" ? (
                   <ArrowPathIcon className="w-4 h-4 animate-spin" />
@@ -1042,7 +1066,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     !is_admin_email &&
     !profile?.lawyer_id &&
     !fallbackHasAssistantMeta &&
-    ((profile && !profile.mobile_verified && profile.role !== "admin") ||
+    ((profile && !profile.mobile_verified && !profile.is_approved && profile.role !== "admin") ||
       (!profile && has_metadata_mobile))
   ) {
     return (
@@ -1158,6 +1182,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           is_dirty={data.is_dirty}
           is_online={isOnline}
           on_manual_sync={() => data.manual_sync({ force: true })}
+          on_cancel_sync={data.cancel_sync}
+          is_sync_paused={data.is_sync_paused}
           on_generate_agenda={handle_generate_agenda}
           userName={userName}
           is_auto_sync_enabled={true}
@@ -1357,6 +1383,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           dismissRealtimeAlert={data.dismiss_realtime_alert}
           dismissUserApprovalAlert={data.dismiss_user_approval_alert}
         />
+
         <BottomNav
           currentPage={currentPage}
           onNavigate={handleNavigatePage}

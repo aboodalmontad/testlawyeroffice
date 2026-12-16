@@ -526,20 +526,29 @@ CREATE POLICY "Scoped Read Policy" ON public.sessions FOR SELECT USING (
 CREATE POLICY "Scoped Write Policy" ON public.sessions FOR INSERT WITH CHECK (
     public.is_admin() OR (
         user_id = public.get_effective_owner_id()
-        AND public.has_assistant_permission('can_add_session', false)
+        AND (
+            public.has_assistant_permission('can_add_session', false)
+            OR public.has_assistant_permission('can_postpone_session', false)
+        )
         AND (NOT public.is_only_assigned_restricted() OR public.is_assigned_to_current_user(assignee))
     )
 );
 CREATE POLICY "Scoped Update Policy" ON public.sessions FOR UPDATE USING (
     public.is_admin() OR (
         user_id = public.get_effective_owner_id()
-        AND public.has_assistant_permission('can_view_sessions', false)
+        AND (
+            public.has_assistant_permission('can_view_sessions', false)
+            OR public.has_assistant_permission('can_postpone_session', false)
+        )
         AND (NOT public.is_only_assigned_restricted() OR public.is_assigned_to_current_user(assignee))
     )
 ) WITH CHECK (
     public.is_admin() OR (
         user_id = public.get_effective_owner_id()
-        AND public.has_assistant_permission('can_view_sessions', false)
+        AND (
+            public.has_assistant_permission('can_view_sessions', false)
+            OR public.has_assistant_permission('can_postpone_session', false)
+        )
         AND (NOT public.is_only_assigned_restricted() OR public.is_assigned_to_current_user(assignee))
     )
 );
