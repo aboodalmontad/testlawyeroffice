@@ -223,6 +223,21 @@ class NodeFsArchiveAdapter implements ArchiveFileSystemAdapter {
       return false;
     }
   }
+
+  async ensureDirectory(
+    clientFolder: string,
+    caseFolder?: string,
+  ): Promise<void> {
+    if (this.isReadOnly) throw new Error("ReadOnly mode");
+    const target = caseFolder
+      ? path.resolve(this.rootDir, clientFolder, caseFolder)
+      : path.resolve(this.rootDir, clientFolder);
+    const rootResolved = path.resolve(this.rootDir);
+    if (!target.startsWith(rootResolved + path.sep)) {
+      throw new Error("Path traversal blocked");
+    }
+    await fs.mkdir(target, { recursive: true });
+  }
 }
 
 class MemoryArchiveStateStore implements ArchiveStateStore {
@@ -462,11 +477,11 @@ test("1. إضافة وثيقة من التطبيق والتحقق من ظهور�
       `أحمد محمد/${CASE1_FOLDER}/وكالة_عدلية.txt`,
     );
 
-    // Verify no extra folders in archive root (only client -> case -> file)
+    // Verify folder hierarchy in archive root (client -> all its cases)
     const rootEntries = await fs.readdir(tempDir);
     assert.deepEqual(rootEntries, ["أحمد محمد"]);
-    const clientEntries = await fs.readdir(path.join(tempDir, "أحمد محمد"));
-    assert.deepEqual(clientEntries, [CASE1_FOLDER]);
+    const clientEntries = (await fs.readdir(path.join(tempDir, "أحمد محمد"))).sort();
+    assert.deepEqual(clientEntries, [CASE1_FOLDER, CASE2_FOLDER].sort());
   });
 });
 
@@ -1499,6 +1514,109 @@ test("25. التعرف على مجلدات القضايا السابقة الم�
     assert.equal(appBridge.documents[0].name, "مستند_قديم.txt");
   });
 });
+
+test("26. إنشاء مجلدات لكل الموكلين والقضايا عند المزامنة حتى لو كانت بدون وثائق أو قضايا", async () => {
+  await withTempArchive(async ({ tempDir, adapter, stateStore }) => {
+    const clientsWithEmpties: Client[] = [
+      {
+        id: "c-no-cases",
+        name: "موكل بدون قضايا",
+        contact_info: "0911111111",
+        cases: [],
+      },
+      {
+        id: "c-empty-cases",
+        name: "موكل بقضايا فارغة",
+        contact_info: "0922222222",
+        cases: [
+          {
+            id: "case-empty-1",
+            client_id: "c-empty-cases",
+            client_name: "موكل بقضايا فارغة",
+            subject: "دعوى عمالية",
+            opponent_name: "شركة الأمل",
+            stages: [],
+            fee_agreement: "",
+            status: "active",
+          },
+          {
+            id: "case-empty-2",
+            client_id: "c-empty-cases",
+            client_name: "موكل بقضايا فارغة",
+            subject: "دعوى تجارية",
+            opponent_name: "مؤسسة البناء",
+            stages: [],
+            fee_agreement: "",
+            status: "active",
+          },
+        ],
+      },
+    ];
+
+    const bridge = new MemoryAppBridge(clientsWithEmpties);
+    const summary = await runLocalArchiveSync({
+      adapter,
+      appBridge: bridge,
+      stateStore,
+    });
+
+    assert.equal(summary.failedCount, 0);
+    assert.equal(summary.newCount, 0);
+    assert.equal(summary.identicalCount, 0);
+
+    const rootFolders = (await fs.readdir(tempDir)).sort();
+    assert.deepEqual(
+      rootFolders,
+      ["موكل بدون قضايا", "موكل بقضايا فارغة"].sort(),
+    );
+
+    const noCasesEntries = await fs.readdir(
+      path.join(tempDir, "موكل بدون قضايا"),
+    );
+    assert.deepEqual(noCasesEntries, []);
+
+    const expectedCase1 = buildCaseArchiveFolderName(
+      clientsWithEmpties[1].cases[0],
+    );
+    const expectedCase2 = buildCaseArchiveFolderName(
+      clientsWithEmpties[1].cases[1],
+    );
+    const emptyCasesEntries = (
+      await fs.readdir(path.join(tempDir, "موكل بقضايا فارغة"))
+    ).sort();
+    assert.deepEqual(
+      emptyCasesEntries,
+      [expectedCase1, expectedCase2].sort(),
+    );
+
+    // Re-syncing keeps folders intact without errors or phantom file counts
+    const summary2 = await runLocalArchiveSync({
+      adapter,
+      appBridge: bridge,
+      stateStore,
+    });
+    assert.equal(summary2.failedCount, 0);
+    assert.equal(summary2.newCount, 0);
+
+    // Read-only adapter skips directory creation without throwing
+    const roDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), "lawyer-archive-ro-"),
+    );
+    try {
+      const roAdapter = new NodeFsArchiveAdapter(roDir, true);
+      const roSummary = await runLocalArchiveSync({
+        adapter: roAdapter,
+        appBridge: bridge,
+        stateStore: new MemoryArchiveStateStore(),
+      });
+      assert.equal(roSummary.failedCount, 0);
+      assert.deepEqual(await fs.readdir(roDir), []);
+    } finally {
+      await fs.rm(roDir, { recursive: true, force: true });
+    }
+  });
+});
+
 
 
 

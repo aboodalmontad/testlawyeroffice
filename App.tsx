@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { Session as AuthSession, User } from "@supabase/supabase-js";
 
 import ClientsPage from "./pages/ClientsPage";
@@ -33,7 +33,10 @@ import {
 import ContextMenu, { MenuItem } from "./components/ContextMenu";
 import AdminTaskModal from "./components/AdminTaskModal";
 import { WhatsAppChooserModal } from "./components/WhatsAppChooserModal";
-import { get_supabase_client } from "./supabaseClient";
+import {
+  get_supabase_client,
+  clear_supabase_auth_storage,
+} from "./supabaseClient";
 import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import { DataProvider } from "./context/DataContext";
 import {
@@ -268,8 +271,14 @@ const BottomNav: React.FC<BottomNavProps> = ({
 };
 
 const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
+  const isLoggingOutRef = useRef(false);
   const [session, setSession] = useState<AuthSession | null>(() => {
     try {
+      if (localStorage.getItem("lawyerAppManualLogout") === "true") {
+        localStorage.removeItem("lawyerAppLastUser");
+        clear_supabase_auth_storage();
+        return null;
+      }
       const cached = localStorage.getItem("lawyerAppLastUser");
       if (cached) return { user: JSON.parse(cached) } as any;
     } catch (e) {}
@@ -603,10 +612,11 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       const { user } = session;
       console.log("Attempting to create missing profile for:", user.id);
 
+      const normalizedEmail = (user.email || "").trim().toLowerCase();
       const is_admin =
-        user.email === "nahwiabdo@gmail.com" ||
-        user.email === "avocat.nahwi@gmail.com" ||
-        user.email === "sy963958932922@email.com";
+        normalizedEmail === "nahwiabdo@gmail.com" ||
+        normalizedEmail === "avocat.nahwi@gmail.com" ||
+        normalizedEmail === "sy963958932922@email.com";
       const now = new Date();
       const fortyFiveDaysLater = new Date(
         now.getFullYear(),
@@ -681,7 +691,26 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, newSession) => {
       console.log("Auth state changed:", event, newSession?.user?.id);
-      
+
+      const isManualLogoutActive =
+        isLoggingOutRef.current ||
+        localStorage.getItem("lawyerAppManualLogout") === "true";
+
+      if (isManualLogoutActive) {
+        localStorage.removeItem("lawyerAppLastUser");
+        clear_supabase_auth_storage();
+        setSession(null);
+        setIsAuthLoading(false);
+        return;
+      }
+
+      if (event === "SIGNED_OUT") {
+        localStorage.removeItem("lawyerAppLastUser");
+        setSession(null);
+        setIsAuthLoading(false);
+        return;
+      }
+
       if (event === "SIGNED_IN" && newSession?.user?.id) {
         const sessionKey = "session_login_logged_" + newSession.user.id;
         if (!sessionStorage.getItem(sessionKey)) {
@@ -721,13 +750,15 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     return () => subscription.unsubscribe();
   }, [supabase]);
 
-  const is_admin_email =
-    session?.user?.email &&
-    [
-      "nahwiabdo@gmail.com",
-      "avocat.nahwi@gmail.com",
-      "sy963958932922@email.com",
-    ].includes(session.user.email);
+  const normalizedSessionEmail = (session?.user?.email || "").trim().toLowerCase();
+  const is_admin_email = Boolean(
+    normalizedSessionEmail &&
+      [
+        "nahwiabdo@gmail.com",
+        "avocat.nahwi@gmail.com",
+        "sy963958932922@email.com",
+      ].includes(normalizedSessionEmail),
+  );
 
   // Effective Display Name Logic
   const matchedProfile = session
@@ -738,41 +769,43 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       session?.user?.user_metadata?.lawyer_mobile_number,
   );
   const profile = session
-    ? matchedProfile || {
-        id: session.user.id,
-        full_name:
-          session.user.user_metadata?.full_name ||
-          session.user.email ||
-          "مستخدم",
-        mobile_number: session.user.user_metadata?.mobile_number || "",
-        role: (is_admin_email ? "admin" : "user") as "user" | "admin",
-        is_approved: is_admin_email || !fallbackHasAssistantMeta,
-        is_active: true,
-        mobile_verified: is_admin_email || fallbackHasAssistantMeta,
-        lawyer_id: session.user.user_metadata?.lawyer_id || null,
-        permissions: fallbackHasAssistantMeta
-          ? { ...EMPTY_ASSISTANT_PERMISSIONS }
-          : null,
-        subscription_start_date: new Date().toISOString(),
-        subscription_end_date: new Date(
-          Date.now() + 365 * 24 * 60 * 60 * 1000,
-        ).toISOString(),
-      }
+    ? matchedProfile
+      ? is_admin_email && matchedProfile.role !== "admin"
+        ? {
+            ...matchedProfile,
+            role: "admin" as const,
+            is_approved: true,
+            is_active: true,
+            mobile_verified: true,
+          }
+        : matchedProfile
+      : {
+          id: session.user.id,
+          full_name:
+            session.user.user_metadata?.full_name ||
+            session.user.email ||
+            "مستخدم",
+          mobile_number: session.user.user_metadata?.mobile_number || "",
+          role: (is_admin_email ? "admin" : "user") as "user" | "admin",
+          is_approved: is_admin_email || !fallbackHasAssistantMeta,
+          is_active: true,
+          mobile_verified: is_admin_email || fallbackHasAssistantMeta,
+          lawyer_id: session.user.user_metadata?.lawyer_id || null,
+          permissions: fallbackHasAssistantMeta
+            ? { ...EMPTY_ASSISTANT_PERMISSIONS }
+            : null,
+          subscription_start_date: new Date().toISOString(),
+          subscription_end_date: new Date(
+            Date.now() + 365 * 24 * 60 * 60 * 1000,
+          ).toISOString(),
+        }
     : null;
 
   // Admin Role Sync Watchdog: Ensure designated emails always have admin role in DB
   useEffect(() => {
     const syncAdminRole = async () => {
-      if (!session?.user || !supabase || !profile) return;
-      const adminEmails = [
-        "nahwiabdo@gmail.com",
-        "avocat.nahwi@gmail.com",
-        "sy963958932922@email.com",
-      ];
-      if (
-        adminEmails.includes(session.user.email || "") &&
-        profile.role !== "admin"
-      ) {
+      if (!session?.user || !supabase || !matchedProfile) return;
+      if (is_admin_email && matchedProfile.role !== "admin") {
         console.log("Upgrading user to admin role based on email...");
         const { error } = await supabase
           .from("profiles")
@@ -788,7 +821,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       }
     };
     syncAdminRole();
-  }, [session?.user?.id, profile?.role]);
+  }, [session?.user?.id, is_admin_email, matchedProfile?.role]);
 
   useEffect(() => {
     if (session) {
@@ -804,11 +837,35 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     profile?.full_name || session?.user.user_metadata?.full_name || "مستخدم";
 
   const handleLogout = async () => {
-    sessionStorage.clear();
-    localStorage.removeItem("lawyerAppLastUser");
-    setSession(null);
-    if (supabase) await supabase.auth.signOut();
-    onRefresh();
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
+    try {
+      try {
+        data.cancel_sync?.();
+      } catch (e) {}
+
+      sessionStorage.clear();
+      localStorage.removeItem("lawyerAppLastUser");
+      localStorage.setItem("lawyerAppManualLogout", "true");
+      localStorage.setItem("lawyerAppLoggedOut", "true");
+      clear_supabase_auth_storage();
+      setSession(null);
+
+      if (supabase) {
+        try {
+          await Promise.race([
+            supabase.auth.signOut({ scope: "local" }),
+            new Promise((resolve) => setTimeout(resolve, 1500)),
+          ]);
+        } catch (e) {
+          console.warn("Sign out error:", e);
+        }
+        clear_supabase_auth_storage();
+      }
+    } finally {
+      localStorage.removeItem("lawyerAppLoggedOut");
+      onRefresh();
+    }
   };
 
   if (isAuthLoading && !session)
@@ -873,6 +930,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         on_back_to_landing={() => navigatePublicView("landing")}
         on_force_setup={() => setShowConfigModal(true)}
         on_login_success={(u) => {
+          localStorage.removeItem("lawyerAppManualLogout");
+          localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
           sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
           if (typeof window !== "undefined" && (window.location.pathname === "/login" || window.location.pathname === "/signup" || window.location.pathname === "/register" || window.location.pathname.startsWith("/guide"))) {
             window.history.replaceState({}, "", "/");
@@ -1074,6 +1133,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         key="auth-otp"
         on_force_setup={() => setShowConfigModal(true)}
         on_login_success={(u) => {
+          localStorage.removeItem("lawyerAppManualLogout");
+          localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
           sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
           setSession({ user: u } as any);
         }}

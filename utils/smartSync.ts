@@ -144,7 +144,7 @@ export const SYNC_TABLE_SELECT_COLUMNS: Record<string, string> = {
   cases:
     "id, client_id, subject, client_name, opponent_name, fee_agreement, status, tasks, notes, user_id, updated_at",
   stages:
-    "id, case_id, court, case_number, first_session_date, decision_date, decision_number, decision_summary, decision_notes, user_id, updated_at",
+    "id, case_id, court, case_number, stage_year, previous_stage_id, first_session_date, decision_date, decision_number, decision_summary, decision_notes, user_id, updated_at",
   sessions:
     "id, stage_id, court, case_number, date, client_name, opponent_name, postponement_reason, next_postponement_reason, is_postponed, next_session_date, assignee, stage_decision_date, user_id, updated_at",
   admin_tasks:
@@ -568,6 +568,7 @@ const NUMERIC_HASH_FIELDS = new Set([
   "order_index",
   "reminder_time_in_minutes",
   "size",
+  "stage_year",
 ]);
 
 const ZERO_DEFAULT_OMIT_NUMERIC_FIELDS = new Set([

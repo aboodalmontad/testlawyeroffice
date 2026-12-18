@@ -359,13 +359,14 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                 </td>
                 <td className="px-2 sm:px-6 py-4">
                   <span
-                    className={
+                    className={`tabular-nums ${
                       isEffectivelyPostponed
                         ? "text-emerald-600 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md inline-block"
                         : ""
-                    }
+                    }`}
                   >
                     {s.case_number}
+                    {typeof s.case_year === "number" ? ` / ${s.case_year}` : ""}
                   </span>
                 </td>
                 {showSessionDate && (

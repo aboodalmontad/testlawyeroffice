@@ -100,6 +100,7 @@ export interface ArchiveFileSystemAdapter {
   ): Promise<ArchiveWriteResult>;
   deleteFile(relativePath: string): Promise<boolean>;
   fileExists(relativePath: string): Promise<boolean>;
+  ensureDirectory?(clientFolder: string, caseFolder?: string): Promise<void>;
 }
 
 export interface AppDocumentBridge {

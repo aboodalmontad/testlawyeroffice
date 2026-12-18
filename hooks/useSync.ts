@@ -37,6 +37,10 @@ import {
   SyncRunResult,
 } from "../utils/syncSessionUtils";
 import {
+  deduplicateStageRolloversByStageAndYear,
+  extractYearFromDate,
+} from "../utils/caseRolloverUtils";
+import {
   buildSyncedLedgerEntriesForTable,
   classifyLocalRecordSyncState,
   createEmptySyncCursor,
@@ -215,6 +219,7 @@ export const flattenAppDataForSync = (
     sync_deletions: [],
     voice_tasks: data.voice_tasks || [],
     voice_task_recipients: data.voice_task_recipients || [],
+    stage_rollovers: (data.stage_rollovers || []).map(withFallbackOwner),
   };
 };
 
@@ -403,6 +408,9 @@ export const constructAppDataFromFlat = (
     audit_logs: (flat_data.audit_logs || []) as any,
     voice_tasks: (flat_data.voice_tasks || []).map((vt: any) => ({ ...vt })) as any,
     voice_task_recipients: (flat_data.voice_task_recipients || []) as any,
+    stage_rollovers: deduplicateStageRolloversByStageAndYear(
+      (flat_data.stage_rollovers || []) as any,
+    ),
   };
 };
 
@@ -526,6 +534,10 @@ export const apply_deletions_to_local = (
       local_flat_data.voice_task_recipients || [],
       "voice_task_recipients",
     ),
+    stage_rollovers: filter_items(
+      local_flat_data.stage_rollovers || [],
+      "stage_rollovers",
+    ).filter((r: any) => !has_stage_hierarchy || !r.stage_id || stage_ids.has(r.stage_id)),
     profiles: local_flat_data.profiles,
   };
 };
@@ -622,6 +634,7 @@ const buildDeletedIdsSets = (
     site_finances: new Set(),
     voice_tasks: new Set(),
     voice_task_recipients: new Set(),
+    stage_rollovers: new Set(),
   };
 
   (remoteDeletions || []).forEach((d) => {
@@ -702,6 +715,10 @@ const buildDeletedIdsSets = (
     voice_task_recipients: new Set([
       ...(localDeletedIds.voice_task_recipients || []),
       ...remote_deletions_by_table.voice_task_recipients,
+    ]),
+    stage_rollovers: new Set([
+      ...(localDeletedIds.stage_rollovers || []),
+      ...remote_deletions_by_table.stage_rollovers,
     ]),
   };
 
@@ -930,6 +947,20 @@ const enforceRelationalIntegrity = (
         (s) => !s.stage_id || valid_stage_ids.has(s.stage_id),
       );
     }
+    if (flat_upserts.stage_rollovers) {
+      flat_upserts.stage_rollovers = flat_upserts.stage_rollovers.filter(
+        (r: any) => !r.stage_id || valid_stage_ids.has(r.stage_id),
+      );
+    }
+    if (
+      merged_flat_data.stage_rollovers &&
+      (merged_flat_data.stages || []).length > 0
+    ) {
+      merged_flat_data.stage_rollovers =
+        merged_flat_data.stage_rollovers.filter(
+          (r: any) => !r.stage_id || valid_stage_ids.has(r.stage_id),
+        );
+    }
   }
 };
 
@@ -1014,7 +1045,8 @@ export const executeSmartSyncCycle = async (
     local_flat_data.accounting_entries.length === 0 &&
     local_flat_data.invoices.length === 0 &&
     local_flat_data.case_documents.length === 0 &&
-    (local_flat_data.voice_tasks || []).length === 0;
+    (local_flat_data.voice_tasks || []).length === 0 &&
+    (local_flat_data.stage_rollovers || []).length === 0;
 
   const existingCursor = loadSyncCursor(
     currentUser.id,
@@ -1809,6 +1841,97 @@ export const executeSmartSyncCycle = async (
     (merged_flat_data as any)[key] = mergedItems;
   }
 
+  // Enforce 1 rollover per (stage_id, new_year) during multi-device sync merge:
+  // If remote already has a rollover for (stage_id, new_year), keep remote as authoritative
+  // and prevent duplicate offline rollover upserts or mismatched stage/session numbers.
+  if (
+    Array.isArray(merged_flat_data.stage_rollovers) &&
+    merged_flat_data.stage_rollovers.length > 0
+  ) {
+    const remoteRollovers = (remote_flat_data.stage_rollovers || []) as any[];
+    const remoteRolloverIds = new Set<string>(
+      remoteRollovers.map((r) => String(r.id)).filter(Boolean),
+    );
+    const remoteKeyToWinner = new Map<string, any>();
+    for (const rr of remoteRollovers) {
+      if (rr?.stage_id && rr?.new_year !== undefined) {
+        remoteKeyToWinner.set(`${rr.stage_id}::${Number(rr.new_year)}`, rr);
+      }
+    }
+
+    const overriddenStageYears = new Map<string, any>();
+    for (const lr of (flat_upserts.stage_rollovers || []) as any[]) {
+      if (!lr?.stage_id || lr?.new_year === undefined) continue;
+      const key = `${lr.stage_id}::${Number(lr.new_year)}`;
+      const remoteWinner = remoteKeyToWinner.get(key);
+      if (remoteWinner && remoteWinner.id !== lr.id) {
+        overriddenStageYears.set(key, remoteWinner);
+      }
+    }
+
+    const dedupedRollovers = deduplicateStageRolloversByStageAndYear(
+      merged_flat_data.stage_rollovers as any,
+      remoteRolloverIds,
+    );
+    merged_flat_data.stage_rollovers = dedupedRollovers;
+    const winningIds = new Set(dedupedRollovers.map((r) => r.id));
+    if (Array.isArray(flat_upserts.stage_rollovers)) {
+      flat_upserts.stage_rollovers = flat_upserts.stage_rollovers.filter(
+        (r: any) =>
+          winningIds.has(r.id) &&
+          !remoteKeyToWinner.has(`${r.stage_id}::${Number(r.new_year)}`),
+      );
+    }
+
+    if (overriddenStageYears.size > 0) {
+      const winnerByStageLatest = new Map<string, any>();
+      for (const w of overriddenStageYears.values()) {
+        const cur = winnerByStageLatest.get(w.stage_id);
+        if (!cur || Number(w.new_year) >= Number(cur.new_year)) {
+          winnerByStageLatest.set(w.stage_id, w);
+        }
+      }
+      if (Array.isArray(merged_flat_data.stages)) {
+        merged_flat_data.stages = merged_flat_data.stages.map((st: any) => {
+          const w = winnerByStageLatest.get(st.id);
+          if (!w) return st;
+          return {
+            ...st,
+            case_number: w.new_case_number,
+            base_year: Number(w.new_year),
+          };
+        });
+      }
+      if (Array.isArray(flat_upserts.stages)) {
+        flat_upserts.stages = flat_upserts.stages.filter(
+          (st: any) => !winnerByStageLatest.has(st.id),
+        );
+      }
+      if (Array.isArray(merged_flat_data.sessions)) {
+        merged_flat_data.sessions = merged_flat_data.sessions.map((se: any) => {
+          if (!se.stage_id) return se;
+          const sYear = extractYearFromDate(se.date);
+          if (sYear === null) return se;
+          const w = overriddenStageYears.get(`${se.stage_id}::${sYear}`);
+          if (!w) return se;
+          return {
+            ...se,
+            case_number: w.new_case_number,
+            case_year: Number(w.new_year),
+          };
+        });
+      }
+      if (Array.isArray(flat_upserts.sessions)) {
+        flat_upserts.sessions = flat_upserts.sessions.filter((se: any) => {
+          if (!se.stage_id) return true;
+          const sYear = extractYearFromDate(se.date);
+          if (sYear === null) return true;
+          return !overriddenStageYears.has(`${se.stage_id}::${sYear}`);
+        });
+      }
+    }
+  }
+
   const has_accessible_stage_hierarchy =
     !isAssistantProfile(fresh_profile) ||
     (fresh_permissions.can_view_clients && fresh_permissions.can_view_cases);
@@ -1889,6 +2012,9 @@ export const executeSmartSyncCycle = async (
       site_finances: (deps.deletedIds.site_finances || []).map((id) => ({
         id,
       })) as any,
+      stage_rollovers: (deps.deletedIds.stage_rollovers || []).map((id) => ({
+        id,
+      })) as any,
     };
 
     const total_deletes = Object.values(flat_deletes).reduce(
@@ -1922,6 +2048,9 @@ export const executeSmartSyncCycle = async (
         if (confirmedByTable.voice_tasks?.length) mapped.voice_tasks = confirmedByTable.voice_tasks;
         if (confirmedByTable.voice_task_recipients?.length) {
           mapped.voice_task_recipients = confirmedByTable.voice_task_recipients;
+        }
+        if (confirmedByTable.stage_rollovers?.length) {
+          mapped.stage_rollovers = confirmedByTable.stage_rollovers;
         }
         return mapped;
       };

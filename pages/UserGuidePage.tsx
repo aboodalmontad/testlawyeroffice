@@ -172,6 +172,11 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
     return groups;
   }, [lessons]);
 
+  const updatedLessons = React.useMemo(
+    () => lessons.filter((l) => l.isNewOrUpdated),
+    [lessons],
+  );
+
   const zoomableItems: LandingScreenshot[] = React.useMemo(() => {
     if (!activeLesson.image_url) return [];
     return [
@@ -306,17 +311,17 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
       <section className="bg-gradient-to-b from-[#0B192C] to-[#132642] text-white py-6 sm:py-10 border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 space-y-4 sm:space-y-5">
           <div className="max-w-3xl space-y-2">
-            <div className="text-xs font-bold text-[#DFB968] flex items-center gap-2">
-              <BookOpen className="w-4 h-4" />
+            <div className="text-xs font-bold text-[#DFB968] flex flex-wrap items-center gap-2 tabular-nums">
+              <BookOpen className="w-4 h-4 shrink-0" />
               <span>مركز المساعدة والتدريب العملي</span>
               <span>·</span>
-              <span>12 قسماً متكاملاً</span>
+              <span>{lessons.length} درساً تطبيقياً في {groupedLessons.length} محاور</span>
             </div>
             <h1 className="font-display text-xl sm:text-3xl font-extrabold text-white leading-snug">
               تعلّم إدارة مكتبك القانوني داخل التطبيق خطوة بخطوة
             </h1>
             <p className="text-xs sm:text-base text-slate-300 leading-relaxed">
-              دليل عملي مصمم للمحامين والمساعدين يشرح كل شاشة حقيقية في تطبيق «مكتب المحامي»، من فتح الحساب حتى المزامنة عبر الأجهزة.
+              دليل عملي للمحامين والمساعدين يشرح كل شاشة حقيقية في «مكتب المحامي»، من الدخول الذكي بلا إنترنت وتفعيل حسابات المساعدين حتى مزامنة الأرشيف المحلي وترحيل الجلسات عبر السنوات.
             </p>
           </div>
 
@@ -328,7 +333,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث عن أي سؤال أو وظيفة (مثال: موكل، إضبارة، مصروف)..."
+                placeholder="ابحث عن أي سؤال أو وظيفة (مثال: الأرشيف المحلي، تفعيل المساعد، ترحيل، موكل)..."
                 className="w-full pr-11 pl-11 py-3 sm:py-3.5 rounded-xl bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-base font-medium shadow-lg focus:outline-none focus:ring-2 focus:ring-[#C69C43]"
               />
               {searchQuery && (
@@ -369,6 +374,36 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 </button>
               ))}
             </div>
+
+            {/* Direct Jump Strip for New & Updated Capabilities */}
+            {!isSearching && updatedLessons.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-white/10 flex overflow-x-auto no-scrollbar sm:flex-wrap items-center gap-2 pb-1">
+                <span className="text-xs text-[#DFB968] font-bold ml-1 shrink-0 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>دروس الميزات الجديدة والمحدّثة:</span>
+                </span>
+                {updatedLessons.map((item) => {
+                  const isActive = item.id === activeLesson.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectLesson(item.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 border ${
+                        isActive
+                          ? "bg-white text-[#0B192C] border-white"
+                          : "bg-[#0B192C]/60 hover:bg-white/15 text-slate-200 border-white/15"
+                      }`}
+                    >
+                      <span className="tabular-nums opacity-75 ml-1">
+                        {String(item.order).padStart(2, "0")}.
+                      </span>
+                      <span>{item.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Search Results Strip */}
@@ -389,7 +424,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
 
               {searchResults.length === 0 ? (
                 <p className="text-xs sm:text-sm text-slate-200">
-                  لم نعثر على درس مطابق تماماً لعبارة البحث. جرّب كلمات أبسط مثل: «موكل»، «إضبارة»، «جلسة»، «مصروف»، «مساعد»، أو «مزامنة».
+                  لم نعثر على درس مطابق تماماً لعبارة البحث. جرّب كلمات أبسط مثل: «الأرشيف المحلي»، «تفعيل المساعد»، «ترحيل»، «وقف المتابعة»، «مهمة صوتية»، أو «مزامنة».
                 </p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -424,7 +459,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
         {/* Mobile Bottom Sheet Index Drawer */}
         {mobileIndexOpen && (
           <div
-            className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex flex-col justify-end"
+            className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex flex-col justify-end"
             onClick={() => setMobileIndexOpen(false)}
           >
             <div
@@ -480,7 +515,18 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                           >
                             {item.order}
                           </span>
-                          <span className="leading-snug">{item.title}</span>
+                          <span className="leading-snug flex-1">
+                            {item.title}
+                            {item.isNewOrUpdated && (
+                              <span
+                                className={`mr-1.5 text-[10px] font-extrabold ${
+                                  isCurrent ? "text-[#DFB968]" : "text-[#9E7B2F]"
+                                }`}
+                              >
+                                · {item.order >= 13 ? "جديد" : "محدّث"}
+                              </span>
+                            )}
+                          </span>
                         </button>
                       );
                     })}
@@ -535,7 +581,18 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                           >
                             {item.order}
                           </span>
-                          <span className="leading-relaxed">{item.title}</span>
+                          <span className="leading-relaxed flex-1">
+                            {item.title}
+                            {item.isNewOrUpdated && (
+                              <span
+                                className={`mr-1.5 text-[10px] font-extrabold ${
+                                  isCurrent ? "text-[#DFB968]" : "text-[#9E7B2F]"
+                                }`}
+                              >
+                                · {item.order >= 13 ? "جديد" : "محدّث"}
+                              </span>
+                            )}
+                          </span>
                         </button>
                       );
                     })}
@@ -618,10 +675,18 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
               {/* Header */}
               <div className="p-4 sm:p-8 border-b border-slate-100 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-extrabold text-[#9E7B2F] flex items-center gap-2 tabular-nums">
+                  <div className="text-xs font-extrabold text-[#9E7B2F] flex flex-wrap items-center gap-2 tabular-nums">
                     <span>الدرس {String(activeLesson.order).padStart(2, "0")} من {lessons.length}</span>
                     <span>·</span>
                     <span>{activeLesson.category}</span>
+                    {activeLesson.isNewOrUpdated && (
+                      <>
+                        <span>·</span>
+                        <span className="text-[#0B192C]">
+                          {activeLesson.order >= 13 ? "قسم جديد" : "محدّث بآخر الميزات"}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -735,6 +800,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                           <img
                             src={activeLesson.image_url}
                             alt={activeLesson.title}
+                            referrerPolicy="no-referrer"
                             className="w-full h-full object-contain"
                           />
                         </div>

@@ -8,7 +8,11 @@ import {
   Session,
   Stage,
 } from "../types";
-import { safe_revive_date, to_input_date_string } from "./dateUtils";
+import {
+  getCalendarYearFromDate,
+  safe_revive_date,
+  to_input_date_string,
+} from "./dateUtils";
 import { generateId } from "./idUtils";
 import { canAccessSpecificRecord } from "./visibilityControl";
 import {
@@ -82,13 +86,45 @@ export interface PostponeSessionParams {
   profile?: Profile | null;
   effectiveUserId?: string | null;
   userId?: string | null;
+  followUpSessionId?: string;
+  newStageId?: string;
 }
 
 export interface PostponeSessionResult {
   nextData: AppData;
   postponed: boolean;
   error: string | null;
+  createdStageId?: string | null;
+  mutatedStageIds?: string[];
+  createdSessionId?: string | null;
+  mutatedSessionIds?: string[];
 }
+
+const normalizeCourtName = (court?: string | null): string =>
+  String(court || "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const getStageCalendarYear = (stage: Stage): number | null => {
+  if (
+    typeof stage.stage_year === "number" &&
+    Number.isFinite(stage.stage_year) &&
+    stage.stage_year > 0
+  ) {
+    return stage.stage_year;
+  }
+  const firstSessionYear = getCalendarYearFromDate(stage.first_session_date);
+  if (firstSessionYear !== null) {
+    return firstSessionYear;
+  }
+  for (const s of stage.sessions || []) {
+    const sessionYear = getCalendarYearFromDate(s?.date);
+    if (sessionYear !== null) {
+      return sessionYear;
+    }
+  }
+  return null;
+};
 
 export const postponeSessionInAppData = ({
   data,
@@ -99,6 +135,8 @@ export const postponeSessionInAppData = ({
   profile,
   effectiveUserId,
   userId,
+  followUpSessionId,
+  newStageId,
 }: PostponeSessionParams): PostponeSessionResult => {
   if (permissions && !permissions.can_postpone_session) {
     return {
@@ -189,9 +227,16 @@ export const postponeSessionInAppData = ({
   const resolvedUserId =
     targetSession.user_id || effectiveUserId || userId || undefined;
 
-  const buildFollowUpSession = (base: Session, stageId?: string): Session => ({
+  const resolvedFollowUpSessionId = followUpSessionId || generateId("session");
+
+  const buildFollowUpSession = (
+    base: Session,
+    stageId?: string,
+    overrides?: Partial<Session>,
+  ): Session => ({
     ...base,
-    id: generateId("session"),
+    ...overrides,
+    id: resolvedFollowUpSessionId,
     date: normalizedNextDate,
     is_postponed: false,
     postponement_reason: reason,
@@ -204,6 +249,7 @@ export const postponeSessionInAppData = ({
   });
 
   if (!foundSession && standaloneMatch) {
+    const followUp = buildFollowUpSession(standaloneMatch, standaloneMatch.stage_id);
     const nextStandalone = (data.standalone_sessions || []).flatMap((s) =>
       s.id === sessionId
         ? [
@@ -214,7 +260,7 @@ export const postponeSessionInAppData = ({
               next_postponement_reason: reason,
               updated_at: monotonicNow,
             },
-            buildFollowUpSession(s, s.stage_id),
+            followUp,
           ]
         : [s],
     );
@@ -226,8 +272,190 @@ export const postponeSessionInAppData = ({
       },
       postponed: true,
       error: null,
+      createdStageId: null,
+      mutatedStageIds: [],
+      createdSessionId: followUp.id,
+      mutatedSessionIds: [sessionId, followUp.id],
     };
   }
+
+  const originYear =
+    getCalendarYearFromDate(foundSession!.date) ??
+    getStageCalendarYear(foundStage!);
+  const targetYear = getCalendarYearFromDate(normalizedNextDate);
+  const isNewCalendarYear =
+    originYear !== null && targetYear !== null && targetYear > originYear;
+
+  const markOriginalSessionPostponed = (s: Session): Session =>
+    s.id === sessionId
+      ? {
+          ...s,
+          is_postponed: true,
+          next_session_date: normalizedNextDate,
+          next_postponement_reason: reason,
+          updated_at: monotonicNow,
+        }
+      : s;
+
+  if (!isNewCalendarYear) {
+    const followUp = buildFollowUpSession(foundSession!, foundStage!.id);
+    const nextClients = (data.clients || []).map((c) =>
+      c.id === foundClient!.id
+        ? {
+            ...c,
+            updated_at: monotonicNow,
+            cases: (c.cases || []).map((cs) =>
+              cs.id === foundCase!.id
+                ? {
+                    ...cs,
+                    updated_at: monotonicNow,
+                    stages: (cs.stages || []).map((st) =>
+                      st.id === foundStage!.id
+                        ? {
+                            ...st,
+                            updated_at: monotonicNow,
+                            sessions: [
+                              ...(st.sessions || []).map(markOriginalSessionPostponed),
+                              followUp,
+                            ],
+                          }
+                        : st,
+                    ),
+                  }
+                : cs,
+            ),
+          }
+        : c,
+    );
+
+    return {
+      nextData: {
+        ...data,
+        clients: nextClients,
+      },
+      postponed: true,
+      error: null,
+      createdStageId: null,
+      mutatedStageIds: [],
+      createdSessionId: followUp.id,
+      mutatedSessionIds: [sessionId, followUp.id],
+    };
+  }
+
+  // Rolling over to a new calendar year: reuse existing target-year continuation stage if present
+  // to avoid duplicate stages, otherwise automatically create a new linked Stage within the same Case.
+  const caseStages = foundCase!.stages || [];
+  const targetCourtNorm = normalizeCourtName(
+    foundSession!.court || foundStage!.court,
+  );
+  const existingTargetStage =
+    caseStages.find(
+      (st) =>
+        st.id !== foundStage!.id &&
+        !st.decision_date &&
+        st.previous_stage_id === foundStage!.id &&
+        getStageCalendarYear(st) === targetYear,
+    ) ||
+    caseStages.find(
+      (st) =>
+        st.id !== foundStage!.id &&
+        !st.decision_date &&
+        getStageCalendarYear(st) === targetYear &&
+        normalizeCourtName(st.court) === targetCourtNorm,
+    ) ||
+    null;
+
+  if (existingTargetStage) {
+    const targetCaseNumber =
+      existingTargetStage.case_number ||
+      foundStage!.case_number ||
+      foundSession!.case_number ||
+      "";
+    const targetCourt =
+      foundSession!.court ||
+      existingTargetStage.court ||
+      foundStage!.court ||
+      "";
+    const followUp = buildFollowUpSession(foundSession!, existingTargetStage.id, {
+      court: targetCourt,
+      case_number: targetCaseNumber,
+    });
+
+    const nextClients = (data.clients || []).map((c) =>
+      c.id === foundClient!.id
+        ? {
+            ...c,
+            updated_at: monotonicNow,
+            cases: (c.cases || []).map((cs) =>
+              cs.id === foundCase!.id
+                ? {
+                    ...cs,
+                    updated_at: monotonicNow,
+                    stages: (cs.stages || []).map((st) => {
+                      if (st.id === foundStage!.id) {
+                        return {
+                          ...st,
+                          updated_at: monotonicNow,
+                          sessions: (st.sessions || []).map(
+                            markOriginalSessionPostponed,
+                          ),
+                        };
+                      }
+                      if (st.id === existingTargetStage.id) {
+                        return {
+                          ...st,
+                          updated_at: monotonicNow,
+                          sessions: [...(st.sessions || []), followUp],
+                        };
+                      }
+                      return st;
+                    }),
+                  }
+                : cs,
+            ),
+          }
+        : c,
+    );
+
+    return {
+      nextData: {
+        ...data,
+        clients: nextClients,
+      },
+      postponed: true,
+      error: null,
+      createdStageId: null,
+      mutatedStageIds: [],
+      createdSessionId: followUp.id,
+      mutatedSessionIds: [sessionId, followUp.id],
+    };
+  }
+
+  const resolvedNewStageId = newStageId || generateId("stage");
+  const inheritedCaseNumber =
+    foundStage!.case_number || foundSession!.case_number || "";
+  const resolvedCourt = foundSession!.court || foundStage!.court || "";
+  const followUp = buildFollowUpSession(foundSession!, resolvedNewStageId, {
+    court: resolvedCourt,
+    case_number: inheritedCaseNumber,
+  });
+
+  const newStage: Stage = {
+    id: resolvedNewStageId,
+    case_id: foundCase!.id,
+    court: resolvedCourt,
+    case_number: inheritedCaseNumber,
+    stage_year: targetYear!,
+    previous_stage_id: foundStage!.id,
+    first_session_date: normalizedNextDate,
+    sessions: [followUp],
+    updated_at: monotonicNow,
+    user_id:
+      foundStage!.user_id ||
+      foundCase!.user_id ||
+      foundClient!.user_id ||
+      resolvedUserId,
+  };
 
   const nextClients = (data.clients || []).map((c) =>
     c.id === foundClient!.id
@@ -239,27 +467,19 @@ export const postponeSessionInAppData = ({
               ? {
                   ...cs,
                   updated_at: monotonicNow,
-                  stages: (cs.stages || []).map((st) =>
+                  stages: (cs.stages || []).flatMap((st) =>
                     st.id === foundStage!.id
-                      ? {
-                          ...st,
-                          updated_at: monotonicNow,
-                          sessions: [
-                            ...(st.sessions || []).map((s) =>
-                              s.id === sessionId
-                                ? {
-                                    ...s,
-                                    is_postponed: true,
-                                    next_session_date: normalizedNextDate,
-                                    next_postponement_reason: reason,
-                                    updated_at: monotonicNow,
-                                  }
-                                : s,
+                      ? [
+                          {
+                            ...st,
+                            updated_at: monotonicNow,
+                            sessions: (st.sessions || []).map(
+                              markOriginalSessionPostponed,
                             ),
-                            buildFollowUpSession(foundSession!, st.id),
-                          ],
-                        }
-                      : st,
+                          },
+                          newStage,
+                        ]
+                      : [st],
                   ),
                 }
               : cs,
@@ -275,6 +495,10 @@ export const postponeSessionInAppData = ({
     },
     postponed: true,
     error: null,
+    createdStageId: newStage.id,
+    mutatedStageIds: [newStage.id],
+    createdSessionId: followUp.id,
+    mutatedSessionIds: [sessionId, followUp.id],
   };
 };
 

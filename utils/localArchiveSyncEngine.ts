@@ -799,6 +799,77 @@ async function executeSingleOperation(
   throw new Error(`نوع عملية غير مدعوم: ${op.kind}`);
 }
 
+async function ensureClientAndCaseDirectories(params: {
+  clients: Client[];
+  adapter: ArchiveFileSystemAdapter;
+  summary: ArchiveSyncSummary;
+  onStatusMessage?: (message: string) => void;
+}): Promise<void> {
+  const { clients, adapter, summary, onStatusMessage } = params;
+  if (adapter.isReadOnly || typeof adapter.ensureDirectory !== "function") {
+    return;
+  }
+  if (clients.length === 0) return;
+
+  onStatusMessage?.("يجري إنشاء وتجهيز مجلدات الموكلين والقضايا...");
+
+  const ensuredClients = new Set<string>();
+  const ensuredPairs = new Set<string>();
+
+  for (const client of clients) {
+    const clientFolder = sanitizeArchiveSegment(client.name, "موكل", 120);
+    const clientKey = normalizeArchiveMatchKey(clientFolder);
+    const cases = client.cases || [];
+
+    if (cases.length === 0) {
+      if (ensuredClients.has(clientKey)) continue;
+      ensuredClients.add(clientKey);
+      try {
+        await adapter.ensureDirectory(clientFolder);
+      } catch (err: any) {
+        summary.failedCount++;
+        summary.operations.push({
+          id: createOpId("ensure-dir"),
+          statusLabel: "فشل",
+          direction: "app_to_disk",
+          fileName: "مجلد الموكل",
+          clientName: client.name,
+          caseSubject: "",
+          relativePath: clientFolder,
+          message:
+            err?.message || `تعذر إنشاء مجلد الموكل: ${clientFolder}`,
+        });
+      }
+      continue;
+    }
+
+    for (const caseItem of cases) {
+      const caseFolder = buildCaseArchiveFolderName(caseItem);
+      const pairKey = `${clientKey}::${normalizeArchiveMatchKey(caseFolder)}`;
+      if (ensuredPairs.has(pairKey)) continue;
+      ensuredPairs.add(pairKey);
+      ensuredClients.add(clientKey);
+      try {
+        await adapter.ensureDirectory(clientFolder, caseFolder);
+      } catch (err: any) {
+        summary.failedCount++;
+        summary.operations.push({
+          id: createOpId("ensure-dir"),
+          statusLabel: "فشل",
+          direction: "app_to_disk",
+          fileName: "مجلد القضية",
+          clientName: client.name,
+          caseSubject: caseItem.subject,
+          relativePath: `${clientFolder}/${caseFolder}`,
+          message:
+            err?.message ||
+            `تعذر إنشاء مجلد القضية: ${clientFolder}/${caseFolder}`,
+        });
+      }
+    }
+  }
+}
+
 export async function runLocalArchiveSync(
   options: RunLocalArchiveSyncOptions,
 ): Promise<ArchiveSyncSummary> {
@@ -2088,6 +2159,13 @@ export async function runLocalArchiveSync(
     await stateStore.saveManifest(manifest);
     await stateStore.saveTombstones(tombstones);
   }
+
+  await ensureClientAndCaseDirectories({
+    clients,
+    adapter,
+    summary,
+    onStatusMessage,
+  });
 
   await safeAppendLogs(stateStore, pendingLogs);
   summary.completedAt = new Date().toISOString();

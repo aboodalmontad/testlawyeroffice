@@ -169,6 +169,17 @@ export const to_input_date_string = (
   return `${year}-${month}-${day}`;
 };
 
+export const getCalendarYearFromDate = (
+  date: Date | string | null | undefined,
+): number | null => {
+  const normalized = to_input_date_string(date);
+  if (!normalized) return null;
+  const match = normalized.match(/^(\d{4})-\d{2}-\d{2}$/);
+  if (!match) return null;
+  const year = parseInt(match[1], 10);
+  return Number.isFinite(year) && year > 0 ? year : null;
+};
+
 /**
  * A robust helper function to parse a 'YYYY-MM-DD' string from an input field into a Date object.
  * It correctly handles timezones by creating the date at midnight in the user's local timezone.

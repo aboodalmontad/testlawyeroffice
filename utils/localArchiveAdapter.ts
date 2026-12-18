@@ -442,6 +442,20 @@ export class BrowserFsaArchiveAdapter implements ArchiveFileSystemAdapter {
     });
   }
 
+  async ensureDirectory(
+    clientFolder: string,
+    caseFolder?: string,
+  ): Promise<void> {
+    const safeClient = sanitizeArchiveSegment(clientFolder, "موكل", 120);
+    const clientDir = await this.rootHandle.getDirectoryHandle(safeClient, {
+      create: true,
+    });
+    if (caseFolder) {
+      const safeCase = sanitizeArchiveSegment(caseFolder, "قضية", 190);
+      await clientDir.getDirectoryHandle(safeCase, { create: true });
+    }
+  }
+
   async writeFile(
     relativePath: string,
     file: File | Blob,

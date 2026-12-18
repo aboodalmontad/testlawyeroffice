@@ -126,39 +126,70 @@ const get_initial_data = (): AppData => ({
 const migrate_data = (old_data: any): AppData => {
   if (!old_data) return get_initial_data();
 
-  const migrate_session = (s: any): Session => ({
-    id: s.id,
-    court: s.court || "",
-    case_number: s.case_number || s.caseNumber || "",
-    date: s.date || "",
-    client_name: s.client_name || s.clientName || "",
-    opponent_name: s.opponent_name || s.opponentName || "",
-    postponement_reason: s.postponement_reason || s.postponementReason,
-    next_postponement_reason:
-      s.next_postponement_reason || s.nextPostponementReason,
-    is_postponed: Boolean(s.is_postponed ?? s.isPostponed),
-    next_session_date: s.next_session_date || s.nextSessionDate,
-    assignee: s.assignee,
-    stage_id: s.stage_id || s.stageId,
-    stage_decision_date: s.stage_decision_date || s.stageDecisionDate,
-    updated_at: s.updated_at || s.updatedAt,
-    user_id: s.user_id || s.userId,
-  });
+  const migrate_session = (s: any): Session => {
+    const {
+      caseNumber: _cn,
+      clientName: _cln,
+      opponentName: _opn,
+      postponementReason: _pr,
+      nextPostponementReason: _npr,
+      isPostponed: _ip,
+      nextSessionDate: _nsd,
+      stageId: _sid,
+      stageDecisionDate: _sdd,
+      updatedAt: _ua,
+      userId: _uid,
+      ...rest
+    } = s || {};
+    return {
+      ...rest,
+      id: s.id,
+      court: s.court || "",
+      case_number: s.case_number || s.caseNumber || "",
+      date: s.date || "",
+      client_name: s.client_name || s.clientName || "",
+      opponent_name: s.opponent_name || s.opponentName || "",
+      postponement_reason: s.postponement_reason || s.postponementReason,
+      next_postponement_reason:
+        s.next_postponement_reason || s.nextPostponementReason,
+      is_postponed: Boolean(s.is_postponed ?? s.isPostponed),
+      next_session_date: s.next_session_date || s.nextSessionDate,
+      assignee: s.assignee,
+      stage_id: s.stage_id || s.stageId,
+      stage_decision_date: s.stage_decision_date || s.stageDecisionDate,
+      updated_at: s.updated_at || s.updatedAt,
+      user_id: s.user_id || s.userId,
+    };
+  };
 
-  const migrate_stage = (st: any): Stage => ({
-    id: st.id,
-    court: st.court || "",
-    case_number: st.case_number || st.caseNumber || "",
-    first_session_date: st.first_session_date || st.firstSessionDate,
-    sessions: (st.sessions || []).map(migrate_session),
-    decision_date: st.decision_date || st.decisionDate,
-    decision_number: st.decision_number || st.decisionNumber,
-    decision_summary: st.decision_summary || st.decisionSummary,
-    decision_notes: st.decision_notes || st.decisionNotes,
-    updated_at: st.updated_at || st.updatedAt,
-    user_id: st.user_id || st.userId,
-    case_id: st.case_id || st.caseId,
-  });
+  const migrate_stage = (st: any): Stage => {
+    const rawStageYear = st.stage_year ?? st.stageYear;
+    const parsedStageYear =
+      typeof rawStageYear === "number"
+        ? rawStageYear
+        : rawStageYear !== undefined && rawStageYear !== null && rawStageYear !== ""
+          ? Number(rawStageYear)
+          : undefined;
+    return {
+      id: st.id,
+      court: st.court || "",
+      case_number: st.case_number || st.caseNumber || "",
+      stage_year:
+        parsedStageYear !== undefined && Number.isFinite(parsedStageYear)
+          ? parsedStageYear
+          : undefined,
+      previous_stage_id: st.previous_stage_id || st.previousStageId || undefined,
+      first_session_date: st.first_session_date || st.firstSessionDate,
+      sessions: (st.sessions || []).map(migrate_session),
+      decision_date: st.decision_date || st.decisionDate,
+      decision_number: st.decision_number || st.decisionNumber,
+      decision_summary: st.decision_summary || st.decisionSummary,
+      decision_notes: st.decision_notes || st.decisionNotes,
+      updated_at: st.updated_at || st.updatedAt,
+      user_id: st.user_id || st.userId,
+      case_id: st.case_id || st.caseId,
+    };
+  };
 
   const migrate_case = (c: any): Case => ({
     id: c.id,
@@ -632,7 +663,8 @@ export const useSupabaseData = (
       "avocat.nahwi@gmail.com",
       "sy963958932922@email.com",
     ];
-    if (user.email && adminEmails.includes(user.email)) return true;
+    const normalizedEmail = (user.email || "").trim().toLowerCase();
+    if (normalizedEmail && adminEmails.includes(normalizedEmail)) return true;
     const current_user_profile = data.profiles.find((p) => p.id === user.id);
     return current_user_profile?.role === "admin";
   }, [user, data.profiles]);
@@ -2834,6 +2866,9 @@ export const useSupabaseData = (
         return "التاريخ المحدد غير صالح.";
       }
 
+      const generatedFollowUpSessionId = generateId("session");
+      const generatedRolloverStageId = generateId("stage");
+
       set_full_data((prev) => {
         const result = postponeSessionInAppData({
           data: prev,
@@ -2844,9 +2879,19 @@ export const useSupabaseData = (
           profile: current_user_profile,
           effectiveUserId: effective_user_id,
           userId: user?.id || null,
+          followUpSessionId: generatedFollowUpSessionId,
+          newStageId: generatedRolloverStageId,
         });
         if (result.postponed) {
-          mark_dirty_records("sessions", [session_id]);
+          mark_dirty_records(
+            "sessions",
+            result.mutatedSessionIds && result.mutatedSessionIds.length > 0
+              ? result.mutatedSessionIds
+              : [session_id],
+          );
+          if (result.mutatedStageIds && result.mutatedStageIds.length > 0) {
+            mark_dirty_records("stages", result.mutatedStageIds);
+          }
         }
         return result.postponed ? result.nextData : prev;
       });

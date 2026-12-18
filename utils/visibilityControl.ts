@@ -44,6 +44,7 @@ export interface VisibilityFlatData {
   audit_logs?: any[];
   voice_tasks?: any[];
   voice_task_recipients?: any[];
+  stage_rollovers?: any[];
 }
 
 export const FULL_OWNER_PERMISSIONS: Permissions = {
@@ -56,6 +57,7 @@ export const FULL_OWNER_PERMISSIONS: Permissions = {
   can_add_case: true,
   can_edit_case: true,
   can_delete_case: true,
+  can_rollover_cases: true,
   can_view_sessions: true,
   can_add_session: true,
   can_edit_session: true,
@@ -610,6 +612,10 @@ export const enforceVisibilityOnFlatData = <T extends VisibilityFlatData>(
     invoices: canViewFinance ? filterByOffice(flatData.invoices) : [],
     invoice_items: canViewFinance ? filterByOffice(flatData.invoice_items) : [],
     case_documents: canViewDocs ? filterByOffice(flatData.case_documents) : [],
+    stage_rollovers:
+      state.canViewCases && state.canViewClients
+        ? filterByOffice(flatData.stage_rollovers)
+        : [],
   };
 };
 
@@ -704,6 +710,12 @@ export const enforceVisibilityOnAppData = (
           (d) => !ownerId || !d.user_id || d.user_id === ownerId,
         )
       : [],
+    stage_rollovers:
+      state.canViewCases && state.canViewClients
+        ? (appData.stage_rollovers || []).filter(
+            (r) => !ownerId || !r.user_id || r.user_id === ownerId,
+          )
+        : [],
   };
 };
 

@@ -79,6 +79,7 @@ const PermissionsEditor: React.FC<{
         { key: "can_add_case", label: "إضافة قضية" },
         { key: "can_edit_case", label: "تعديل قضية" },
         { key: "can_delete_case", label: "حذف قضية" },
+        { key: "can_rollover_cases", label: "تدوير الدعاوى السنوي" },
       ],
     },
     {

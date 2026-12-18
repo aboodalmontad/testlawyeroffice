@@ -1403,6 +1403,8 @@ export const upsert_data_to_supabase = async (
       id: stage.id,
       court: stage.court,
       case_number: stage.case_number,
+      stage_year: stage.stage_year ?? null,
+      previous_stage_id: stage.previous_stage_id ?? null,
       first_session_date: stage.first_session_date,
       decision_date: stage.decision_date,
       decision_number: stage.decision_number,

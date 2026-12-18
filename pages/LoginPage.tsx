@@ -659,6 +659,7 @@ const LoginPage: React.FC<auth_page_props> = ({
             } else if (form.password) {
               const phone = normalize_mobile_to_e164(form.mobile);
               const email = `sy${phone!.substring(1)}@email.com`;
+              localStorage.removeItem("lawyerAppManualLogout");
               const { data: sign_in_data } =
                 await supabase.auth.signInWithPassword({
                   email,
@@ -741,6 +742,7 @@ const LoginPage: React.FC<auth_page_props> = ({
             if (form.password) {
               const phone = normalize_mobile_to_e164(form.mobile);
               const email = `sy${phone!.substring(1)}@email.com`;
+              localStorage.removeItem("lawyerAppManualLogout");
               const { data: sign_in_data } =
                 await supabase.auth.signInWithPassword({
                   email,
@@ -790,6 +792,7 @@ const LoginPage: React.FC<auth_page_props> = ({
             } else if (form.password) {
               const phone = normalize_mobile_to_e164(form.mobile);
               const email = `sy${phone!.substring(1)}@email.com`;
+              localStorage.removeItem("lawyerAppManualLogout");
               const { data: sign_in_data } =
                 await supabase.auth.signInWithPassword({
                   email,
@@ -848,6 +851,7 @@ const LoginPage: React.FC<auth_page_props> = ({
 
     if (auth_step === "login") {
       try {
+        localStorage.removeItem("lawyerAppManualLogout");
         const { data: sign_in_data, error: sign_in_error } =
           await supabase.auth.signInWithPassword({
             email,
@@ -1013,6 +1017,7 @@ const LoginPage: React.FC<auth_page_props> = ({
                 console.log(
                   "Offline login successful using cached credentials.",
                 );
+                localStorage.removeItem("lawyerAppManualLogout");
                 sessionStorage.setItem(`just_logged_in_user_${cached_user.id}`, "true");
                 on_login_success(cached_user);
                 return; // Exit early on successful offline login
@@ -1073,6 +1078,9 @@ const LoginPage: React.FC<auth_page_props> = ({
           meta_data.role = "user";
         }
 
+        if (!is_assistant_signup) {
+          localStorage.removeItem("lawyerAppManualLogout");
+        }
         const { data, error: sign_up_error } =
           await supabase.auth.admin.createUser({
             email,
@@ -1719,7 +1727,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         </div>
 
         <div className="mt-8 text-center">
-          <p className="text-xs text-gray-400 mb-1">الإصدار: 13-12-2026</p>
+          <p className="text-xs text-gray-400 mb-1">الإصدار: 18-12-2026</p>
           <p className="text-xs text-gray-400">
             جميع حقوق الملكية محفوظة لشركة الحلول التقنية ©{" "}
             {new Date().getFullYear()}

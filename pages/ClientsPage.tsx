@@ -17,6 +17,7 @@ import {
 import { Client, Case, Stage, Session, AccountingEntry } from "../types";
 import {
   format_date,
+  getCalendarYearFromDate,
   to_input_date_string,
   parse_input_date_string,
 } from "../utils/dateUtils";
@@ -473,13 +474,17 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
           if (court || case_number || first_session_date) {
             const parsed_first_session_date =
               parse_input_date_string(first_session_date);
+            const normalized_first_date = parsed_first_session_date
+              ? to_input_date_string(parsed_first_session_date)
+              : undefined;
             const new_stage: Stage = {
               id: `stage-${Date.now()}`,
               court: court || "غير محدد",
               case_number: case_number || "",
-              first_session_date: parsed_first_session_date
-                ? to_input_date_string(parsed_first_session_date)
+              stage_year: normalized_first_date
+                ? getCalendarYearFromDate(normalized_first_date) ?? undefined
                 : undefined,
+              first_session_date: normalized_first_date,
               sessions: [],
               updated_at: new Date().toISOString(),
               user_id: effective_user_id,
@@ -560,9 +565,9 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                                 };
                               });
 
-                              // If no session with ID ending with "-first" exists, but first_session_date is set, let's create it
+                              // If no session with ID ending with "-first" exists and the stage has no sessions yet, create it
                               const has_first_session = updated_sessions.some((s) => s.id.endsWith("-first"));
-                              if (!has_first_session && stage_data.first_session_date) {
+                              if (!has_first_session && updated_sessions.length === 0 && stage_data.first_session_date) {
                                 updated_sessions.push({
                                   id: `session-${Date.now()}-first`,
                                   court: stage_data.court || st.court || "غير محدد",
@@ -580,6 +585,16 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                               return {
                                 ...st,
                                 ...stage_data,
+                                stage_year:
+                                  stage_data.stage_year ??
+                                  st.stage_year ??
+                                  (stage_data.first_session_date
+                                    ? getCalendarYearFromDate(stage_data.first_session_date) ?? undefined
+                                    : undefined),
+                                previous_stage_id:
+                                  stage_data.previous_stage_id !== undefined
+                                    ? stage_data.previous_stage_id
+                                    : st.previous_stage_id,
                                 sessions: updated_sessions,
                                 updated_at: new Date().toISOString(),
                               };
@@ -598,13 +613,17 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
         const parsed_first_session_date = parse_input_date_string(
           stage_data.first_session_date,
         );
+        const normalized_first_date = parsed_first_session_date
+          ? to_input_date_string(parsed_first_session_date)
+          : undefined;
         const new_stage: Stage = {
           id: `stage-${Date.now()}`,
           court: stage_data.court || "غير محدد",
           case_number: stage_data.case_number || "",
-          first_session_date: parsed_first_session_date
-            ? to_input_date_string(parsed_first_session_date)
+          stage_year: normalized_first_date
+            ? getCalendarYearFromDate(normalized_first_date) ?? undefined
             : undefined,
+          first_session_date: normalized_first_date,
           sessions: [],
           user_id: effective_user_id,
           updated_at: new Date().toISOString(),

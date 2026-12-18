@@ -114,6 +114,64 @@ async function robustFetch(
   }
 }
 
+const lockQueues = new Map<string, Promise<any>>();
+
+async function inMemoryLock<T>(
+  name: string,
+  _acquireTimeout: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = lockQueues.get(name) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  lockQueues.set(name, current);
+  try {
+    await prev.catch(() => {});
+    return await fn();
+  } finally {
+    release();
+    if (lockQueues.get(name) === current) {
+      lockQueues.delete(name);
+    }
+  }
+}
+
+export function clear_supabase_auth_storage(): void {
+  try {
+    if (typeof window === "undefined") return;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (
+        key &&
+        ((key.startsWith("sb-") && key.includes("auth-token")) ||
+          key === "supabase.auth.token")
+      ) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch (e) {
+    console.warn("Failed to clear Supabase localStorage keys:", e);
+  }
+  try {
+    if (typeof window !== "undefined") {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (
+          key &&
+          ((key.startsWith("sb-") && key.includes("auth-token")) ||
+            key === "supabase.auth.token")
+        ) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    }
+  } catch (e) {
+    console.warn("Failed to clear Supabase sessionStorage keys:", e);
+  }
+}
+
 let supabase: SupabaseClient | null = null;
 
 export function get_supabase_client(): SupabaseClient | null {
@@ -131,10 +189,8 @@ export function get_supabase_client(): SupabaseClient | null {
         autoRefreshToken: true,
         detectSessionInUrl: true,
         lockAcquireTimeout: 60000, // Increase to 60 seconds to prevent lock stealing during retries
-        // Custom immediate lock bypass to avoid navigator.locks inside iframe environments
-        lock: async (name: string, acquireTimeout: number, fn: () => Promise<any>) => {
-          return await fn();
-        },
+        // In-memory per-tab lock avoids navigator.locks iframe hangs while serializing refresh & signOut
+        lock: inMemoryLock as any,
       } as any,
       global: {
         // Use our robust fetch wrapper for all Supabase requests

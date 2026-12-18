@@ -18,11 +18,19 @@ import {
   MessageCircle,
   Printer,
   Check,
-  Sparkles,
   Building2,
   ClipboardList,
+  HardDrive,
+  Lock,
+  Mic,
+  ArrowUpDown,
+  PauseCircle,
+  BookOpen,
 } from "lucide-react";
-import { HeroAppShowcase, ScreenshotsGallery } from "../components/LandingAppShowcase";
+import {
+  HeroAppShowcase,
+  ScreenshotsGallery,
+} from "../components/LandingAppShowcase";
 import {
   DEFAULT_LANDING_CONTACT,
   DEFAULT_SUBSCRIPTION_PACKAGES,
@@ -41,40 +49,67 @@ interface LandingPageProps {
 
 const PROBLEMS_SOLUTIONS = [
   {
-    problem: "تشتت ملفات القضايا والوكالات والمستندات",
+    problem: "تشتت ملفات القضايا والوكالات والأرشيف الورقي",
     solution:
-      "تنظيم بيانات الموكلين والأضابير والمراحل القضائية مع حفظ صور الوكالات والمذكرات والملاحظات في ملف واحد لكل قضية.",
+      "هيكل موحد للموكلين والأضابير والمراحل مع مزامنة ثنائية لمجلد الأرشيف على الكمبيوتر تنشئ مجلدات كل الموكلين والقضايا تلقائياً.",
     icon: FolderOpen,
   },
   {
-    problem: "نسيان مواعيد الجلسات أو المواعيد المهمة",
+    problem: "تداخل أرقام الأساس بين السنوات عند تأجيل الجلسات",
     solution:
-      "مفكرة يومية وتقويم شهري يجمع الجلسات والمواعيد مع تنبيهات استباقية ومتابعة للجلسات غير المرحلة.",
-    icon: CalendarDays,
+      "عند ترحيل جلسة إلى سنة ميلادية جديدة يُنشئ النظام مرحلة جديدة مترابطة تلقائياً مع حفظ أرقام وسجلات السنوات السابقة دون تغيير.",
+    icon: ArrowUpDown,
   },
   {
-    problem: "صعوبة متابعة المهام الإدارية والمكتبية",
+    problem: "الحاجة إلى ضبط دخول المساعدين وحماية سرية الملفات",
     solution:
-      "نظام مهام مصنّف حسب المحكمة أو الموقع مع مستويات أولوية، ومهام خاصة بكل قضية، وإمكانية إرسال مهام صوتية للفريق.",
-    icon: CheckSquare,
-  },
-  {
-    problem: "عدم وضوح الحسابات والأتعاب والمصاريف",
-    solution:
-      "سجل قيود مالية للمقبوضات والمصروفات للمكتب ولكل قضية بالليرة السورية، مع إصدار فواتير وتقارير قابلة للطباعة.",
-    icon: Calculator,
-  },
-  {
-    problem: "صعوبة متابعة عمل المساعدين والموظفين",
-    solution:
-      "ربط حسابات المساعدين بمكتب المحامي مع تحديد دقيق لـ 29 صلاحية وصول ومراقبة العمليات عبر سجل النشاطات.",
+      "موافقة مرحلية تبدأ بتفعيل المنصة ثم اعتماد المحامي المدير وتخصيص الصلاحيات، مع خيار حصر المساعد بالمهام والجلسات الموكلة له فقط.",
     icon: UserCheck,
   },
   {
-    problem: "صعوبة الوصول إلى المعلومات خارج المكتب",
+    problem: "انقطاع الإنترنت داخل قاعات المحاكم",
     solution:
-      "استخدام مباشر من الهاتف أو التابلت أو الكمبيوتر مع تخزين محلي يتيح العمل دون إنترنت ومزامنة سحابية عند الاتصال.",
+      "تسجيل دخول محلي يفحص قاعدة البيانات المحفوظة على جهازك لتعمل فوراً دون انتظار، وتجري المزامنة مع السحابة تلقائياً عند الاتصال.",
     icon: Smartphone,
+  },
+  {
+    problem: "نسيان الجلسات غير المرحلة أو استمرار تنبيهات القضايا الموقوفة",
+    solution:
+      "متابعة ذكية للجلسات غير المرحلة، مع زر «وقف المتابعة للقضية» والانتقال المباشر من جدول اليوم إلى تفاصيل القضية.",
+    icon: PauseCircle,
+  },
+  {
+    problem: "عدم وضوح المقبوضات والمصروفات ومتابعة عمل الفريق",
+    solution:
+      "محاسبة دقيقة بالليرة السورية للمكتب ولكل قضية، فواتير A4 قابلة للطباعة، مهام صوتية، وسجل نشاطات تدقيقي شامل.",
+    icon: Calculator,
+  },
+];
+
+const RECENT_HIGHLIGHTS = [
+  {
+    title: "ترحيل الجلسات التلقائي عبر السنوات",
+    description:
+      "تأجيل أي جلسة إلى سنة جديدة ينشئ مرحلة جديدة مرتبطة ضمن القضية نفسها مع نقل كامل البيانات وحماية السجل التاريخي.",
+    icon: ArrowUpDown,
+  },
+  {
+    title: "دخول محلي أولاً ومزامنة سحابية ذكية",
+    description:
+      "يفحص التطبيق قاعدة بيانات جهازك عند الدخول لتبدأ فوراً حتى بدون إنترنت، ويرفع التعديلات ويجري المزامنة فور عودة الاتصال.",
+    icon: RefreshCw,
+  },
+  {
+    title: "وقف المتابعة والانتقال المباشر للقضية",
+    description:
+      "أوقف متابعة أي قضية مؤقتاً لتخرج من قائمة «غير مرحلة»، وانتقل بنقرة واحدة من جدول الجلسات إلى ملف القضية الكامل.",
+    icon: PauseCircle,
+  },
+  {
+    title: "المهام الصوتية وسجل النشاطات",
+    description:
+      "سجّل مهاماً صوتية ومصورة للمساعدين داخل المحاكم والمكتب، وراجع سجل كل تعديل وإضافة ودخول بالوقت والتاريخ.",
+    icon: Mic,
   },
 ];
 
@@ -82,120 +117,128 @@ const FEATURES = [
   {
     title: "إدارة الموكلين",
     description:
-      "حفظ بيانات الموكلين ومعلومات التواصل مع بحث فوري، واستيراد جهات الاتصال في المتصفحات المدعومة، وكشف حساب للطباعة.",
+      "حفظ بيانات الموكلين ومعلومات التواصل مع بحث فوري، واستيراد جهات الاتصال، وطباعة كشف حساب شامل للموكل.",
     icon: Users,
   },
   {
-    title: "إدارة الأضابير والقضايا",
+    title: "إدارة الأضابير والمراحل المتعددة",
     description:
-      "تسجيل موضوع القضية والخصم واتفاق الأتعاب وحالة القضية (جارية، مغلقة، معلقة) مع ملاحظات قابلة للتحديد عند الإتمام.",
+      "تسجيل موضوع القضية والخصم واتفاق الأتعاب وحالة القضية (نشطة، مغلقة، موقوفة المتابعة) مع ملاحظات قابلة للإتمام.",
     icon: Scale,
   },
   {
-    title: "حفظ الوكالات والمستندات والمرفقات",
+    title: "مزامنة الأرشيف المحلي مع الجهاز",
     description:
-      "رفع ملفات PDF وWord والصور (كالوكالات والعقود والمذكرات) أو التقاطها مباشرة بالكاميرا مع معاينة فورية داخل القضية.",
+      "ربط مباشر لمجلد الأرشيف على الكمبيوتر بصيغة (الموكل ← القضية ← الوثائق) مع حماية الحذف وحل التعارضات وسجل دائم.",
+    icon: HardDrive,
+  },
+  {
+    title: "حفظ الوكالات والماسح الضوئي",
+    description:
+      "رفع ملفات PDF وWord والصور (كالوكالات والعقود) أو التقاطها بالكاميرا عبر ماسح المستندات الضوئي ومعاينتها فوراً.",
     icon: FileText,
   },
   {
-    title: "متابعة المحاكم والجلسات",
+    title: "متابعة المحاكم والترحيل السنوي",
     description:
-      "إدارة تعدد المراحل القضائية، تواريخ الجلسات، أسباب التأجيل، ترحيل الجلسات، وتسجيل رقم وملخص القرار عند الحسم.",
+      "إدارة جلسات كل مرحلة وسنة أساسها، أسباب التأجيل، الترحيل التلقائي عبر السنوات الميلادية، وتسجيل رقم وملخص قرار الحسم.",
     icon: Building2,
   },
   {
-    title: "التقويم والمواعيد",
+    title: "التقويم والمواعيد والتنبيهات",
     description:
-      "مفكرة يومية وتقويم شهري يوضح الجلسات والمواعيد حسب التاريخ، مع تنبيهات صوتية وبصرية قبل الموعد بمدة قابلة للتحديد.",
+      "مفكرة يومية وتقويم شهري يوضح الجلسات والمواعيد حسب التاريخ، مع تنبيهات صوتية وبصرية قبل الموعد بمدة محددة.",
     icon: CalendarDays,
   },
   {
-    title: "المهام والتذكيرات والمهام الصوتية",
+    title: "المهام الميدانية والمهام الصوتية",
     description:
-      "تقسيم المهام الإدارية والمكتبية حسب المحكمة والمكلف، ومشاركة جدول الأعمال عبر واتساب، مع دعم تسجيل المهام الصوتية.",
+      "تقسيم الأعمال داخل المكتب وخارجه حسب المحكمة والمكلف، تسجيل مهام صوتية أو مصورة، ومشاركة جدول الأعمال عبر واتساب.",
     icon: ClipboardList,
   },
   {
-    title: "الحسابات والإيرادات والمصروفات",
+    title: "تفعيل المساعدين وعزل الصلاحيات",
     description:
-      "تسجيل المقبوضات والمصروفات للمكتب ولكل قضية، حساب الرصيد الصافي تلقائياً، وإنشاء فواتير مع الضريبة والحسم وطباعتها.",
+      "اعتماد المساعد من إدارة المنصة ثم قبوله من مدير المكتب وتخصيص الصلاحيات وحصر ما يراه بالمهام والجلسات الموكلة له فقط.",
+    icon: Lock,
+  },
+  {
+    title: "المحاسبة والفواتير والتقارير",
+    description:
+      "تسجيل المقبوضات والمصروفات للمكتب ولكل قضية، حساب الرصيد الصافي تلقائياً، وإصدار فواتير A4 ورسوم بيانية مالية.",
     icon: Calculator,
   },
   {
-    title: "إدارة الموظفين والمساعدين",
+    title: "العمل دون إنترنت والنسخ الاحتياطي",
     description:
-      "إنشاء حساب مساعد مرتبط برقم المحامي الرئيسي، تفعيل أو إيقاف الحساب، وتخصيص الصلاحيات وسجل نشاطات المكتب.",
-    icon: UserCheck,
-  },
-  {
-    title: "المزامنة والنسخ الاحتياطي",
-    description:
-      "حفظ محلي عبر IndexedDB للعمل حتى عند انقطاع الإنترنت، مع مزامنة سحابية تلقائية ويدوية وتصدير/استيراد نسخ JSON.",
+      "تخزين محلي سريع عبر IndexedDB مع مزامنة ثنائية عند الاتصال، وتصدير/استيراد نسخ JSON احتياطية كاملة.",
     icon: RefreshCw,
   },
   {
-    title: "العمل عبر الأجهزة المدعومة (PWA)",
+    title: "الطباعة وسجل النشاطات والـ PWA",
     description:
-      "تصميم متجاوب يعمل بسلاسة على الكمبيوتر والهاتف والتابلت مع إمكانية تثبيت التطبيق على الشاشة الرئيسية.",
-    icon: Smartphone,
+      "تثبيت مباشر كتطبيق على الكمبيوتر والهاتف والتابلت مع طباعة منظمة لجداول الأعمال وسجل نشاطات تدقيقي للفريق.",
+    icon: Printer,
   },
   {
-    title: "الطباعة والتقارير",
+    title: "دليل استخدام تفاعلي محدث",
     description:
-      "تقارير مالية ومخططات بيانية وطباعة كشوفات الموكلين والفواتير وجدول الأعمال اليومي بتنسيق منظم للطباعة.",
-    icon: Printer,
+      "دليل عملي خطوة بخطوة بأسماء الأزرار الحقيقية وأمثلة مكتبية يغطي كل أقسام التطبيق والميزات المستحدثة.",
+    icon: BookOpen,
   },
 ];
 
 const STEPS = [
   {
     number: "01",
-    title: "أنشئ حسابك",
+    title: "إنشاء الحساب أو طلب الانضمام كمساعد",
     description:
-      "سجّل حسابك باسمك ورقم جوالك (كمحامٍ رئيسي أو مساعد)، واطلب رمز التفعيل عبر واتساب لتفعيل الفترة التجريبية المجانية لمدة 45 يوماً.",
+      "سجّل حساب المحامي برقم الجوال وفعّل الفترة التجريبية (45 يوماً)، أو سجّل كمساعد بإدخال رقم المحامي الرئيسي للربط بمكتبه.",
   },
   {
     number: "02",
-    title: "أضف بيانات مكتبك وملفاتك",
+    title: "تفعيل المساعد وتحديد الصلاحيات من المدير",
     description:
-      "أدخل الموكلين والقضايا والمراحل القضائية والجلسات وارفع الوثائق والمستندات اللازمة، أو استعد نسخة احتياطية سابقة بسهولة.",
+      "بعد تفعيل الحساب من المنصة، يقبل المحامي المدير انضمام المساعد من الإعدادات ويحدد صلاحياته أو يحصره بالمهام والجلسات الموكلة له.",
   },
   {
     number: "03",
-    title: "ابدأ بإدارة عملك ومتابعة جلساتك ومهامك",
+    title: "تنظيم الأضابير وربط الأرشيف المحلي",
     description:
-      "تابع المفكرة اليومية وجدول الجلسات والمواعيد والحسابات، وشارك المهام عبر واتساب مع صلاحيات مخصصة لفريق مكتبك.",
+      "أضف الموكلين والقضايا وارفع الوثائق أو صورها، ثم اربط مجلد الأرشيف المحلي لتُنشأ مجلدات كل الموكلين والقضايا على جهازك تلقائياً.",
+  },
+  {
+    number: "04",
+    title: "متابعة الجلسات، الترحيل، والمزامنة الذكية",
+    description:
+      "أدر جلساتك يومياً مع الترحيل التلقائي عند عبور السنة الجديدة والعمل المحلي الكامل مع المزامنة السحابية الفورية عند توفر الإنترنت.",
   },
 ];
 
 const FAQS = [
   {
-    q: "هل يعمل التطبيق على الهاتف والكمبيوتر؟",
-    a: "نعم، التطبيق مبني بواجهة متجاوبة بالكامل تعمل على الكمبيوتر والأجهزة اللوحية والهواتف الذكية عبر المتصفح، كما يدعم التثبيت كتطبيق ويب (PWA) على الشاشة الرئيسية والعمل دون إنترنت عبر التخزين المحلي.",
+    q: "كيف تعمل ميزة مزامنة الأرشيف المحلي؟ وهل تنشئ مجلدات للقضايا الفارغة؟",
+    a: "من الإعدادات ← مزامنة الأرشيف، تحدد مجلداً على حاسوبك ليقوم التطبيق تلقائياً بإنشاء مجلد لكل موكل وداخله مجلد لكل قضية حتى لو لم تحتوِ على وثائق بعد، ثم ينفذ مزامنة ثنائية للملفات المحمّلة مع حماية كاملة تطلب تأكيدك قبل أي حذف وتتيح حل التعارضات يدوياً ومراجعة سجل العمليات المحفوظ.",
   },
   {
-    q: "هل يمكن إدارة أكثر من محامٍ أو مساعد في المكتب؟",
-    a: "نعم، يمكن للمحامي الرئيسي قبول حسابات المساعدين المرتبطين برقم جواله من قسم إدارة المساعدين في الإعدادات، وتحديد 29 صلاحية تفصيلية لكل مساعد (الموكلين، القضايا، الجلسات، المالية، الوثائق، المهام الإدارية، والتقارير).",
+    q: "كيف يتم تسجيل وتفعيل حساب المساعد من قبل المدير؟",
+    a: "يسجل المساعد حسابه مع تفعيل خيار «التسجيل كمساعد لمحامي» وإدخال رقم جوال المحامي الرئيسي. تمر العملية بمرحلتين: أولاً تفعيل الحساب من إدارة المنصة، ثم يظهر إشعار لدى المحامي المدير في لوحة تعريف المساعدين ليضغط «قبول الانضمام ومنح الصلاحيات»، ويختار الصلاحيات المطلوبة (مع إمكانية تفعيل قيد عرض المهام والجلسات الموكلة لهذا المساعد فقط).",
   },
   {
-    q: "هل يمكن متابعة جلسات المحاكم وتأجيلاتها؟",
-    a: "نعم، يتيح النظام تسجيل المراحل القضائية لكل قضية (المحكمة، رقم الأساس، تاريخ أول جلسة، بيانات القرار)، ومتابعة الجلسات مع أسباب التأجيل وترحيل الجلسات للجلسة القادمة وتنبيه بالجلسات غير المرحلة.",
+    q: "ماذا يحدث عند ترحيل جلسة إلى سنة ميلادية جديدة؟",
+    a: "عند ترحيل جلسة إلى موعد يقع في سنة ميلادية جديدة، ينشئ التطبيق تلقائياً مرحلة قضائية جديدة ضمن القضية نفسها مرتبطة بالمرحلة السابقة، وينقل إليها بيانات الجلسة (المحكمة، سبب التأجيل، الملاحظات، المكلف)، مع إبقاء المرحلة السابقة وجلساتها وأرقام أساسها التاريخية سليمة دون تغيير. وعند صدور رقم الأساس الجديد من المحكمة يمكنك تعديله للمرحلة الجديدة وحدها.",
   },
   {
-    q: "كيف يتم حفظ البيانات وإدارتها؟",
-    a: "تُحفظ البيانات محلياً على جهازك باستخدام IndexedDB لتتمكن من المتابعة حتى عند ضعف أو انقطاع الإنترنت، وتُزامَن مع قاعدة البيانات والتخزين السحابي عند الاتصال. كما تخضع الجداول لقواعد وصول تفصل بيانات كل مكتب، ويمكنك في أي وقت تنزيل نسخة احتياطية بصيغة JSON من الإعدادات.",
+    q: "هل يعمل التطبيق محلياً عند انقطاع الإنترنت؟ وماذا يحدث عند تسجيل الدخول؟",
+    a: "نعم. عند تسجيل الدخول يفحص التطبيق قاعدة البيانات المحلية على جهازك أولاً؛ فإذا وُجدت بياناتك يفتح مباشرة لتبدأ العمل فوراً، وإذا توفر الإنترنت تُجرى المزامنة الذكية مع السحابة تلقائياً. أما عند الدخول من جهاز جديد بقاعدة محلية فارغة فيسجل الدخول سحابياً ثم ينزّل نسخة كاملة إلى جهازك.",
   },
   {
-    q: "هل توجد نسخة تجريبية؟",
-    a: "نعم، عند إنشاء حساب جديد وطلب رمز التحقق لأول مرة من الإدارة عبر واتساب وإدخاله، يتفعّل حسابك تلقائياً بفترة تجريبية مجانية لمدة 45 يوماً لتجربة المنصة داخل مكتبك.",
+    q: "ما فائدة خيار «وقف المتابعة للقضية» والانتقال المباشر من المفكرة؟",
+    a: "تسمح لك ميزة «وقف المتابعة للقضية» بإبعاد الدعاوى المتوقفة أو المعلقة مؤقتاً عن قائمة الجلسات غير المرحلة دون حذفها أو فقدان بياناتها، مع إمكانية استئناف متابعتها لاحقاً. كما يمكنك من المفكرة أو جدول الجلسات الانتقال مباشرة إلى ملف القضية الكامل.",
   },
   {
-    q: "كيف يمكن الاشتراك أو التجديد بعد انتهاء الفترة التجريبية؟",
-    a: "بعد انتهاء مدة الـ 45 يوماً التجريبية، يتم التواصل مع الإدارة مباشرة عبر واتساب لتجديد الاشتراك وتمديد صلاحية الحساب وفق الباقة المناسبة لمكتبك.",
-  },
-  {
-    q: "هل يمكن التواصل مع الدعم الفني؟",
-    a: "نعم، يمكنك التواصل مباشرة مع الإدارة والدعم الفني عبر زر واتساب المتوفر في الصفحة للحصول على رمز التفعيل، الاستفسار عن الباقات، أو المساعدة التقنية.",
+    q: "هل يمكن تجربة التطبيق مجاناً وكيف يتم التواصل للاشتراك؟",
+    a: "نعم، عند إنشاء حساب جديد وطلب رمز التفعيل لأول مرة من الإدارة عبر واتساب وإدخاله، يتفعّل حسابك تلقائياً بفترة تجريبية مجانية لمدة 45 يوماً. وللاستفسار عن الباقات أو تجديد الاشتراك والدعم الفني يمكنك التواصل مباشرة عبر زر واتساب.",
   },
 ];
 
@@ -230,7 +273,8 @@ const LandingPage: React.FC<LandingPageProps> = ({
     };
   }, []);
 
-  const cleanWaNumber = contact.whatsapp_number.replace(/\D/g, "") || "963958932922";
+  const cleanWaNumber =
+    contact.whatsapp_number.replace(/\D/g, "") || "963958932922";
 
   const openWhatsApp = (customText: string) => {
     const url = `https://wa.me/${cleanWaNumber}?text=${encodeURIComponent(customText)}`;
@@ -250,10 +294,10 @@ const LandingPage: React.FC<LandingPageProps> = ({
       className="min-h-screen bg-white text-slate-900 font-sans selection:bg-[#C69C43]/25 selection:text-[#0B192C]"
       dir="rtl"
     >
-      {/* Top Navigation Bar — 3-zone structure */}
+      {/* Top Navigation Bar — Strictly 3 balanced zones */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-4">
-          {/* Brand Lockup */}
+          {/* Zone 1: Brand Lockup */}
           <a
             href="#hero"
             onClick={(e) => {
@@ -271,14 +315,14 @@ const LandingPage: React.FC<LandingPageProps> = ({
             </span>
           </a>
 
-          {/* Navigation Links */}
+          {/* Zone 2: 5 concise single-line navigation links */}
           <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-slate-700">
             <button
               type="button"
-              onClick={() => scrollToSection("problems")}
+              onClick={() => scrollToSection("archive-and-team")}
               className="hover:text-[#0B192C] transition-colors whitespace-nowrap"
             >
-              الحلول
+              الأرشيف والفريق
             </button>
             <button
               type="button"
@@ -292,7 +336,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
               onClick={() => scrollToSection("screenshots")}
               className="hover:text-[#0B192C] transition-colors whitespace-nowrap"
             >
-              صور التطبيق
+              معاينة التطبيق
             </button>
             <button
               type="button"
@@ -301,14 +345,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
             >
               الاشتراكات
             </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection("faq")}
-              className="hover:text-[#0B192C] transition-colors whitespace-nowrap"
-            >
-              الأسئلة الشائعة
-            </button>
-            {on_open_guide && (
+            {on_open_guide ? (
               <button
                 type="button"
                 onClick={on_open_guide}
@@ -316,22 +353,23 @@ const LandingPage: React.FC<LandingPageProps> = ({
               >
                 دليل الاستخدام
               </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => scrollToSection("faq")}
+                className="hover:text-[#0B192C] transition-colors whitespace-nowrap"
+              >
+                الأسئلة الشائعة
+              </button>
             )}
           </nav>
 
-          {/* Action Zone */}
-          <div className="hidden md:flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={on_open_login}
-              className="px-4 py-2 rounded-xl border border-slate-300 text-[#0B192C] hover:bg-slate-50 text-sm font-bold transition-colors whitespace-nowrap"
-            >
-              تسجيل الدخول
-            </button>
+          {/* Zone 3: Single Primary Header CTA */}
+          <div className="hidden md:flex items-center shrink-0">
             <button
               type="button"
               onClick={on_open_signup}
-              className="px-5 py-2.5 rounded-xl bg-[#0B192C] hover:bg-[#132642] text-white text-sm font-bold shadow-sm transition-colors whitespace-nowrap border border-[#C69C43]/40"
+              className="px-5 py-2.5 rounded-xl bg-[#0B192C] hover:bg-[#132642] text-white text-sm font-bold shadow-sm transition-colors whitespace-nowrap border border-[#C69C43]/40 shrink-0"
             >
               ابدأ تجربتك المجانية
             </button>
@@ -344,7 +382,11 @@ const LandingPage: React.FC<LandingPageProps> = ({
             className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
             aria-label="قائمة التنقل"
           >
-            {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+            {mobileMenuOpen ? (
+              <X className="w-6 h-6" />
+            ) : (
+              <Menu className="w-6 h-6" />
+            )}
           </button>
         </div>
 
@@ -352,10 +394,10 @@ const LandingPage: React.FC<LandingPageProps> = ({
         {mobileMenuOpen && (
           <div className="lg:hidden bg-white border-t border-slate-200 px-4 py-4 space-y-1.5 shadow-lg max-h-[80vh] overflow-y-auto">
             {[
-              { id: "problems", label: "المشكلات والحلول" },
-              { id: "features", label: "مميزات التطبيق" },
-              { id: "how-it-works", label: "كيف يعمل التطبيق" },
-              { id: "screenshots", label: "صور التطبيق" },
+              { id: "archive-and-team", label: "مزامنة الأرشيف وتفعيل المساعدين" },
+              { id: "problems", label: "التحديات والحلول" },
+              { id: "features", label: "كافة مميزات التطبيق" },
+              { id: "screenshots", label: "معاينة واجهات التطبيق" },
               { id: "pricing", label: "الاشتراكات" },
               { id: "faq", label: "الأسئلة الشائعة" },
             ].map((item) => (
@@ -377,7 +419,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 }}
                 className="flex items-center w-full text-right px-3 min-h-[44px] rounded-xl text-sm font-bold text-[#9E7B2F] bg-amber-50/60 hover:bg-amber-100/60"
               >
-                دليل الاستخدام
+                دليل الاستخدام التفاعلي
               </button>
             )}
             <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
@@ -407,43 +449,41 @@ const LandingPage: React.FC<LandingPageProps> = ({
       </header>
 
       <main>
-        {/* 1. Hero Section */}
+        {/* 1. Asymmetric Hero Section */}
         <section
           id="hero"
           className="relative overflow-hidden bg-gradient-to-b from-[#0B192C] via-[#102440] to-[#0B192C] text-white"
         >
-          {/* Subtle architectural grid pattern */}
           <div
-            className="absolute inset-0 opacity-[0.06] pointer-events-none"
+            className="absolute inset-0 opacity-[0.05] pointer-events-none"
             style={{
               backgroundImage:
                 "linear-gradient(to right, #DFB968 1px, transparent 1px), linear-gradient(to bottom, #DFB968 1px, transparent 1px)",
-              backgroundSize: "48px 48px",
+              backgroundSize: "52px 52px",
             }}
           />
 
-          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 sm:py-20 lg:py-24">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-              {/* Text & CTAs */}
-              <div className="lg:col-span-6 space-y-6 text-right">
-                <p className="text-sm font-bold text-[#DFB968] tracking-wide">
-                  منصة سحابية ومحلية لإدارة مكاتب المحاماة في سورية
+          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 lg:py-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+              {/* Editorial Narrative & Primary Actions (5 cols) */}
+              <div className="lg:col-span-5 space-y-6 text-right">
+                <p className="text-xs sm:text-sm font-bold text-[#DFB968] tracking-wide">
+                  إدارة محلية أولاً · مزامنة سحابية · أرشفة آمنة للمكاتب القانونية
                 </p>
 
-                <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-[1.2] text-white">
-                  مكتبك القانوني... منظّم أينما كنت
+                <h1 className="font-display text-3xl sm:text-4xl lg:text-[2.75rem] font-extrabold leading-[1.2] text-white">
+                  مكتبك القانوني منظم بالكامل... على جهازك وفي السحابة
                 </h1>
 
-                <p className="text-base sm:text-lg text-slate-200 leading-relaxed max-w-2xl">
-                  إدارة متكاملة لملفاتك وقضاياك وجلساتك ومواعيدك وحسابات مكتبك، في منصة واحدة مصممة لتناسب عمل المحامي.
+                <p className="text-base sm:text-lg text-slate-200 leading-relaxed">
+                  أدر الموكلين والأضابير، رحّل الجلسات تلقائياً عبر السنوات، زامن أرشيف الوثائق مباشرة مع مجلد حاسوبك، وتابع فريق مساعديك بصلاحيات يعتمدها المدير بدقة.
                 </p>
 
-                {/* Primary Hero CTAs */}
-                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-2">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-1">
                   <button
                     type="button"
                     onClick={on_open_signup}
-                    className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-3.5 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-sm sm:text-base shadow-lg transition-colors whitespace-nowrap inline-flex items-center gap-2"
+                    className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-3.5 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-sm sm:text-base shadow-lg transition-colors whitespace-nowrap inline-flex items-center gap-2 shrink-0"
                   >
                     <span>ابدأ تجربتك المجانية</span>
                     <ArrowLeft className="w-4 h-4" />
@@ -452,39 +492,197 @@ const LandingPage: React.FC<LandingPageProps> = ({
                   <button
                     type="button"
                     onClick={on_open_login}
-                    className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/25 text-white font-bold text-sm sm:text-base transition-colors whitespace-nowrap inline-flex items-center"
+                    className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/25 text-white font-bold text-sm sm:text-base transition-colors whitespace-nowrap inline-flex items-center shrink-0"
                   >
                     تسجيل الدخول
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => scrollToSection("features")}
-                    className="w-full sm:w-auto justify-center min-h-[44px] px-4 py-3 rounded-xl text-[#DFB968] hover:text-white hover:bg-white/5 font-bold text-sm sm:text-base transition-colors whitespace-nowrap inline-flex items-center"
-                  >
-                    اكتشف مميزات التطبيق
-                  </button>
+                  {on_open_guide && (
+                    <button
+                      type="button"
+                      onClick={on_open_guide}
+                      className="w-full sm:w-auto justify-center min-h-[44px] px-4 py-3 rounded-xl text-[#DFB968] hover:text-white hover:bg-white/5 font-bold text-sm transition-colors whitespace-nowrap inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <BookOpen className="w-4 h-4" />
+                      <span>تصفح دليل الاستخدام</span>
+                    </button>
+                  )}
                 </div>
 
-                {/* Grounded factual strip */}
-                <div className="pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm text-slate-300">
-                  <span>تجربة مجانية 45 يوماً عند تفعيل الحساب</span>
+                <div className="pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-slate-300">
+                  <span>تجربة مجانية 45 يوماً</span>
                   <span className="text-[#C69C43]">·</span>
-                  <span>يعمل دون إنترنت مع مزامنة سحابية</span>
+                  <span>مزامنة الأرشيف مع الحاسوب</span>
                   <span className="text-[#C69C43]">·</span>
-                  <span>صلاحيات متعددة للمحامي والمساعدين</span>
+                  <span>تفعيل المساعدين من المدير</span>
+                  <span className="text-[#C69C43]">·</span>
+                  <span>ترحيل تلقائي للجلسات سنوياً</span>
                 </div>
               </div>
 
-              {/* Authentic UI Visual Showcase */}
-              <div className="lg:col-span-6">
+              {/* Interactive App Showcase (7 cols) */}
+              <div className="lg:col-span-7">
                 <HeroAppShowcase uploadedScreenshots={screenshots} />
               </div>
             </div>
           </div>
         </section>
 
-        {/* 2. Problems & Solutions Section */}
+        {/* 2. Flagship Capabilities Spotlight: Archive Sync + Assistant Activation + New Enhancements */}
+        <section
+          id="archive-and-team"
+          className="py-16 sm:py-20 bg-white border-b border-slate-200/80"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+              <div className="max-w-3xl">
+                <p className="text-sm font-bold text-[#9E7B2F] mb-2">
+                  أبرز القدرات الهندسية الحديثة في التطبيق
+                </p>
+                <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold text-[#0B192C]">
+                  مزامنة أرشيف المكتب، إدارة المساعدين من المدير، واستمرارية العمل دون انقطاع
+                </h2>
+              </div>
+              {on_open_guide && (
+                <button
+                  type="button"
+                  onClick={on_open_guide}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-[#0B192C] text-sm font-bold transition-colors whitespace-nowrap self-start shrink-0"
+                >
+                  <BookOpen className="w-4 h-4 text-[#9E7B2F]" />
+                  <span>اقرأ الشرح التفصيلي في الدليل</span>
+                </button>
+              )}
+            </div>
+
+            {/* Asymmetric Two-Column Flagship Bento */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8">
+              {/* Flagship 1: Local Archive Sync */}
+              <div className="lg:col-span-6 rounded-2xl bg-[#0B192C] text-white p-6 sm:p-8 flex flex-col justify-between border border-[#1E3556]">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="w-12 h-12 rounded-xl bg-[#132642] border border-[#C69C43]/40 text-[#DFB968] flex items-center justify-center shrink-0">
+                      <HardDrive className="w-6 h-6" />
+                    </div>
+                    <span className="text-xs font-bold text-[#DFB968]">
+                      الإعدادات ← مزامنة الأرشيف المحلي
+                    </span>
+                  </div>
+
+                  <h3 className="font-display text-xl sm:text-2xl font-extrabold text-white">
+                    مزامنة الأرشيف المحلي الثنائية مع مجلدات جهازك
+                  </h3>
+                  <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                    اربط مجلداً على جهاز الكمبيوتر ليتحول تلقائياً إلى مرآة منظمة لملفات مكتبك وفق الشجرة النظامية: <strong className="text-white">مجلد الأرشيف ← الموكل ← القضية ← الوثائق</strong>.
+                  </p>
+
+                  <ul className="space-y-2.5 pt-2 text-xs sm:text-sm text-slate-200">
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-[#DFB968] mt-0.5 shrink-0" />
+                      <span>
+                        <strong className="text-white">تهيئة المجلدات تلقائياً:</strong> إنشاء مجلدات لجميع الموكلين والقضايا المسجلة حتى وإن كانت لا تحتوي على وثائق بعد.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-[#DFB968] mt-0.5 shrink-0" />
+                      <span>
+                        <strong className="text-white">أمان ضد الحذف والتعارض:</strong> لا يُحذف أي ملف دون تأكيدك، ومع أي تعديل مزدوج تختار بين نسخة التطبيق أو الجهاز أو الاحتفاظ بالنسختين.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Check className="w-4 h-4 text-[#DFB968] mt-0.5 shrink-0" />
+                      <span>
+                        <strong className="text-white">تشغيل تلقائي وسجل محفوظ:</strong> مفتاح مزامنة الأرشيف التلقائية، فحص بصمة SHA-256، وإمكانية استعادة الملفات من السجل ووضع قراءة/حفظ للجوال.
+                      </span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="pt-6 mt-6 border-t border-white/10 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>يعمل محلياً بين التطبيق والقرص دون استهلاك إعادة تنزيل سحابي</span>
+                  <span className="font-bold text-[#DFB968]">تحكم كامل للمدير</span>
+                </div>
+              </div>
+
+              {/* Flagship 2: Manager Assistant Activation & Privacy Isolation */}
+              <div className="lg:col-span-6 rounded-2xl bg-[#F8FAFC] text-slate-900 p-6 sm:p-8 flex flex-col justify-between border border-slate-200">
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="w-12 h-12 rounded-xl bg-[#0B192C] text-[#DFB968] flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-6 h-6" />
+                    </div>
+                    <span className="text-xs font-bold text-[#9E7B2F]">
+                      الإعدادات ← فتح لوحة تعريف المساعدين
+                    </span>
+                  </div>
+
+                  <h3 className="font-display text-xl sm:text-2xl font-extrabold text-[#0B192C]">
+                    تفعيل حساب المساعد من قبل المدير وحصر المهام والجلسات
+                  </h3>
+                  <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                    نظام أمان ثنائي المراحل يضمن عدم دخول أي مساعد إلى بيانات المكتب قبل تفعيله من المنصة ثم قبوله صراحةً وتحديد صلاحياته من المحامي المدير.
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-1">
+                      <div className="text-xs font-bold text-[#9E7B2F]">
+                        الخطوة 1 · تفعيل المنصة
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        يسجل المساعد برقم جوال المحامي الرئيسي وتتحقق الإدارة من الحساب قبل ظهور طلب الدخول للمكتب.
+                      </p>
+                    </div>
+                    <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-1">
+                      <div className="text-xs font-bold text-[#0B192C]">
+                        الخطوة 2 · موافقة المدير والصلاحيات
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        يظهر إشعار في الإعدادات ليقبل المدير المساعد، يخصص صلاحياته (بما فيها الأرشيف والمحاسبة)، ويضيفه لقوائم التخصيص تلقائياً.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 flex items-start gap-2.5">
+                    <Lock className="w-4 h-4 text-[#9E7B2F] shrink-0 mt-0.5" />
+                    <span>
+                      <strong>خيار الخصوصية للمكتب:</strong> فعّل «عرض المهام والجلسات الموكلة لهذا المساعد فقط» ليقتصر وصوله على ما أسندته إليه شخصياً دون بقية قضايا المكتب.
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-6 mt-6 border-t border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                  <span>صلاحيات مستقلة لتدوير الدعاوى ومزامنة الأرشيف والحسم</span>
+                  <span className="font-bold text-[#0B192C]">إيقاف/تفعيل دخول المكتب فوراً</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 4-Card Row for Recent System Upgrades */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              {RECENT_HIGHLIGHTS.map((item, idx) => {
+                const Icon = item.icon;
+                return (
+                  <div
+                    key={idx}
+                    className="rounded-2xl border border-slate-200 bg-white p-5 space-y-2.5 hover:border-[#C69C43]/60 transition-colors"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-slate-100 text-[#0B192C] flex items-center justify-center">
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <h3 className="font-display text-base font-bold text-[#0B192C]">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                      {item.description}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Problems & Solutions Section */}
         <section id="problems" className="py-16 sm:py-20 bg-[#F8FAFC]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="max-w-3xl mb-12">
@@ -495,7 +693,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 من العمل الورقي المتفرّق إلى نظام مكتبي مترابط
               </h2>
               <p className="text-slate-600 mt-3 text-base leading-relaxed">
-                صُمّم تطبيق مكتب المحامي لمعالجة العقبات اليومية التي تواجه المحامي في متابعة الأضابير والجلسات والفريق والحسابات.
+                صُمّم تطبيق مكتب المحامي لمعالجة العقبات اليومية التي تواجه المحامي في متابعة الأضابير والجلسات والأرشيف والفريق والحسابات.
               </p>
             </div>
 
@@ -533,7 +731,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 3. Real Features Section */}
+        {/* 4. Full Capabilities Grid */}
         <section id="features" className="py-16 sm:py-20 bg-white">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="max-w-3xl mb-12">
@@ -574,31 +772,34 @@ const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 4. How It Works Section */}
-        <section id="how-it-works" className="py-16 sm:py-20 bg-[#0B192C] text-white">
+        {/* 5. How It Works Section */}
+        <section
+          id="how-it-works"
+          className="py-16 sm:py-20 bg-[#0B192C] text-white"
+        >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="max-w-3xl mb-12">
               <p className="text-sm font-bold text-[#DFB968] mb-2">
-                خطوات البدء
+                مسار التشغيل المعتمد
               </p>
               <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold text-white">
-                كيف يعمل التطبيق؟
+                كيف يعمل التطبيق في مكتبك؟
               </h2>
               <p className="text-slate-300 mt-3 text-base">
-                ثلاث خطوات واضحة للانتقال بمكتبك إلى التنظيم الرقمي الكامل.
+                أربع خطوات واضحة للانتقال بمكتبك وفريقك وأرشيفك إلى العمل الرقمي المنظم.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
               {STEPS.map((step) => (
                 <div
                   key={step.number}
-                  className="bg-[#132642] border border-white/10 rounded-2xl p-6 sm:p-7"
+                  className="bg-[#132642] border border-white/10 rounded-2xl p-6"
                 >
                   <div className="font-display text-3xl font-extrabold text-[#DFB968] tabular-nums mb-4">
                     {step.number}
                   </div>
-                  <h3 className="font-display text-xl font-bold text-white mb-2.5">
+                  <h3 className="font-display text-lg font-bold text-white mb-2.5">
                     {step.title}
                   </h3>
                   <p className="text-sm text-slate-300 leading-relaxed">
@@ -610,7 +811,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 5. App Screenshots / Interactive Previews */}
+        {/* 6. App Screenshots / Interactive Previews */}
         <section id="screenshots" className="py-16 sm:py-20 bg-[#F8FAFC]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="max-w-3xl mb-12">
@@ -618,10 +819,10 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 معاينة الشاشات الفعلية
               </p>
               <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold text-[#0B192C]">
-                صور ومعاينة واجهات التطبيق الحالية
+                استعرض واجهات التطبيق ومزاياه التفاعلية
               </h2>
               <p className="text-slate-600 mt-3 text-base">
-                اضغط على أي شاشة أو زر «تكبير» لاستعراض تفاصيل الواجهة بالحجم الكامل.
+                اضغط على أي شاشة أو زر «تكبير» لاستعراض تفاصيل الواجهة، بما فيها مزامنة الأرشيف واعتماد المساعدين والترحيل السنوي.
               </p>
             </div>
 
@@ -629,7 +830,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 6. Subscriptions & Packages Section */}
+        {/* 7. Subscriptions & Packages Section */}
         <section id="pricing" className="py-16 sm:py-20 bg-white">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="max-w-3xl mb-12">
@@ -640,7 +841,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 ابدأ بالتجربة المجانية واختر الباقة المناسبة لمكتبك
               </h2>
               <p className="text-slate-600 mt-3 text-base leading-relaxed">
-                التجربة المجانية لمدة 45 يوماً مفعلة فعلياً عند تفعيل الحساب الجديد، وللاستفسار عن تفاصيل الباقات المدفوعة وتجديد الاشتراك يمكنك التواصل المباشر مع الإدارة.
+                التجربة المجانية لمدة 45 يوماً مفعلة فعلياً عند تفعيل الحساب الجديد، وللاستفسار عن تفاصيل الباقات وتجديد الاشتراك يمكنك التواصل المباشر مع الإدارة.
               </p>
             </div>
 
@@ -664,8 +865,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                         {pkg.name}
                       </h3>
                       {pkg.highlighted && (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[#DFB968]">
-                          <Sparkles className="w-3.5 h-3.5" />
+                        <span className="text-xs font-bold text-[#DFB968]">
                           الأكثر طلباً
                         </span>
                       )}
@@ -705,12 +905,16 @@ const LandingPage: React.FC<LandingPageProps> = ({
                         <li key={i} className="flex items-start gap-2.5 text-sm">
                           <Check
                             className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              pkg.highlighted ? "text-[#DFB968]" : "text-[#9E7B2F]"
+                              pkg.highlighted
+                                ? "text-[#DFB968]"
+                                : "text-[#9E7B2F]"
                             }`}
                           />
                           <span
                             className={
-                              pkg.highlighted ? "text-slate-100" : "text-slate-700"
+                              pkg.highlighted
+                                ? "text-slate-100"
+                                : "text-slate-700"
                             }
                           >
                             {feat}
@@ -756,12 +960,12 @@ const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 7. FAQ Section */}
+        {/* 8. FAQ Section */}
         <section id="faq" className="py-16 sm:py-20 bg-[#F8FAFC]">
           <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="mb-10">
               <p className="text-sm font-bold text-[#9E7B2F] mb-2">
-                إجابات واضحة وشفافة
+                إجابات واضحة حول التشغيل والمزامنة والصلاحيات
               </p>
               <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold text-[#0B192C]">
                 الأسئلة الشائعة
@@ -792,7 +996,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                       />
                     </button>
                     {isOpen && (
-                      <div className="px-5 pb-5 pt-1 text-sm sm:text-base text-slate-600 leading-relaxed border-t border-slate-100">
+                      <div className="px-5 pb-5 pt-2 text-sm sm:text-base text-slate-600 leading-relaxed border-t border-slate-100">
                         {item.a}
                       </div>
                     )}
@@ -803,20 +1007,20 @@ const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* 8. Final Conversion CTA Section */}
+        {/* 9. Final Conversion CTA Section */}
         <section className="py-16 sm:py-20 bg-[#0B192C] text-white">
           <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-white">
               ابدأ بتنظيم مكتبك القانوني اليوم
             </h2>
             <p className="text-base sm:text-lg text-slate-200 max-w-2xl mx-auto leading-relaxed">
-              أنشئ حسابك الآن وفعّل التجربة المجانية لمدة 45 يوماً لإدارة موكليك وقضاياك وجلساتك وحسابات مكتبك من مكان واحد.
+              أنشئ حسابك الآن وفعّل التجربة المجانية لمدة 45 يوماً لإدارة موكليك وقضاياك وأرشيف جهازك وفريق مكتبك من مكان واحد.
             </p>
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-4 pt-2">
               <button
                 type="button"
                 onClick={on_open_signup}
-                className="w-full sm:w-auto justify-center min-h-[48px] px-8 py-4 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-base shadow-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                className="w-full sm:w-auto justify-center min-h-[48px] px-8 py-4 rounded-xl bg-[#C69C43] hover:bg-[#B58B34] text-[#0B192C] font-extrabold text-base shadow-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
               >
                 <span>ابدأ تجربتك المجانية</span>
                 <ArrowLeft className="w-5 h-5" />
@@ -824,7 +1028,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
               <button
                 type="button"
                 onClick={on_open_login}
-                className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-4 rounded-xl border border-white/25 hover:bg-white/10 text-white font-bold text-base transition-colors whitespace-nowrap inline-flex items-center"
+                className="w-full sm:w-auto justify-center min-h-[48px] px-6 py-4 rounded-xl border border-white/25 hover:bg-white/10 text-white font-bold text-base transition-colors whitespace-nowrap inline-flex items-center shrink-0"
               >
                 لديك حساب بالفعل؟ تسجيل الدخول
               </button>
@@ -848,7 +1052,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 </span>
               </div>
               <p className="text-sm text-slate-400 leading-relaxed">
-                نظام متكامل لإدارة مكاتب المحاماة: الموكلون، الأضابير والقضايا، الجلسات، المواعيد، المهام، المستندات، والمحاسبة المالية.
+                نظام متكامل لإدارة مكاتب المحاماة: الموكلون، الأضابير، الترحيل السنوي، مزامنة الأرشيف المحلي، تفعيل المساعدين، والمحاسبة المالية.
               </p>
             </div>
 
@@ -857,6 +1061,15 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 روابط سريعة
               </h4>
               <ul className="space-y-2 text-sm">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection("archive-and-team")}
+                    className="hover:text-[#DFB968] transition-colors"
+                  >
+                    مزامنة الأرشيف وإدارة الفريق
+                  </button>
+                </li>
                 <li>
                   <button
                     type="button"
@@ -872,7 +1085,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                     onClick={() => scrollToSection("screenshots")}
                     className="hover:text-[#DFB968] transition-colors"
                   >
-                    صور التطبيق
+                    معاينة الشاشات
                   </button>
                 </li>
                 <li>
@@ -900,7 +1113,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                       onClick={on_open_guide}
                       className="text-[#DFB968] hover:underline font-bold transition-colors"
                     >
-                      دليل الاستخدام
+                      دليل الاستخدام التفاعلي
                     </button>
                   </li>
                 )}
@@ -958,9 +1171,9 @@ const LandingPage: React.FC<LandingPageProps> = ({
 
           <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <span>
-              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية
+              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 18-12-2026)
             </span>
-            <span>الإصدار: 13-12-2026</span>
+            <span>نظام العمل المحلي أولاً والأرشفة الآمنة</span>
           </div>
         </div>
       </footer>
@@ -969,7 +1182,9 @@ const LandingPage: React.FC<LandingPageProps> = ({
       <button
         type="button"
         onClick={() =>
-          openWhatsApp("مرحباً، أود الاستفسار عن تطبيق مكتب المحامي والتجربة المجانية.")
+          openWhatsApp(
+            "مرحباً، أود الاستفسار عن تطبيق مكتب المحامي والتجربة المجانية.",
+          )
         }
         className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40 inline-flex items-center gap-2 p-3.5 sm:px-4 sm:py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-xl transition-transform hover:scale-105 active:scale-95"
         aria-label="التواصل عبر واتساب"
@@ -978,7 +1193,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
         <span className="hidden sm:inline">تواصل واتساب</span>
       </button>
 
-      {/* Legal Policy Modal (Privacy / Terms grounded in real platform operation) */}
+      {/* Legal Policy Modal */}
       {legalModal && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
@@ -993,7 +1208,9 @@ const LandingPage: React.FC<LandingPageProps> = ({
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#DFB968]" />
                 <h3 className="font-display text-lg font-bold">
-                  {legalModal === "privacy" ? "سياسة الخصوصية وحفظ البيانات" : "شروط الاستخدام"}
+                  {legalModal === "privacy"
+                    ? "سياسة الخصوصية وحفظ البيانات"
+                    : "شروط الاستخدام"}
                 </h3>
               </div>
               <button
@@ -1012,7 +1229,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                     يعتمد تطبيق <strong>مكتب المحامي</strong> على حفظ بيانات مكتبك (الموكلين، القضايا، الجلسات، المواعيد، الحسابات، والمرفقات) محلياً داخل متصفحك (IndexedDB) ومزامنتها سحابياً لتمكينك من العمل عبر أجهزتك وحتى عند انقطاع الاتصال.
                   </p>
                   <p>
-                    يتم فصل الوصول إلى سجلات المكتب وفق حساب المستخدم المسجل وصلاحيات المساعدين التي يحددها المحامي الرئيسي، ويمكنك في أي وقت تصدير نسخة احتياطية كاملة من بياناتك أو حذفها من صفحة الإعدادات.
+                    تعمل ميزة «مزامنة الأرشيف المحلي» حصراً بين نسخة التطبيق على جهازك والمجلد الذي تحدده أنت على الحاسوب مع طلب تأكيد صريح قبل أي حذف، كما يخضع وصول المساعدين لموافقة المحامي المدير وتخصيص الصلاحيات.
                   </p>
                   <p className="text-xs text-slate-500">
                     ملاحظة: يوضح هذا النص آلية حفظ البيانات الفعلية في النظام، ويمكن تعديله أو استبداله بنص قانوني معتمد من إدارة المنصة.
@@ -1024,7 +1241,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                     يتيح التسجيل في منصة <strong>مكتب المحامي</strong> فترة تجريبية مجانية لمدة 45 يوماً تبدأ عند تفعيل الحساب عبر رمز التفعيل المستلم من الإدارة، ويشترط لاستمرار الخدمة بعد انتهائها تجديد الاشتراك لدى الإدارة.
                   </p>
                   <p>
-                    المستخدم (المحامي الرئيسي) مسؤول عن إدارة حسابات المساعدين المرتبطين بمكتبه وعن صحة البيانات القانونية والمالية المدخلة والاحتفاظ بنسخ احتياطية دورية وفق تقديره.
+                    المستخدم (المحامي المدير) مسؤول عن إدارة وقبول حسابات المساعدين المرتبطين بمكتبه وتحديد صلاحياتهم وعن صحة البيانات القانونية والمالية المدخلة والاحتفاظ بنسخ احتياطية دورية وفق تقديره.
                   </p>
                   <p className="text-xs text-slate-500">
                     ملاحظة: يوضح هذا النص ضوابط التشغيل الحالية للتطبيق، ويمكن تحديثه بنص الشروط القانونية الرسمي فور اعتماده من الإدارة.

@@ -614,9 +614,14 @@ const ClientCard: React.FC<{
                               )}
                             >
                               <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
-                                <p className="font-semibold text-sm text-yellow-800 flex items-center gap-2">
+                                <p className="font-semibold text-sm text-yellow-800 flex items-center gap-2 flex-wrap">
                                   <ClipboardDocumentIcon className="w-4 h-4 text-yellow-600" />
-                                  {stage.court} - {stage.case_number}
+                                  <span>{stage.court} - {stage.case_number}</span>
+                                  {stage.stage_year && (
+                                    <span className="text-xs font-normal text-yellow-900 bg-yellow-200/70 px-1.5 py-0.5 rounded">
+                                      سنة {stage.stage_year}
+                                    </span>
+                                  )}
                                 </p>
                               </div>
                               <div>

@@ -184,6 +184,8 @@ export interface Stage {
   id: string;
   court: string;
   case_number: string;
+  stage_year?: number | null;
+  previous_stage_id?: string | null;
   first_session_date?: string;
   sessions: Session[];
   decision_date?: string;

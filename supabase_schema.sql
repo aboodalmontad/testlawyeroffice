@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS public.stages (
     case_id TEXT REFERENCES public.cases(id) ON DELETE CASCADE,
     court TEXT,
     case_number TEXT,
+    stage_year INTEGER,
+    previous_stage_id TEXT,
     first_session_date TIMESTAMPTZ,
     decision_date TIMESTAMPTZ,
     decision_number TEXT,
@@ -222,6 +224,8 @@ ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS admin_tasks_layout TEXT DEF
 ALTER TABLE public.cases ADD COLUMN IF NOT EXISTS client_name TEXT;
 ALTER TABLE public.cases ADD COLUMN IF NOT EXISTS tasks JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE public.cases ADD COLUMN IF NOT EXISTS notes JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.stages ADD COLUMN IF NOT EXISTS stage_year INTEGER;
+ALTER TABLE public.stages ADD COLUMN IF NOT EXISTS previous_stage_id TEXT;
 ALTER TABLE public.sessions ADD COLUMN IF NOT EXISTS stage_decision_date TIMESTAMPTZ;
 ALTER TABLE public.admin_tasks ADD COLUMN IF NOT EXISTS image_url TEXT;
 ALTER TABLE public.admin_tasks ADD COLUMN IF NOT EXISTS order_index INTEGER DEFAULT 0;

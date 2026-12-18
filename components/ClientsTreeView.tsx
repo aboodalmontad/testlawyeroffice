@@ -230,12 +230,17 @@ const StageItem: React.FC<{
       >
         <div className="flex-grow">
           <div className="flex items-center flex-wrap gap-x-3 gap-y-1 font-semibold text-yellow-800">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap">
               <ClipboardDocumentIcon className="w-5 h-5 text-yellow-600" />
               <span>{stage.court}</span>
               <span className="text-gray-600 font-normal">
                 ({stage.case_number})
               </span>
+              {stage.stage_year && (
+                <span className="text-xs font-normal text-yellow-900 bg-yellow-200/70 px-1.5 py-0.5 rounded">
+                  سنة {stage.stage_year}
+                </span>
+              )}
             </div>
           </div>
           {stage.decision_date && (

@@ -12,6 +12,10 @@ import {
   postponeSessionInAppData,
   reconcileMidSyncAppData,
 } from "../utils/syncSessionUtils";
+import {
+  constructAppDataFromFlat,
+  flattenAppDataForSync,
+} from "../hooks/useSync";
 import { FULL_OWNER_PERMISSIONS } from "../utils/visibilityControl";
 
 const makeBaseAppData = (sessionOverrides: Partial<Session>[] = []): AppData => ({
@@ -338,4 +342,216 @@ test("createSyncRunTracker cancels in-flight run immediately and isolates subseq
   tracker.finishRun(secondRun!);
   assert.equal(tracker.isRunning(), false);
 });
+
+test("ترحيل جلسة إلى سنة ميلادية جديدة ينشئ مرحلة جديدة امتداداً للسابقة ضمن نفس القضية وينقل كامل البيانات", () => {
+  const initial = makeBaseAppData([
+    {
+      id: "session-2026",
+      court: "البداية المدنية الثانية",
+      case_number: "1250",
+      date: "2026-12-20",
+      client_name: "موكل تجريبي",
+      opponent_name: "خصم تجريبي",
+      postponement_reason: "سبب سابق",
+      assignee: "الأستاذ مازن",
+    },
+  ]);
+
+  const res = postponeSessionInAppData({
+    data: initial,
+    sessionId: "session-2026",
+    nextDate: "2027-01-15",
+    reason: "لإبراز الوثائق",
+    permissions: FULL_OWNER_PERMISSIONS,
+    effectiveUserId: "lawyer-1",
+    userId: "lawyer-1",
+  });
+
+  assert.equal(res.postponed, true);
+  assert.equal(res.error, null);
+  assert.ok(res.createdStageId);
+  assert.deepEqual(res.mutatedStageIds, [res.createdStageId!]);
+  assert.equal(res.mutatedSessionIds?.length, 2);
+  assert.equal(res.nextData.clients[0].cases.length, 1);
+
+  const stages = res.nextData.clients[0].cases[0].stages;
+  assert.equal(stages.length, 2);
+
+  const oldStage = stages[0];
+  const newStage = stages[1];
+  assert.equal(oldStage.id, "stage-1");
+  assert.equal(oldStage.case_number, "100/2026");
+  assert.equal(oldStage.sessions.length, 1);
+  assert.equal(oldStage.sessions[0].is_postponed, true);
+  assert.equal(oldStage.sessions[0].next_session_date, "2027-01-15");
+  assert.equal(oldStage.sessions[0].next_postponement_reason, "لإبراز الوثائق");
+
+  assert.equal(newStage.id, res.createdStageId);
+  assert.equal(newStage.case_id, "case-1");
+  assert.equal(newStage.previous_stage_id, "stage-1");
+  assert.equal(newStage.stage_year, 2027);
+  assert.equal(newStage.court, "البداية المدنية الثانية");
+  assert.equal(newStage.case_number, "100/2026");
+  assert.equal(newStage.first_session_date, "2027-01-15");
+  assert.equal(newStage.sessions.length, 1);
+
+  const followUp = newStage.sessions[0];
+  assert.equal(followUp.stage_id, newStage.id);
+  assert.equal(followUp.court, "البداية المدنية الثانية");
+  assert.equal(followUp.case_number, "100/2026");
+  assert.equal(followUp.date, "2027-01-15");
+  assert.equal(followUp.postponement_reason, "لإبراز الوثائق");
+  assert.equal(followUp.assignee, "الأستاذ مازن");
+  assert.equal(followUp.client_name, "موكل تجريبي");
+  assert.equal(followUp.opponent_name, "خصم تجريبي");
+  assert.equal(followUp.is_postponed, false);
+});
+
+test("الترحيل ضمن نفس السنة الميلادية لا ينشئ مرحلة جديدة", () => {
+  const initial = makeBaseAppData([
+    { id: "session-same-year", date: "2026-12-01" },
+  ]);
+
+  const res = postponeSessionInAppData({
+    data: initial,
+    sessionId: "session-same-year",
+    nextDate: "2026-12-28",
+    reason: "للمرافعة",
+    permissions: FULL_OWNER_PERMISSIONS,
+    effectiveUserId: "lawyer-1",
+    userId: "lawyer-1",
+  });
+
+  assert.equal(res.postponed, true);
+  assert.equal(res.createdStageId, null);
+  assert.deepEqual(res.mutatedStageIds, []);
+  const stages = res.nextData.clients[0].cases[0].stages;
+  assert.equal(stages.length, 1);
+  assert.equal(stages[0].sessions.length, 2);
+});
+
+test("تجنب تكرار مراحل السنة الجديدة وتحديث رقم الأساس للمرحلة الجديدة دون التأثير على السابقة", () => {
+  const initial = makeBaseAppData([
+    { id: "session-a", date: "2026-12-10", case_number: "1250" },
+    { id: "session-b", date: "2026-12-20", case_number: "1250" },
+  ]);
+  initial.clients[0].cases[0].stages[0].case_number = "1250";
+
+  // 1) ترحيل الجلسة الأولى إلى 2027 ينشئ مرحلة 2027
+  const afterFirst = postponeSessionInAppData({
+    data: initial,
+    sessionId: "session-a",
+    nextDate: "2027-01-10",
+    reason: "تدوير أول",
+    permissions: FULL_OWNER_PERMISSIONS,
+    effectiveUserId: "lawyer-1",
+    userId: "lawyer-1",
+  });
+  assert.equal(afterFirst.nextData.clients[0].cases[0].stages.length, 2);
+  const stage2027Id = afterFirst.createdStageId!;
+
+  // 2) تعديل رقم الأساس في مرحلة 2027 فقط إلى "1200"
+  const withEditedNewStage: AppData = {
+    ...afterFirst.nextData,
+    clients: afterFirst.nextData.clients.map((c) => ({
+      ...c,
+      cases: c.cases.map((cs) => ({
+        ...cs,
+        stages: cs.stages.map((st) =>
+          st.id === stage2027Id
+            ? {
+                ...st,
+                case_number: "1200",
+                sessions: st.sessions.map((s) => ({
+                  ...s,
+                  case_number: "1200",
+                })),
+              }
+            : st,
+        ),
+      })),
+    })),
+  };
+
+  // 3) ترحيل جلسة أخرى من 2026 إلى 2027 يجب أن يستخدم نفس مرحلة 2027 دون تكرار ويأخذ رقم أساسها الجديد
+  const afterSecond = postponeSessionInAppData({
+    data: withEditedNewStage,
+    sessionId: "session-b",
+    nextDate: "2027-02-05",
+    reason: "تدوير ثانٍ",
+    permissions: FULL_OWNER_PERMISSIONS,
+    effectiveUserId: "lawyer-1",
+    userId: "lawyer-1",
+  });
+
+  const stages = afterSecond.nextData.clients[0].cases[0].stages;
+  assert.equal(stages.length, 2);
+  assert.equal(afterSecond.createdStageId, null);
+
+  const stage2026 = stages.find((st) => st.id === "stage-1")!;
+  const stage2027 = stages.find((st) => st.id === stage2027Id)!;
+
+  assert.equal(stage2026.case_number, "1250");
+  assert.equal(stage2026.sessions.every((s) => s.case_number === "1250"), true);
+
+  assert.equal(stage2027.case_number, "1200");
+  assert.equal(stage2027.sessions.length, 2);
+  assert.equal(stage2027.sessions.every((s) => s.case_number === "1200"), true);
+});
+
+test("دورة المزامنة تحافظ على المرحلة الجديدة وربطها بالمرحلة السابقة وسنة الأساس", () => {
+  const initial = makeBaseAppData([
+    { id: "session-sync-2026", date: "2026-12-29", case_number: "777" },
+  ]);
+  initial.clients[0].cases[0].stages[0].case_number = "777";
+
+  const res = postponeSessionInAppData({
+    data: initial,
+    sessionId: "session-sync-2026",
+    nextDate: "2027-01-12",
+    reason: "للتدقيق",
+    permissions: FULL_OWNER_PERMISSIONS,
+    effectiveUserId: "lawyer-1",
+    userId: "lawyer-1",
+  });
+
+  const flatLocal = flattenAppDataForSync(res.nextData, "lawyer-1");
+  const flatRemoteBefore = flattenAppDataForSync(initial, "lawyer-1");
+
+  const stagesDiff = diffFlatTableForSync({
+    key: "stages",
+    localItems: flatLocal.stages,
+    remoteItems: flatRemoteBefore.stages,
+    remoteDeletionIdsSet: new Set(),
+  });
+  const sessionsDiff = diffFlatTableForSync({
+    key: "sessions",
+    localItems: flatLocal.sessions,
+    remoteItems: flatRemoteBefore.sessions,
+    remoteDeletionIdsSet: new Set(),
+  });
+
+  assert.equal(stagesDiff.itemsToUpsert.some((st) => st.id === res.createdStageId), true);
+  assert.equal(sessionsDiff.itemsToUpsert.length, 2);
+
+  const reconstructed = constructAppDataFromFlat({
+    ...flatLocal,
+    stages: stagesDiff.mergedItems,
+    sessions: sessionsDiff.mergedItems,
+  });
+  const syncedStages = reconstructed.clients[0].cases[0].stages;
+  assert.equal(syncedStages.length, 2);
+  const rolledStage = syncedStages.find((st) => st.id === res.createdStageId);
+  assert.equal(rolledStage?.stage_year, 2027);
+  assert.equal(rolledStage?.previous_stage_id, "stage-1");
+  assert.equal(rolledStage?.sessions.length, 1);
+
+  const midSyncReconciled = reconcileMidSyncAppData(
+    res.nextData,
+    res.nextData,
+    get_initial_deleted_ids(),
+  );
+  assert.equal(midSyncReconciled.clients[0].cases[0].stages.length, 2);
+});
+
 
