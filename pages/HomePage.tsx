@@ -44,6 +44,20 @@ import { useFeedback } from "../context/FeedbackContext";
 import TrialReminderBanner from "../components/TrialReminderBanner";
 import TasksSessionsViewToggle from "../components/TasksSessionsViewToggle";
 import { canAccessSpecificRecord } from "../utils/visibilityControl";
+import {
+  APPEAL_REMINDER_CANCEL_TEXT,
+  APPEAL_REMINDER_CONFIRM_TEXT,
+  APPEAL_REMINDER_PROMPT_MESSAGE,
+  APPEAL_REMINDER_PROMPT_TITLE,
+  AppealAppointmentPrefill,
+  AppointmentFormState,
+  applyAppealPrefillToForm,
+  buildAppealAppointmentPrefill,
+  buildAppointmentSubtitle,
+  createEmptyAppointmentForm,
+  findSessionDecisionContext,
+  shouldPromptAppealReminder,
+} from "../utils/appealReminderUtils";
 
 // ... (Constants importanceMap, importanceMapAdminTasks, formatTime, and AppointmentsTable remain the same)
 const importance_map: { [key: string]: { text: string; className: string } } = {
@@ -150,6 +164,16 @@ const AppointmentsTable: React.FC<{
                       <div className={`font-bold text-sm text-gray-900 ${a.completed ? "line-through text-gray-500" : ""}`}>
                         {a.title}
                       </div>
+                      {buildAppointmentSubtitle(a) && (
+                        <div className="text-[11px] text-blue-700 font-medium leading-snug">
+                          {buildAppointmentSubtitle(a)}
+                        </div>
+                      )}
+                      {a.notes && (
+                        <div className="text-[11px] text-gray-500 leading-snug">
+                          {a.notes}
+                        </div>
+                      )}
                       <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600">
                         <span className="font-semibold tabular-nums">{format_time(a.time)}</span>
                         {a.assignee && (
@@ -221,7 +245,17 @@ const AppointmentsTable: React.FC<{
                       <td
                         className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
                       >
-                        {a.title}
+                        <div className="font-medium text-gray-900">{a.title}</div>
+                        {buildAppointmentSubtitle(a) && (
+                          <div className="text-xs text-blue-700 mt-0.5">
+                            {buildAppointmentSubtitle(a)}
+                          </div>
+                        )}
+                        {a.notes && (
+                          <div className="text-xs text-gray-500 mt-0.5">
+                            {a.notes}
+                          </div>
+                        )}
                       </td>
                       <td
                         className={`px-6 py-4 ${a.completed ? "line-through" : ""}`}
@@ -277,6 +311,8 @@ interface HomePageProps {
   selected_date: Date;
   set_selected_date: (date: Date) => void;
   on_navigate_to_case?: (clientId: string, caseId: string) => void;
+  initial_appointment_prefill?: AppealAppointmentPrefill | null;
+  clear_initial_appointment_prefill?: () => void;
 }
 
 const HomePage: React.FC<HomePageProps> = ({
@@ -286,6 +322,8 @@ const HomePage: React.FC<HomePageProps> = ({
   selected_date,
   set_selected_date,
   on_navigate_to_case,
+  initial_appointment_prefill,
+  clear_initial_appointment_prefill,
 }) => {
   const {
     appointments,
@@ -325,22 +363,11 @@ const HomePage: React.FC<HomePageProps> = ({
     React.useState(false);
   const [editing_appointment, set_editing_appointment] =
     React.useState<Appointment | null>(null);
-  const [new_appointment, set_new_appointment] = React.useState<{
-    title: string;
-    date: string;
-    time: string;
-    importance: "normal" | "important" | "urgent";
-    reminder_time_in_minutes: number;
-    assignee: string;
-  }>({
-    title: "",
-    date: "",
-    time: "",
-    importance: "normal",
-    reminder_time_in_minutes: 15,
-    assignee: "بدون تخصيص",
-  });
+  const [new_appointment, set_new_appointment] =
+    React.useState<AppointmentFormState>(() => createEmptyAppointmentForm());
   const [date_warning, set_date_warning] = React.useState<string | null>(null);
+  const is_saving_appointment_ref = React.useRef(false);
+  const decide_submitting_ref = React.useRef(false);
 
   const [active_task_tab, set_active_task_tab] = React.useState<
     "pending" | "completed" | "office_pending" | "office_completed"
@@ -617,21 +644,56 @@ const HomePage: React.FC<HomePageProps> = ({
   }, [selected_date]);
 
   // ... (Appointment and Task Handlers remain same)
+  const open_prefilled_appointment_modal = React.useCallback(
+    (prefill: AppealAppointmentPrefill) => {
+      if (!permissions.can_add_admin_task || !permissions.can_view_agenda) {
+        return;
+      }
+      is_saving_appointment_ref.current = false;
+      set_editing_appointment(null);
+      set_new_appointment(
+        applyAppealPrefillToForm(prefill, {
+          isManagerRestricted: visibility_state.isManagerRestricted,
+          currentUserFullName: current_user_profile?.full_name,
+        }),
+      );
+      set_date_warning(null);
+      set_is_appointment_modal_open(true);
+    },
+    [
+      permissions.can_add_admin_task,
+      permissions.can_view_agenda,
+      visibility_state.isManagerRestricted,
+      current_user_profile?.full_name,
+    ],
+  );
+
+  React.useEffect(() => {
+    if (!initial_appointment_prefill) return;
+    open_prefilled_appointment_modal(initial_appointment_prefill);
+    clear_initial_appointment_prefill?.();
+  }, [
+    initial_appointment_prefill,
+    clear_initial_appointment_prefill,
+    open_prefilled_appointment_modal,
+  ]);
+
   const handle_open_add_appointment_modal = () => {
+    is_saving_appointment_ref.current = false;
     set_editing_appointment(null);
-    set_new_appointment({
-      title: "",
-      date: to_input_date_string(selected_date),
-      time: "",
-      importance: "normal",
-      reminder_time_in_minutes: 15,
-      assignee: "بدون تخصيص",
-    });
+    set_new_appointment(
+      createEmptyAppointmentForm({
+        defaultDate: to_input_date_string(selected_date),
+        isManagerRestricted: visibility_state.isManagerRestricted,
+        currentUserFullName: current_user_profile?.full_name,
+      }),
+    );
     set_is_appointment_modal_open(true);
     set_date_warning(null);
   };
 
   const handle_open_edit_appointment_modal = (apt: Appointment) => {
+    is_saving_appointment_ref.current = false;
     set_editing_appointment(apt);
     set_new_appointment({
       title: apt.title,
@@ -639,12 +701,25 @@ const HomePage: React.FC<HomePageProps> = ({
       time: apt.time,
       importance: apt.importance,
       reminder_time_in_minutes: apt.reminder_time_in_minutes ?? 15,
-      assignee: apt.assignee ?? "بدون تخصيص",
+      assignee:
+        visibility_state.isManagerRestricted && current_user_profile?.full_name
+          ? current_user_profile.full_name
+          : apt.assignee ?? "بدون تخصيص",
+      notes: apt.notes ?? "",
+      client_id: apt.client_id,
+      client_name: apt.client_name,
+      case_id: apt.case_id,
+      case_subject: apt.case_subject,
+      case_number: apt.case_number,
+      court: apt.court,
+      stage_id: apt.stage_id,
+      session_id: apt.session_id,
     });
     set_is_appointment_modal_open(true);
   };
 
   const handle_close_appointment_modal = () => {
+    is_saving_appointment_ref.current = false;
     set_is_appointment_modal_open(false);
     set_editing_appointment(null);
     set_date_warning(null);
@@ -665,7 +740,9 @@ const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handle_appointment_form_change = (
-    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>,
+    e: React.ChangeEvent<
+      HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+    >,
   ) => {
     const { name, value } = e.target;
 
@@ -685,14 +762,24 @@ const HomePage: React.FC<HomePageProps> = ({
 
   const handle_save_appointment = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!is_appointment_modal_open) return;
+    if (is_saving_appointment_ref.current) return;
     if (
-      !new_appointment.title ||
+      !new_appointment.title.trim() ||
       !new_appointment.time ||
       !new_appointment.date
-    )
+    ) {
       return;
+    }
 
+    is_saving_appointment_ref.current = true;
     const appointmentDate = safe_revive_date(new_appointment.date);
+    const effectiveAssignee =
+      visibility_state.isManagerRestricted && current_user_profile?.full_name
+        ? current_user_profile.full_name
+        : new_appointment.assignee;
+    const trimmedNotes = new_appointment.notes.trim() || undefined;
+    const nowIso = new Date().toISOString();
 
     if (editing_appointment) {
       set_appointments((prev) =>
@@ -700,38 +787,64 @@ const HomePage: React.FC<HomePageProps> = ({
           apt.id === editing_appointment.id
             ? {
                 ...apt,
-                title: new_appointment.title,
+                title: new_appointment.title.trim(),
                 date: to_input_date_string(appointmentDate),
                 time: new_appointment.time,
                 importance: new_appointment.importance,
                 reminder_time_in_minutes:
                   new_appointment.reminder_time_in_minutes,
-                assignee: new_appointment.assignee,
+                assignee: effectiveAssignee,
+                notes: trimmedNotes,
+                client_id: new_appointment.client_id,
+                client_name: new_appointment.client_name,
+                case_id: new_appointment.case_id,
+                case_subject: new_appointment.case_subject,
+                case_number: new_appointment.case_number,
+                court: new_appointment.court,
+                stage_id: new_appointment.stage_id,
+                session_id: new_appointment.session_id,
                 notified: false,
-                updated_at: new Date().toISOString(),
+                updated_at: nowIso,
               }
             : apt,
         ),
       );
     } else {
       const newAppointmentObject: Appointment = {
-        id: `apt-${Date.now()}`,
-        title: new_appointment.title,
+        id: `apt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: new_appointment.title.trim(),
         time: new_appointment.time,
         date: to_input_date_string(appointmentDate),
         importance: new_appointment.importance,
         completed: false,
         reminder_time_in_minutes: new_appointment.reminder_time_in_minutes,
-        assignee: new_appointment.assignee,
+        assignee: effectiveAssignee,
+        notes: trimmedNotes,
+        client_id: new_appointment.client_id,
+        client_name: new_appointment.client_name,
+        case_id: new_appointment.case_id,
+        case_subject: new_appointment.case_subject,
+        case_number: new_appointment.case_number,
+        court: new_appointment.court,
+        stage_id: new_appointment.stage_id,
+        session_id: new_appointment.session_id,
         notified: false,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
         user_id: effective_user_id,
       };
       set_appointments((prevAppointments) => [
         ...prevAppointments,
         newAppointmentObject,
       ]);
+      set_selected_date(appointmentDate);
+      set_calendar_view_date(appointmentDate);
     }
+    showFeedback(
+      editing_appointment
+        ? "تم تعديل الموعد بنجاح."
+        : "تم حفظ الموعد بنجاح.",
+      "success",
+    );
     handle_close_appointment_modal();
   };
 
@@ -1099,17 +1212,8 @@ const HomePage: React.FC<HomePageProps> = ({
       console.error("Cannot decide session: stage_id is missing.", session);
       return;
     }
-    let foundStage: Stage | null = null;
-    for (const client of clients) {
-      for (const caseItem of client.cases) {
-        const stage = caseItem.stages.find((st) => st.id === session.stage_id);
-        if (stage) {
-          foundStage = stage;
-          break;
-        }
-      }
-      if (foundStage) break;
-    }
+    const decisionCtx = findSessionDecisionContext(clients, session);
+    const foundStage = decisionCtx.stage;
     if (!foundStage) {
       console.error(
         "Cannot decide session: Corresponding stage not found for stage_id:",
@@ -1117,20 +1221,30 @@ const HomePage: React.FC<HomePageProps> = ({
       );
       return;
     }
+    decide_submitting_ref.current = false;
     set_decide_form_data({
-      decision_number: "",
-      decision_summary: "",
-      decision_notes: "",
+      decision_number: foundStage.decision_number || "",
+      decision_summary: foundStage.decision_summary || "",
+      decision_notes: foundStage.decision_notes || "",
     });
     set_decide_modal({ is_open: true, session, stage: foundStage });
   };
   const handle_close_decide_modal = () => {
+    decide_submitting_ref.current = false;
     set_decide_modal({ is_open: false });
   };
   const handle_decide_submit = (e: React.FormEvent) => {
     e.preventDefault();
     const { session, stage } = decide_modal;
-    if (!session || !stage) return;
+    if (!decide_modal.is_open || !session || !stage) return;
+    if (decide_submitting_ref.current) return;
+    decide_submitting_ref.current = true;
+
+    const decisionCtx = findSessionDecisionContext(clients, session);
+    const liveStage = decisionCtx.stage || stage;
+    const previousDecisionDate = liveStage.decision_date;
+    const nextDecisionDate = liveStage.decision_date || session.date;
+
     set_clients((currentClients) =>
       currentClients.map((client) => ({
         ...client,
@@ -1139,10 +1253,10 @@ const HomePage: React.FC<HomePageProps> = ({
           ...c,
           updated_at: new Date().toISOString(),
           stages: c.stages.map((st) => {
-            if (st.id === stage.id) {
+            if (st.id === liveStage.id) {
               return {
                 ...st,
-                decision_date: session.date,
+                decision_date: st.decision_date || session.date,
                 decision_number: decide_form_data.decision_number,
                 decision_summary: decide_form_data.decision_summary,
                 decision_notes: decide_form_data.decision_notes,
@@ -1155,6 +1269,36 @@ const HomePage: React.FC<HomePageProps> = ({
       })),
     );
     handle_close_decide_modal();
+    showFeedback("تم تسجيل حسم الجلسة بنجاح.", "success");
+
+    if (
+      shouldPromptAppealReminder({
+        previousDecisionDate,
+        nextDecisionDate,
+        canAddAppointment: Boolean(permissions.can_add_admin_task),
+        canViewAgenda: Boolean(permissions.can_view_agenda),
+      })
+    ) {
+      const prefill = buildAppealAppointmentPrefill({
+        session,
+        stage: liveStage,
+        caseItem: decisionCtx.caseItem,
+        client: decisionCtx.client,
+        isManagerRestricted: visibility_state.isManagerRestricted,
+        currentUserFullName: current_user_profile?.full_name,
+      });
+
+      confirm({
+        title: APPEAL_REMINDER_PROMPT_TITLE,
+        message: APPEAL_REMINDER_PROMPT_MESSAGE,
+        confirmText: APPEAL_REMINDER_CONFIRM_TEXT,
+        cancelText: APPEAL_REMINDER_CANCEL_TEXT,
+        variant: "default",
+        onConfirm: () => {
+          open_prefilled_appointment_modal(prefill);
+        },
+      });
+    }
   };
 
   const handle_date_select = (date: Date) => {
@@ -1188,11 +1332,21 @@ const HomePage: React.FC<HomePageProps> = ({
         label: "إرسال إلى المهام الإدارية",
         icon: <BuildingLibraryIcon className="w-4 h-4" />,
         onClick: () => {
-          const description = `متابعة موعد "${appointment.title}" يوم ${format_date(appointment.date)} الساعة ${format_time(appointment.time)}.\nالمكلف: ${appointment.assignee || "غير محدد"}.\nالأهمية: ${importance_map[appointment.importance]?.text}.`;
+          const contextLine = buildAppointmentSubtitle(appointment);
+          const description = [
+            `متابعة موعد "${appointment.title}" يوم ${format_date(appointment.date)} الساعة ${format_time(appointment.time)}.`,
+            contextLine ? contextLine : null,
+            appointment.notes ? `ملاحظات: ${appointment.notes}` : null,
+            `المكلف: ${appointment.assignee || "غير محدد"}.`,
+            `الأهمية: ${importance_map[appointment.importance]?.text}.`,
+          ]
+            .filter(Boolean)
+            .join("\n");
           on_open_admin_task_modal({
             task: description,
             assignee: appointment.assignee,
             importance: appointment.importance,
+            ...(appointment.case_id ? { case_id: appointment.case_id } : {}),
           });
         },
       },
@@ -1202,11 +1356,18 @@ const HomePage: React.FC<HomePageProps> = ({
         onClick: () => {
           const message = [
             `*موعد:* ${appointment.title}`,
+            appointment.client_name ? `*الموكل:* ${appointment.client_name}` : null,
+            appointment.case_subject ? `*القضية:* ${appointment.case_subject}` : null,
+            appointment.case_number ? `*رقم الأساس:* ${appointment.case_number}` : null,
+            appointment.court ? `*المحكمة:* ${appointment.court}` : null,
             `*التاريخ:* ${format_date(appointment.date)}`,
             `*الوقت:* ${format_time(appointment.time)}`,
             `*المسؤول:* ${appointment.assignee || "غير محدد"}`,
             `*الأهمية:* ${importance_map[appointment.importance]?.text}`,
-          ].join("\n");
+            appointment.notes ? `*ملاحظات:* ${appointment.notes}` : null,
+          ]
+            .filter(Boolean)
+            .join("\n");
           share_via_whatsapp(message);
         },
       },
@@ -2364,6 +2525,40 @@ const HomePage: React.FC<HomePageProps> = ({
             <form onSubmit={handle_save_appointment}>
               {/* ... (Appointment form inputs) ... */}
               <div className="space-y-4">
+                {(new_appointment.client_name ||
+                  new_appointment.case_subject ||
+                  new_appointment.case_number ||
+                  new_appointment.court) && (
+                  <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900 space-y-1">
+                    <div className="font-bold text-blue-800">
+                      بيانات القضية المرتبطة
+                    </div>
+                    {new_appointment.client_name && (
+                      <div>
+                        <span className="font-semibold">الموكل:</span>{" "}
+                        {new_appointment.client_name}
+                      </div>
+                    )}
+                    {new_appointment.case_subject && (
+                      <div>
+                        <span className="font-semibold">القضية:</span>{" "}
+                        {new_appointment.case_subject}
+                      </div>
+                    )}
+                    {new_appointment.case_number && (
+                      <div>
+                        <span className="font-semibold">رقم الأساس:</span>{" "}
+                        {new_appointment.case_number}
+                      </div>
+                    )}
+                    {new_appointment.court && (
+                      <div>
+                        <span className="font-semibold">المحكمة:</span>{" "}
+                        {new_appointment.court}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div>
                   <label
                     htmlFor="title"
@@ -2432,14 +2627,30 @@ const HomePage: React.FC<HomePageProps> = ({
                   <select
                     id="assignee"
                     name="assignee"
-                    value={new_appointment.assignee}
+                    value={
+                      visibility_state.isManagerRestricted &&
+                      current_user_profile?.full_name
+                        ? current_user_profile.full_name
+                        : new_appointment.assignee
+                    }
                     onChange={handle_appointment_form_change}
-                    className="mt-1 w-full p-2 border rounded"
+                    disabled={visibility_state.isManagerRestricted}
+                    className={`mt-1 w-full p-2 border rounded ${
+                      visibility_state.isManagerRestricted
+                        ? "bg-gray-100 text-gray-600 cursor-not-allowed"
+                        : ""
+                    }`}
                   >
                     {Array.from(
-                      new Set(
-                        assistants.map((a) => (typeof a === "string" ? a : a.name)),
-                      ),
+                      new Set([
+                        ...assistants.map((a) =>
+                          typeof a === "string" ? a : a.name,
+                        ),
+                        ...(visibility_state.isManagerRestricted &&
+                        current_user_profile?.full_name
+                          ? [current_user_profile.full_name]
+                          : []),
+                      ]),
                     ).map((name) => (
                       <option key={name} value={name}>
                         {name}
@@ -2491,6 +2702,23 @@ const HomePage: React.FC<HomePageProps> = ({
                     <option value="120">قبل ساعتين</option>
                     <option value="1440">قبل يوم واحد (24 ساعة)</option>
                   </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="notes"
+                    className="block text-sm font-medium text-gray-700"
+                  >
+                    ملاحظات
+                  </label>
+                  <textarea
+                    id="notes"
+                    name="notes"
+                    value={new_appointment.notes}
+                    onChange={handle_appointment_form_change}
+                    rows={2}
+                    placeholder="أضف أي ملاحظات خاصة بالموعد..."
+                    className="mt-1 w-full p-2 border rounded"
+                  />
                 </div>
               </div>
               <div className="mt-6 flex justify-end gap-4">

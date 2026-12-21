@@ -187,7 +187,12 @@ export const AdminActivityLogsPage: React.FC = () => {
 
   // Base classification
   const allActivityLogs = React.useMemo(() => {
-    return logs.filter((l: any) => !(l.action || "").includes("LOGIN") && l.entity_type !== "auth");
+    return logs.filter(
+      (l: any) =>
+        !(l.action || "").includes("LOGIN") &&
+        l.entity_type !== "auth" &&
+        l.entity_type !== "document_delivery",
+    );
   }, [logs]);
 
   const allLoginLogs = React.useMemo(() => {

@@ -261,6 +261,15 @@ export interface Appointment {
   notified?: boolean;
   reminder_time_in_minutes?: number;
   assignee?: string;
+  notes?: string;
+  client_id?: string;
+  client_name?: string;
+  case_id?: string;
+  case_subject?: string;
+  case_number?: string;
+  court?: string;
+  stage_id?: string;
+  session_id?: string;
   updated_at?: string;
   user_id?: string;
 }

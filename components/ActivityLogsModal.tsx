@@ -161,7 +161,12 @@ export const ActivityLogsModal: React.FC<ActivityLogsModalProps> = ({ onClose })
 
   // Base classification into Activities vs Logins
   const allActivityLogs = React.useMemo(() => {
-    return logs.filter((l) => !(l.action || "").includes("LOGIN") && l.entity_type !== "auth");
+    return logs.filter(
+      (l) =>
+        !(l.action || "").includes("LOGIN") &&
+        l.entity_type !== "auth" &&
+        l.entity_type !== "document_delivery",
+    );
   }, [logs]);
 
   const allLoginLogs = React.useMemo(() => {

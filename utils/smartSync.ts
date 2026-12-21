@@ -1,5 +1,6 @@
 import { safe_revive_date } from "./dateUtils";
 import { SyncDeletion } from "../types";
+import { decodeAppointmentMetadata } from "./appealReminderUtils";
 
 export const SYNC_CONFIG = {
   ENABLE_PERIODIC_POLLING: false, // Event-Driven Incremental Sync: time alone never triggers sync
@@ -16,6 +17,90 @@ export const SYNC_CONFIG = {
   INCREMENTAL_BATCH_SIZE: 3, // Balanced concurrency on mobile/web sockets
   SYNC_MUTEX_TIMEOUT_MS: 120000, // 2 minutes max lock duration for large incremental/full syncs
 } as const;
+
+export const CLOUD_DOCUMENT_RETENTION_DAYS = 30;
+export const CLOUD_DOCUMENT_RETENTION_MS =
+  CLOUD_DOCUMENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export const DOC_DELIVERY_AUDIT_ACTION = "DOC_DELIVERED";
+export const DOC_DELIVERY_AUDIT_ENTITY = "document_delivery";
+
+export function isDocumentExpiredForCloud(
+  doc: { added_at?: string | number | Date | null } | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!doc?.added_at) return false;
+  const addedMs = safe_revive_date(doc.added_at).getTime();
+  if (!Number.isFinite(addedMs) || addedMs <= 0) return false;
+  return nowMs - addedMs >= CLOUD_DOCUMENT_RETENTION_MS;
+}
+
+export function isDocumentDeliveredToAllUsers(
+  eligibleUserIds: string[],
+  deliveredUserIds: Set<string> | undefined,
+): boolean {
+  // Single-user offices rely on the 30-day cloud retention window so the user's
+  // other devices (phone/laptop) can still download the document.
+  if (!eligibleUserIds || eligibleUserIds.length < 2) return false;
+  if (!deliveredUserIds || deliveredUserIds.size === 0) return false;
+  return eligibleUserIds.every((uid) => deliveredUserIds.has(uid));
+}
+
+const recordedDeliveryKeys = new Set<string>();
+
+export function resetRecordedDeliveryCache() {
+  recordedDeliveryKeys.clear();
+}
+
+export async function recordDocumentDeliveryReceipt(params: {
+  supabase: any;
+  officeOwnerId: string;
+  userId: string;
+  docId: string;
+  userName?: string;
+}): Promise<boolean> {
+  const { supabase, officeOwnerId, userId, docId, userName } = params;
+  if (!supabase || !officeOwnerId || !userId || !docId) return false;
+
+  const cacheKey = `${officeOwnerId}::${userId}::${docId}`;
+  if (recordedDeliveryKeys.has(cacheKey)) return true;
+
+  try {
+    const { data: existing, error: checkError } = await supabase
+      .from("audit_logs")
+      .select("id")
+      .eq("office_id", officeOwnerId)
+      .eq("user_id", userId)
+      .eq("entity_type", DOC_DELIVERY_AUDIT_ENTITY)
+      .eq("entity_id", docId)
+      .limit(1);
+
+    if (!checkError && Array.isArray(existing) && existing.length > 0) {
+      recordedDeliveryKeys.add(cacheKey);
+      return true;
+    }
+
+    const { error: insertError } = await supabase.from("audit_logs").insert([
+      {
+        office_id: officeOwnerId,
+        user_id: userId,
+        user_name: userName || undefined,
+        action: DOC_DELIVERY_AUDIT_ACTION,
+        entity_type: DOC_DELIVERY_AUDIT_ENTITY,
+        entity_id: docId,
+        details: "delivered",
+      },
+    ]);
+
+    if (!insertError) {
+      recordedDeliveryKeys.add(cacheKey);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export type SyncExecutionMode = "full" | "incremental";
 
@@ -640,8 +725,10 @@ const computeLegacySyncRecordHash = (table: string, item: any): string => {
   if (!item || typeof item !== "object") {
     return fnv1aHash(String(item ?? ""));
   }
+  const sourceItem =
+    table === "appointments" ? decodeAppointmentMetadata(item) : item;
   const cleaned: Record<string, any> = {};
-  for (const key of Object.keys(item)) {
+  for (const key of Object.keys(sourceItem)) {
     if (
       key === "local_state" ||
       key === "localState" ||
@@ -651,14 +738,14 @@ const computeLegacySyncRecordHash = (table: string, item: any): string => {
       continue;
     }
     if (key === "updated_at" || key === "updatedAt") {
-      const iso = normalizeTimestampIso(item[key]);
+      const iso = normalizeTimestampIso(sourceItem[key]);
       if (iso) cleaned.updated_at = iso;
       continue;
     }
     if (key === "cases" || key === "stages" || key === "sessions" || key === "items") {
       continue;
     }
-    cleaned[key] = item[key];
+    cleaned[key] = sourceItem[key];
   }
   if (table === "admin_tasks" && typeof cleaned.task === "string") {
     cleaned.task = stripAdminTaskMarkers(cleaned.task);
@@ -671,10 +758,12 @@ export const computeSyncRecordHash = (table: string, item: any): string => {
   if (!item || typeof item !== "object") {
     return fnv1aHash(String(item ?? ""));
   }
+  const sourceItem =
+    table === "appointments" ? decodeAppointmentMetadata(item) : item;
   // Exclude device-local fields so e.g. changing local_state on case_documents
   // from pending_download -> synced never falsely marks the record dirty for upload
   const cleaned: Record<string, any> = {};
-  for (const key of Object.keys(item)) {
+  for (const key of Object.keys(sourceItem)) {
     if (
       key === "local_state" ||
       key === "localState" ||
@@ -695,7 +784,7 @@ export const computeSyncRecordHash = (table: string, item: any): string => {
       continue;
     }
     if (key === "updated_at" || key === "updatedAt") {
-      const iso = normalizeTimestampIso(item[key]);
+      const iso = normalizeTimestampIso(sourceItem[key]);
       if (iso) cleaned.updated_at = iso;
       continue;
     }
@@ -705,7 +794,7 @@ export const computeSyncRecordHash = (table: string, item: any): string => {
     }
 
     const canonicalKey = key === "updatedAt" ? "updated_at" : key === "createdAt" ? "created_at" : key;
-    const rawVal = item[key];
+    const rawVal = sourceItem[key];
 
     if (DATE_OR_TIMESTAMP_HASH_FIELDS.has(canonicalKey)) {
       const normalizedDate = canonicalizeDateOrTimestampValue(rawVal);

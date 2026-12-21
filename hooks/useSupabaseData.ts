@@ -24,6 +24,7 @@ import { useOnlineStatus } from "./useOnlineStatus";
 import type { User } from "@supabase/supabase-js";
 import {
   use_sync,
+  cleanup_expired_cloud_documents,
   SyncStatus as SyncStatusType,
   SyncLogEntry,
   DirtyRecordMap,
@@ -35,13 +36,16 @@ import {
   decideEventDrivenTrigger,
   getPendingDirtyQueueStorageKey,
   hasDirtyRecordsInMap,
+  isDocumentExpiredForCloud,
   loadSyncCursor,
   mergeDirtyRecordMaps,
   RealtimeSyncScheduler,
+  recordDocumentDeliveryReceipt,
   removeClearedDirtyRecords,
   SYNC_CONFIG,
 } from "../utils/smartSync";
 import { get_supabase_client } from "../supabaseClient";
+import { decodeAppointmentMetadata } from "../utils/appealReminderUtils";
 import {
   is_before_today,
   to_input_date_string,
@@ -300,20 +304,24 @@ const migrate_data = (old_data: any): AppData => {
     };
   };
 
-  const migrate_appointment = (a: any): Appointment => ({
-    id: a.id,
-    title: a.title || "",
-    time: a.time || "",
-    date: a.date || "",
-    importance: a.importance || "normal",
-    completed: Boolean(a.completed),
-    notified: Boolean(a.notified),
-    reminder_time_in_minutes:
-      a.reminder_time_in_minutes ?? a.reminderTimeInMinutes,
-    assignee: a.assignee,
-    updated_at: a.updated_at || a.updatedAt,
-    user_id: a.user_id || a.userId,
-  });
+  const migrate_appointment = (a: any): Appointment => {
+    const decoded = decodeAppointmentMetadata(a || {});
+    return {
+      ...decoded,
+      id: decoded.id,
+      title: decoded.title || "",
+      time: decoded.time || "",
+      date: decoded.date || "",
+      importance: decoded.importance || "normal",
+      completed: Boolean(decoded.completed),
+      notified: Boolean(decoded.notified),
+      reminder_time_in_minutes:
+        decoded.reminder_time_in_minutes ?? a?.reminderTimeInMinutes,
+      assignee: decoded.assignee,
+      updated_at: decoded.updated_at || a?.updatedAt,
+      user_id: decoded.user_id || a?.userId,
+    };
+  };
 
   const migrate_accounting = (e: any): AccountingEntry => ({
     id: e.id,
@@ -2169,6 +2177,7 @@ export const useSupabaseData = (
 
     try {
       const db = await get_db();
+      const supabase = get_supabase_client();
       // Check IndexedDB cache first to avoid re-downloading existing files
       const existingLocalFile = await db.get(DOCS_FILES_STORE_NAME, doc.id);
       if (
@@ -2186,10 +2195,36 @@ export const useSupabaseData = (
             ),
           }));
         }
+        if (supabase && user?.id && effective_user_id && doc.storage_path) {
+          void (async () => {
+            const ok = await recordDocumentDeliveryReceipt({
+              supabase,
+              officeOwnerId: effective_user_id,
+              userId: user.id,
+              docId: doc.id,
+              userName: current_user_profile?.full_name || user.email,
+            });
+            if (ok) {
+              const cleared = await cleanup_expired_cloud_documents(
+                supabase,
+                effective_user_id,
+                undefined,
+                { targetDocIds: [doc.id] },
+              );
+              if (cleared.length > 0) {
+                set_data((prev) => ({
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === doc.id ? { ...d, storage_path: "" } : d,
+                  ),
+                }));
+              }
+            }
+          })();
+        }
         return existingLocalFile;
       }
 
-      const supabase = get_supabase_client();
       if (!supabase) return null;
 
       set_data((prev) => ({
@@ -2226,6 +2261,34 @@ export const useSupabaseData = (
             d.id === doc.id ? { ...d, local_state: "synced" } : d,
           ),
         }));
+
+        if (user?.id && effective_user_id) {
+          void (async () => {
+            const ok = await recordDocumentDeliveryReceipt({
+              supabase,
+              officeOwnerId: effective_user_id,
+              userId: user.id,
+              docId: doc.id,
+              userName: current_user_profile?.full_name || user.email,
+            });
+            if (ok) {
+              const cleared = await cleanup_expired_cloud_documents(
+                supabase,
+                effective_user_id,
+                undefined,
+                { targetDocIds: [doc.id] },
+              );
+              if (cleared.length > 0) {
+                set_data((prev) => ({
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === doc.id ? { ...d, storage_path: "" } : d,
+                  ),
+                }));
+              }
+            }
+          })();
+        }
         return file;
       }
     } catch (e: any) {
@@ -2237,6 +2300,21 @@ export const useSupabaseData = (
       if (!isNotFound) {
         console.error("Error downloading document:", e);
       }
+      if (isNotFound) {
+        // Cloud copy was removed (30-day expiry or delivered to all users);
+        // never delete the local record or show a destructive error for expired docs.
+        if (isDocumentExpiredForCloud(doc)) {
+          set_data((prev) => ({
+            ...prev,
+            documents: prev.documents.map((d) =>
+              d.id === doc.id
+                ? { ...d, storage_path: "", local_state: "synced" }
+                : d,
+            ),
+          }));
+          return null;
+        }
+      }
       set_data((prev) => ({
         ...prev,
         documents: prev.documents.map((d) =>
@@ -2247,7 +2325,7 @@ export const useSupabaseData = (
       downloading_doc_ids_ref.current.delete(doc.id);
     }
     return null;
-  }, []);
+  }, [user?.id, user?.email, effective_user_id, current_user_profile?.full_name]);
 
   // Background downloader for remote documents
   React.useEffect(() => {
@@ -2282,11 +2360,26 @@ export const useSupabaseData = (
 
   const delete_document = React.useCallback(
     async (doc: CaseDocument | string, options?: { localOnly?: boolean }) => {
+      if (!current_user_permissions.can_delete_document) {
+        console.warn("Unauthorized attempt to delete document blocked.");
+        return;
+      }
+
       const id = typeof doc === "string" ? doc : doc.id;
       const targetDoc =
         typeof doc === "string"
           ? data_ref.current.documents.find((d) => d.id === id)
           : doc;
+
+      if (targetDoc && user?.id) {
+        logActivity(
+          user.id,
+          "DELETE",
+          "document",
+          id,
+          `حذف وثيقة: ${targetDoc.name || id}`,
+        );
+      }
 
       // Delete from local IndexedDB immediately
       try {
@@ -2324,7 +2417,7 @@ export const useSupabaseData = (
         documents: prev.documents.filter((d) => d.id !== id),
       }));
     },
-    [set_full_data],
+    [set_full_data, current_user_permissions.can_delete_document, user?.id],
   );
 
   const add_documents = React.useCallback(
@@ -3308,6 +3401,7 @@ export const useSupabaseData = (
       }
     },
     delete_client: (id: string) => {
+      if (!current_user_permissions.can_delete_client) return;
       const client = data.clients.find((c) => c.id === id);
       if (client && user?.id) {
         logActivity(user.id, "DELETE", "client", id, `حذف موكل: ${client.name}`);
@@ -3319,6 +3413,7 @@ export const useSupabaseData = (
       }));
     },
     delete_case: (client_id: string, case_id: string) => {
+      if (!current_user_permissions.can_delete_case) return;
       const client = data.clients.find((c) => c.id === client_id);
       const caseItem = client?.cases.find((cs) => cs.id === case_id);
       if (caseItem && user?.id) {
@@ -3338,6 +3433,7 @@ export const useSupabaseData = (
       }));
     },
     delete_stage: (client_id: string, case_id: string, stage_id: string) => {
+      if (!current_user_permissions.can_delete_case) return;
       set_deleted_ids((prev) => ({
         ...prev,
         stages: [...prev.stages, stage_id],
@@ -3445,7 +3541,20 @@ export const useSupabaseData = (
       }
     },
     delete_admin_task: (id: string) => {
+      if (!current_user_permissions.can_delete_admin_task) return;
       const task = data.admin_tasks.find((t) => t.id === id);
+      if (
+        task &&
+        !canAccessSpecificRecord({
+          table: "admin_tasks",
+          record: task,
+          permissions: current_user_permissions,
+          profile: current_user_profile,
+          expectedOfficeOwnerId: effective_user_id,
+        })
+      ) {
+        return;
+      }
       if (task && user?.id) {
         logActivity(user.id, "DELETE", "admin_task", id, `حذف مهمة: ${task.task}`);
       }
@@ -3459,6 +3568,12 @@ export const useSupabaseData = (
       }));
     },
     delete_appointment: (id: string) => {
+      if (
+        !current_user_permissions.can_view_agenda ||
+        !current_user_permissions.can_delete_admin_task
+      ) {
+        return;
+      }
       const appt = data.appointments.find((a) => a.id === id);
       if (appt && user?.id) {
         logActivity(user.id, "DELETE", "appointment", id, `حذف موعد: ${appt.title}`);
@@ -3473,6 +3588,7 @@ export const useSupabaseData = (
       }));
     },
     delete_accounting_entry: (id: string) => {
+      if (!current_user_permissions.can_delete_financial_entry) return;
       const entry = data.accounting_entries.find((e) => e.id === id);
       if (entry && user?.id) {
         logActivity(
@@ -3493,6 +3609,7 @@ export const useSupabaseData = (
       }));
     },
     delete_invoice: (id: string) => {
+      if (!current_user_permissions.can_manage_invoices) return;
       const inv = data.invoices.find((i) => i.id === id);
       if (inv && user?.id) {
         logActivity(user.id, "DELETE", "invoice", id, `حذف فاتورة: ${inv.client_name} (${inv.id})`);
@@ -3507,6 +3624,7 @@ export const useSupabaseData = (
       }));
     },
     delete_assistant: (name: string) => {
+      if (isAssistantProfile(current_user_profile)) return;
       set_deleted_ids((prev) => ({
         ...prev,
         assistants: [...prev.assistants, name],
@@ -3520,6 +3638,7 @@ export const useSupabaseData = (
       }));
     },
     delete_site_finance_entry: (id: number) => {
+      if (current_user_profile?.role !== "admin") return;
       set_deleted_ids((prev) => ({
         ...prev,
         site_finances: [...prev.site_finances, id.toString()],

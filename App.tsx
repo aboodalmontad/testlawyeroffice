@@ -56,6 +56,7 @@ import {
   canAssistantAccessOffice,
   isAssistantAcceptedByLawyer,
 } from "./utils/visibilityControl";
+import { AppealAppointmentPrefill } from "./utils/appealReminderUtils";
 
 type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs" | "guide";
 
@@ -299,6 +300,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   });
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [selectedCaseForView, setSelectedCaseForView] = useState<{ client_id: string; case_id: string } | null>(null);
+  const [appointmentPrefill, setAppointmentPrefill] =
+    useState<AppealAppointmentPrefill | null>(null);
   const [publicView, setPublicView] = useState<"landing" | "login" | "signup" | "guide">(() => {
     if (typeof window === "undefined") return "landing";
     const path = window.location.pathname.toLowerCase();
@@ -1287,6 +1290,10 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
               selected_date={selectedDate}
               set_selected_date={setSelectedDate}
               on_navigate_to_case={handleNavigateToCase}
+              initial_appointment_prefill={appointmentPrefill}
+              clear_initial_appointment_prefill={() =>
+                setAppointmentPrefill(null)
+              }
             />
           )}
           {currentPage === "clients" && (
@@ -1294,6 +1301,13 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
               on_open_admin_task_modal={(initialData) => {
                 setAdminTaskInitialData(initialData);
                 setIsAdminTaskModalOpen(true);
+              }}
+              on_open_appointment_modal={(prefill) => {
+                if (!data.permissions.can_view_agenda || !data.permissions.can_add_admin_task) {
+                  return;
+                }
+                setAppointmentPrefill(prefill);
+                handleNavigatePage("home");
               }}
               show_context_menu={(e, m) =>
                 setContextMenu({

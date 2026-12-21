@@ -27,6 +27,7 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import { isAssistantProfile, normalizePermissions } from "../utils/visibilityControl";
+import { isDocumentExpiredForCloud } from "../utils/smartSync";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -81,7 +82,7 @@ const SyncStatusIcon: React.FC<{ state: CaseDocument["local_state"] }> = ({
 const FilePreview: React.FC<{
   doc: CaseDocument;
   onPreview: (doc: CaseDocument) => void;
-  onDelete: (doc: CaseDocument) => void;
+  onDelete?: (doc: CaseDocument) => void;
   onReplace: (doc: CaseDocument) => void;
 }> = ({ doc, onPreview, onDelete, onReplace }) => {
   const [thumbnailUrl, setThumbnailUrl] = React.useState<string | null>(null);
@@ -137,16 +138,18 @@ const FilePreview: React.FC<{
         >
           <PencilIcon className="w-4 h-4" />
         </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onDelete(doc);
-          }}
-          title="حذف الوثيقة"
-          className="p-1.5 bg-red-500 text-white rounded-full hover:bg-red-600 shadow-md"
-        >
-          <TrashIcon className="w-4 h-4" />
-        </button>
+        {onDelete && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(doc);
+            }}
+            title="حذف الوثيقة"
+            className="p-1.5 bg-red-500 text-white rounded-full hover:bg-red-600 shadow-md"
+          >
+            <TrashIcon className="w-4 h-4" />
+          </button>
+        )}
       </div>
       <div className="absolute top-2 left-2 z-10">
         <SyncStatusIcon state={doc.local_state} />
@@ -683,11 +686,13 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
       try {
         let retrievedFile = await get_document_file(doc.id);
 
-        // If not found locally or is corrupted (0 bytes), try to download
+        // If not found locally or is corrupted (0 bytes), try to download ONLY if a cloud copy exists
+        const hasCloudCopy = Boolean(doc.storage_path?.trim());
         if (
-          !retrievedFile ||
-          retrievedFile.size === 0 ||
-          (retrievedFile && doc.local_state === "pending_download")
+          hasCloudCopy &&
+          (!retrievedFile ||
+            retrievedFile.size === 0 ||
+            (retrievedFile && doc.local_state === "pending_download"))
         ) {
           retrievedFile = await download_document_file(doc);
         }
@@ -700,7 +705,17 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
           const latestDocState = documents.find(
             (d) => d.id === doc.id,
           )?.local_state;
-          if (latestDocState === "error") {
+          if (!hasCloudCopy) {
+            if (isDocumentExpiredForCloud(doc)) {
+              setError(
+                "انتهت صلاحية النسخة السحابية لهذه الوثيقة بعد مرور 30 يوماً أو بعد تسليمها لجميع مستخدمي الحساب؛ قد تكون النسخة المحلية محفوظة على الجهاز الذي وصلت إليه.",
+              );
+            } else {
+              setError(
+                "لا تتوفر نسخة سحابية لهذه الوثيقة حالياً (تم تسليمها لجميع مستخدمي الحساب أو أنها محفوظة محلياً فقط).",
+              );
+            }
+          } else if (latestDocState === "error") {
             setError("فشل تنزيل الملف. تحقق من الاتصال.");
           } else if (latestDocState === "downloading") {
             // Wait for download to finish (handled by state change)
@@ -1826,6 +1841,7 @@ const CaseDocuments: React.FC<CaseDocumentsProps> = ({ caseId }) => {
     update_document_file,
     delete_document,
     get_document_file,
+    permissions,
   } = useData();
   const { showFeedback, confirm } = useFeedback();
   const [previewDoc, setPreviewDoc] = React.useState<CaseDocument | null>(null);
@@ -1881,6 +1897,10 @@ const CaseDocuments: React.FC<CaseDocumentsProps> = ({ caseId }) => {
   };
 
   const openDeleteModal = (doc: CaseDocument) => {
+    if (!permissions.can_delete_document) {
+      showFeedback("ليس لديك صلاحية حذف الوثائق.", "warning");
+      return;
+    }
     confirm({
       title: "تأكيد حذف الوثيقة",
       message: `هل أنت متأكد من حذف وثيقة "${doc.name}"؟`,
@@ -1986,7 +2006,9 @@ const CaseDocuments: React.FC<CaseDocumentsProps> = ({ caseId }) => {
               key={doc.id}
               doc={doc}
               onPreview={handlePreview}
-              onDelete={openDeleteModal}
+              onDelete={
+                permissions.can_delete_document ? openDeleteModal : undefined
+              }
               onReplace={handleTriggerReplace}
             />
           ))}

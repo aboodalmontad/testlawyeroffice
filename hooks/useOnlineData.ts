@@ -37,6 +37,10 @@ import {
   SyncCursorState,
   SyncExecutionMode,
 } from "../utils/smartSync";
+import {
+  decodeAppointmentMetadata,
+  encodeAppointmentTitleWithMetadata,
+} from "../utils/appealReminderUtils";
 
 export interface FetchDataOptions {
   mode?: SyncExecutionMode;
@@ -1031,7 +1035,9 @@ export const delete_data_from_supabase = async (
       case "invoice_items":
         return Boolean(requesterPerms.can_manage_invoices);
       case "appointments":
-        return Boolean(requesterPerms.can_view_agenda);
+        return Boolean(
+          requesterPerms.can_view_agenda && requesterPerms.can_delete_admin_task,
+        );
       case "voice_tasks":
       case "voice_task_recipients":
         return true;
@@ -1520,7 +1526,7 @@ export const upsert_data_to_supabase = async (
     }),
     appointments: data.appointments?.map((apt: any) => ({
       id: apt.id,
-      title: apt.title,
+      title: encodeAppointmentTitleWithMetadata(apt),
       time: apt.time,
       date: apt.date,
       importance: apt.importance,
@@ -2139,7 +2145,14 @@ export const upsert_data_to_supabase = async (
       is_voice_task: isVoice || !!audio,
     };
   });
-  await runTableUpsert("appointments", "appointments", data_to_upsert.appointments);
+  const upserted_appointments = await runTableUpsert(
+    "appointments",
+    "appointments",
+    data_to_upsert.appointments,
+  );
+  results.appointments = (upserted_appointments || []).map(
+    decodeAppointmentMetadata,
+  );
   await runTableUpsert(
     "accounting_entries",
     "accounting_entries",
@@ -2234,7 +2247,7 @@ export const transform_remote_to_local = (remote: any): Partial<FlatData> => {
         task_type: task.task_type || "admin",
       };
     }),
-    appointments: remote.appointments || [],
+    appointments: (remote.appointments || []).map(decodeAppointmentMetadata),
     accounting_entries: remote.accounting_entries || [],
     assistants: (remote.assistants || []).map((a: any) => ({
       name: a.name,

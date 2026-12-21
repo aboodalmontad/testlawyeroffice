@@ -27,9 +27,20 @@ import { MenuItem } from "../components/ContextMenu";
 import { useDebounce } from "../hooks/useDebounce";
 import { useData } from "../context/DataContext";
 import { useFeedback } from "../context/FeedbackContext";
+import {
+  APPEAL_REMINDER_CANCEL_TEXT,
+  APPEAL_REMINDER_CONFIRM_TEXT,
+  APPEAL_REMINDER_PROMPT_MESSAGE,
+  APPEAL_REMINDER_PROMPT_TITLE,
+  AppealAppointmentPrefill,
+  buildAppealAppointmentPrefill,
+  findSessionDecisionContext,
+  shouldPromptAppealReminder,
+} from "../utils/appealReminderUtils";
 
 interface ClientsPageProps {
   on_open_admin_task_modal: (initialData?: any) => void;
+  on_open_appointment_modal?: (prefill: AppealAppointmentPrefill) => void;
   show_context_menu: (event: React.MouseEvent, menuItems: MenuItem[]) => void;
   on_create_invoice: (clientId: string, caseId?: string) => void;
   selected_case_id?: { client_id: string; case_id: string } | null;
@@ -39,6 +50,7 @@ interface ClientsPageProps {
 const ClientsPage: React.FC<ClientsPageProps> = ({
   show_context_menu,
   on_open_admin_task_modal,
+  on_open_appointment_modal,
   on_create_invoice,
   selected_case_id,
   clear_selected_case,
@@ -60,7 +72,8 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     current_user_profile,
     visibility_state,
   } = useData();
-  const { showFeedback } = useFeedback();
+  const { confirm, showFeedback } = useFeedback();
+  const decide_submitting_ref = React.useRef(false);
   const [modal, set_modal] = React.useState<{
     type: "client" | "case" | "stage" | "session" | null;
     context?: any;
@@ -541,6 +554,12 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
           ? to_input_date_string(parsed_decision)
           : undefined;
 
+        const stageItem: Stage = context.item;
+        const clientItem: Client = context.client;
+        const caseItem: Case = context.case;
+        const stagePreviousDecisionDate = stageItem?.decision_date;
+        const stageNextDecisionDate = stage_data.decision_date;
+
         set_clients((prev) =>
           prev.map((c) =>
             c.id === context.client.id
@@ -608,6 +627,52 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
               : c,
           ),
         );
+        handle_close_modal();
+        if (
+          shouldPromptAppealReminder({
+            previousDecisionDate: stagePreviousDecisionDate,
+            nextDecisionDate: stageNextDecisionDate,
+            canAddAppointment: Boolean(permissions.can_add_admin_task),
+            canViewAgenda: Boolean(permissions.can_view_agenda),
+          })
+        ) {
+          const latestSession: Session =
+            stageItem.sessions && stageItem.sessions.length > 0
+              ? stageItem.sessions[stageItem.sessions.length - 1]
+              : {
+                  id: "",
+                  stage_id: stageItem.id,
+                  court: stage_data.court || stageItem.court || "",
+                  case_number: stage_data.case_number || stageItem.case_number || "",
+                  date: stageNextDecisionDate || "",
+                  client_name: clientItem.name,
+                  opponent_name: caseItem.opponent_name || "",
+                  is_postponed: false,
+                };
+          const prefill = buildAppealAppointmentPrefill({
+            session: latestSession,
+            stage: {
+              ...stageItem,
+              court: stage_data.court ?? stageItem.court,
+              case_number: stage_data.case_number ?? stageItem.case_number,
+            },
+            caseItem,
+            client: clientItem,
+            isManagerRestricted: visibility_state.isManagerRestricted,
+            currentUserFullName: current_user_profile?.full_name,
+          });
+          confirm({
+            title: APPEAL_REMINDER_PROMPT_TITLE,
+            message: APPEAL_REMINDER_PROMPT_MESSAGE,
+            confirmText: APPEAL_REMINDER_CONFIRM_TEXT,
+            cancelText: APPEAL_REMINDER_CANCEL_TEXT,
+            variant: "default",
+            onConfirm: () => {
+              on_open_appointment_modal?.(prefill);
+            },
+          });
+        }
+        return;
       } else {
         const stage_data = { ...form_data };
         const parsed_first_session_date = parse_input_date_string(
@@ -905,20 +970,12 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
   const handle_open_decide_modal = (session: Session) => {
     if (!session.stage_id) return;
 
-    let foundStage: Stage | null = null;
-    for (const client of clients) {
-      for (const caseItem of client.cases) {
-        const stage = caseItem.stages.find((st) => st.id === session.stage_id);
-        if (stage) {
-          foundStage = stage;
-          break;
-        }
-      }
-      if (foundStage) break;
-    }
+    const decisionCtx = findSessionDecisionContext(clients, session);
+    const foundStage = decisionCtx.stage;
 
     if (!foundStage) return;
 
+    decide_submitting_ref.current = false;
     set_decide_form_data({
       decision_number: foundStage.decision_number || "",
       decision_summary: foundStage.decision_summary || "",
@@ -927,12 +984,22 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     set_decide_modal({ is_open: true, session, stage: foundStage });
   };
 
-  const handle_close_decide_modal = () => set_decide_modal({ is_open: false });
+  const handle_close_decide_modal = () => {
+    decide_submitting_ref.current = false;
+    set_decide_modal({ is_open: false });
+  };
 
   const handle_decide_submit = (e: React.FormEvent) => {
     e.preventDefault();
     const { session, stage } = decide_modal;
-    if (!session || !stage) return;
+    if (!decide_modal.is_open || !session || !stage) return;
+    if (decide_submitting_ref.current) return;
+    decide_submitting_ref.current = true;
+
+    const decisionCtx = findSessionDecisionContext(clients, session);
+    const liveStage = decisionCtx.stage || stage;
+    const previousDecisionDate = liveStage.decision_date;
+    const nextDecisionDate = liveStage.decision_date || session.date;
 
     set_clients((currentClients) =>
       currentClients.map((client) => ({
@@ -942,10 +1009,10 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
           ...c,
           updated_at: new Date().toISOString(),
           stages: c.stages.map((st) => {
-            if (st.id === stage.id) {
+            if (st.id === liveStage.id) {
               return {
                 ...st,
-                decision_date: session.date,
+                decision_date: st.decision_date || session.date,
                 decision_number: decide_form_data.decision_number,
                 decision_summary: decide_form_data.decision_summary,
                 decision_notes: decide_form_data.decision_notes,
@@ -959,6 +1026,36 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     );
 
     handle_close_decide_modal();
+    showFeedback("تم تسجيل حسم الجلسة بنجاح.", "success");
+
+    if (
+      shouldPromptAppealReminder({
+        previousDecisionDate,
+        nextDecisionDate,
+        canAddAppointment: Boolean(permissions.can_add_admin_task),
+        canViewAgenda: Boolean(permissions.can_view_agenda),
+      })
+    ) {
+      const prefill = buildAppealAppointmentPrefill({
+        session,
+        stage: liveStage,
+        caseItem: decisionCtx.caseItem,
+        client: decisionCtx.client,
+        isManagerRestricted: visibility_state.isManagerRestricted,
+        currentUserFullName: current_user_profile?.full_name,
+      });
+
+      confirm({
+        title: APPEAL_REMINDER_PROMPT_TITLE,
+        message: APPEAL_REMINDER_PROMPT_MESSAGE,
+        confirmText: APPEAL_REMINDER_CONFIRM_TEXT,
+        cancelText: APPEAL_REMINDER_CANCEL_TEXT,
+        variant: "default",
+        onConfirm: () => {
+          on_open_appointment_modal?.(prefill);
+        },
+      });
+    }
   };
 
   const getModalTitle = () => {

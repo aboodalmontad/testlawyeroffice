@@ -18,6 +18,7 @@ import { canAccessSpecificRecord } from "./visibilityControl";
 import {
   computeSyncRecordHash,
   deduplicateRecordsById,
+  isDocumentExpiredForCloud,
   isLocalRecordDirtyAgainstLedger,
   SyncedRecordStamp,
   SyncExecutionMode,
@@ -649,13 +650,21 @@ export const diffFlatTableForSync = ({
           notes: remoteItem.notes || localItem.notes,
         };
         if (key === "case_documents") {
+          const remoteCloudCleared =
+            !remoteItem.storage_path && Boolean(localItem.storage_path);
           const sameFile =
             (remoteItem.storage_path || "") === (localItem.storage_path || "") &&
             Number(remoteItem.size || 0) === Number(localItem.size || 0);
-          merged.local_state =
-            localItem.local_state === "synced" && sameFile
-              ? "synced"
-              : "pending_download";
+          if (
+            localItem.local_state === "synced" &&
+            (sameFile || remoteCloudCleared)
+          ) {
+            merged.local_state = "synced";
+          } else if (!remoteItem.storage_path) {
+            merged.local_state = localItem.local_state || "synced";
+          } else {
+            merged.local_state = "pending_download";
+          }
         }
         finalMergedItems.set(id, merged);
       } else {
@@ -727,15 +736,24 @@ export const diffFlatTableForSync = ({
           notes: localItem.notes || remoteItem.notes,
         };
         if (key === "case_documents") {
+          const remoteCloudCleared =
+            !remoteItem.storage_path && Boolean(localItem.storage_path);
           const sameFile =
             (remoteItem.storage_path || "") === (localItem.storage_path || "") &&
             Number(remoteItem.size || 0) === Number(localItem.size || 0);
-          merged.local_state =
-            localItem.local_state === "synced" && sameFile
-              ? "synced"
-              : localItem.local_state === "synced"
+          if (
+            localItem.local_state === "synced" &&
+            (sameFile || remoteCloudCleared)
+          ) {
+            merged.local_state = "synced";
+          } else if (!remoteItem.storage_path) {
+            merged.local_state = localItem.local_state || "synced";
+          } else {
+            merged.local_state =
+              localItem.local_state === "synced"
                 ? "pending_download"
                 : localItem.local_state || "pending_download";
+          }
         }
         finalMergedItems.set(id, merged);
       }
@@ -744,17 +762,22 @@ export const diffFlatTableForSync = ({
         Boolean(deletedIdsSet?.has(id)) || remoteDeletionIdsSet.has(id);
 
       if (!isDeleted) {
-        if (syncMode === "incremental") {
-          const needsUpload =
-            Boolean(dirtyIdsSet?.has(String(id))) ||
-            isLocalRecordDirtyAgainstLedger(key, localItem, syncedVersions);
-          if (needsUpload) {
+        if (key === "case_documents" && isDocumentExpiredForCloud(localItem)) {
+          // Expired cloud copy (> 7 days): keep locally intact and never re-upload to Supabase
+          finalMergedItems.set(id, localItem);
+        } else {
+          if (syncMode === "incremental") {
+            const needsUpload =
+              Boolean(dirtyIdsSet?.has(String(id))) ||
+              isLocalRecordDirtyAgainstLedger(key, localItem, syncedVersions);
+            if (needsUpload) {
+              itemsToUpsert.push(localItem);
+            }
+          } else {
             itemsToUpsert.push(localItem);
           }
-        } else {
-          itemsToUpsert.push(localItem);
+          finalMergedItems.set(id, localItem);
         }
-        finalMergedItems.set(id, localItem);
       }
     }
   }
@@ -771,7 +794,9 @@ export const diffFlatTableForSync = ({
       if (!isDeleted) {
         const merged = { ...remoteItem };
         if (key === "case_documents") {
-          merged.local_state = "pending_download";
+          merged.local_state = remoteItem.storage_path
+            ? "pending_download"
+            : "synced";
         }
         finalMergedItems.set(id, merged);
       }

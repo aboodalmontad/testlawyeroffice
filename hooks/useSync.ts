@@ -40,6 +40,7 @@ import {
   deduplicateStageRolloversByStageAndYear,
   extractYearFromDate,
 } from "../utils/caseRolloverUtils";
+import { decodeAppointmentMetadata } from "../utils/appealReminderUtils";
 import {
   buildSyncedLedgerEntriesForTable,
   classifyLocalRecordSyncState,
@@ -50,8 +51,13 @@ import {
   getRecordEntityId,
   globalSyncMutex,
   hasDirtyRecordsInMap,
+  CLOUD_DOCUMENT_RETENTION_MS,
+  DOC_DELIVERY_AUDIT_ENTITY,
+  isDocumentDeliveredToAllUsers,
+  isDocumentExpiredForCloud,
   isLocalRecordDirtyAgainstLedger,
   loadSyncCursor,
+  recordDocumentDeliveryReceipt,
   makeSyncedLedgerKey,
   runBoundedConcurrency,
   saveSyncCursor,
@@ -382,7 +388,9 @@ export const constructAppDataFromFlat = (
         is_voice_task: isVoice || !!audio,
       };
     }) as any,
-    appointments: (flat_data.appointments || []) as any,
+    appointments: (flat_data.appointments || []).map(
+      decodeAppointmentMetadata,
+    ) as any,
     accounting_entries: (flat_data.accounting_entries || []) as any,
     assistants: mergeRegisteredAssistantsIntoDropdown(
       dedupeAssistantsList(
@@ -559,56 +567,216 @@ const cleanup_local_files = async (deletions: SyncDeletion[]) => {
   }
 };
 
-const cleanup_expired_documents = async (remote_docs: any[], supabase: any) => {
-  try {
-    const hours_72_ago = safe_revive_date(Date.now() - 72 * 60 * 60 * 1000);
-    const expired_docs = (remote_docs || []).filter(
-      (d: any) => d.added_at && safe_revive_date(d.added_at) < hours_72_ago,
-    );
+/**
+ * Deletes ONLY the cloud Storage files for documents that EITHER:
+ *   1) are older than 30 days (`CLOUD_DOCUMENT_RETENTION_DAYS`), OR
+ *   2) have been delivered to ALL eligible users of the office account
+ *      (for multi-user accounts with >= 2 eligible users).
+ *
+ * Clears `storage_path` on their `case_documents` metadata rows.
+ *
+ * CRITICAL GUARANTEES:
+ * - Never deletes rows from `public.case_documents` (so legacy DB delete triggers
+ *   cannot insert bogus rows into `sync_deletions`).
+ * - Never inserts into `public.sync_deletions`.
+ * - Never touches IndexedDB or deletes local document copies on any device.
+ *   Local documents can ONLY be deleted manually by an authorized user.
+ */
+export const cleanup_expired_cloud_documents = async (
+  supabase: any,
+  officeOwnerId: string,
+  log?: SmartSyncEngineDeps["log"],
+  options?: { targetDocIds?: string[] },
+): Promise<any[]> => {
+  if (!supabase || !officeOwnerId) return [];
 
-    if (expired_docs.length > 0) {
-      const removed_paths: string[] = [];
-      for (const doc of expired_docs) {
-        if (typeof supabase.rpc === "function") {
-          const { data: rpcRes, error: rpcErr } = await supabase.rpc(
-            "atomic_delete_sync_record",
-            {
-              p_table_name: "case_documents",
-              p_record_id: doc.id,
-              p_user_id: doc.user_id || null,
-            },
-          );
-          const ok =
-            !rpcErr &&
-            (rpcRes === true ||
-              (rpcRes && typeof rpcRes === "object" && rpcRes.success === true));
-          if (ok && doc.storage_path) {
-            removed_paths.push(doc.storage_path);
-          } else if (isMissingRpcFunctionError(rpcErr, "atomic_delete_sync_record")) {
-            const { error: db_error } = await supabase
-              .from("case_documents")
-              .delete()
-              .eq("id", doc.id);
-            if (!db_error && doc.storage_path) {
-              removed_paths.push(doc.storage_path);
-            }
-          }
-        } else {
-          const { error: db_error } = await supabase
-            .from("case_documents")
-            .delete()
-            .eq("id", doc.id);
-          if (!db_error && doc.storage_path) {
-            removed_paths.push(doc.storage_path);
-          }
-        }
-      }
-      if (removed_paths.length > 0) {
-        await supabase.storage.from("documents").remove(removed_paths);
+  try {
+    let query = supabase
+      .from("case_documents")
+      .select(
+        "id, case_id, user_id, name, type, size, added_at, storage_path, updated_at",
+      )
+      .eq("user_id", officeOwnerId)
+      .neq("storage_path", "");
+
+    if (options?.targetDocIds && options.targetDocIds.length > 0) {
+      query = query.in("id", options.targetDocIds);
+    }
+
+    const { data: cloudDocs, error: fetchError } = await query;
+
+    if (fetchError) {
+      log?.(
+        "warning",
+        "تعذر فحص الوثائق السحابية للتنظيف.",
+        fetchError.message,
+      );
+      return [];
+    }
+
+    const activeCloudDocs = (cloudDocs || []).filter(
+      (doc: any) =>
+        typeof doc?.storage_path === "string" &&
+        doc.storage_path.trim().length > 0,
+    );
+    if (activeCloudDocs.length === 0) return [];
+
+    const expiredCandidates: any[] = [];
+    const nonExpiredDocs: any[] = [];
+    for (const doc of activeCloudDocs) {
+      if (isDocumentExpiredForCloud(doc)) {
+        expiredCandidates.push(doc);
+      } else {
+        nonExpiredDocs.push(doc);
       }
     }
-  } catch (err) {
-    console.warn("Exception during background cleanup of expired documents:", err);
+
+    const deliveredCandidates: any[] = [];
+    if (nonExpiredDocs.length > 0) {
+      try {
+        const { data: officeProfiles } = await supabase
+          .from("profiles")
+          .select("id, role, lawyer_id, permissions, is_approved, is_active")
+          .or(`id.eq.${officeOwnerId},lawyer_id.eq.${officeOwnerId}`);
+
+        const eligibleSet = new Set<string>([officeOwnerId]);
+        for (const prof of officeProfiles || []) {
+          if (!prof?.id) continue;
+          if (prof.id === officeOwnerId) {
+            eligibleSet.add(prof.id);
+            continue;
+          }
+          if (prof.lawyer_id !== officeOwnerId) continue;
+          if (!isAssistantProfile(prof)) continue;
+          const perms = normalizePermissions(prof.permissions, prof);
+          if (
+            canAssistantAccessOffice(prof, perms) &&
+            perms.can_view_documents &&
+            perms.can_view_cases
+          ) {
+            eligibleSet.add(prof.id);
+          }
+        }
+        const eligibleUserIds = Array.from(eligibleSet);
+
+        if (eligibleUserIds.length >= 2) {
+          const nonExpiredIds = nonExpiredDocs.map((d: any) => d.id);
+          const { data: deliveryRows } = await supabase
+            .from("audit_logs")
+            .select("entity_id, user_id")
+            .eq("office_id", officeOwnerId)
+            .eq("entity_type", DOC_DELIVERY_AUDIT_ENTITY)
+            .in("entity_id", nonExpiredIds);
+
+          const deliveredByDoc = new Map<string, Set<string>>();
+          for (const row of deliveryRows || []) {
+            const docId = String(row?.entity_id || "");
+            const uid = String(row?.user_id || "");
+            if (!docId || !uid) continue;
+            let set = deliveredByDoc.get(docId);
+            if (!set) {
+              set = new Set<string>();
+              deliveredByDoc.set(docId, set);
+            }
+            set.add(uid);
+          }
+
+          for (const doc of nonExpiredDocs) {
+            if (
+              isDocumentDeliveredToAllUsers(
+                eligibleUserIds,
+                deliveredByDoc.get(doc.id),
+              )
+            ) {
+              deliveredCandidates.push(doc);
+            }
+          }
+        }
+      } catch (deliveryErr: any) {
+        log?.(
+          "warning",
+          "تعذر التحقق من إيصالات تسليم الوثائق للمستخدمين.",
+          deliveryErr?.message || String(deliveryErr),
+        );
+      }
+    }
+
+    const candidatesById = new Map<string, any>();
+    for (const doc of expiredCandidates) candidatesById.set(doc.id, doc);
+    for (const doc of deliveredCandidates) candidatesById.set(doc.id, doc);
+    const candidates = Array.from(candidatesById.values());
+    if (candidates.length === 0) return [];
+
+    const clearedRows: any[] = [];
+    const batchSize = 50;
+    const nowIso = new Date().toISOString();
+
+    for (let i = 0; i < candidates.length; i += batchSize) {
+      const batch = candidates.slice(i, i + batchSize);
+      const batchPaths: string[] = Array.from(
+        new Set<string>(batch.map((d: any) => d.storage_path.trim())),
+      );
+      const batchIds: string[] = batch.map((d: any) => d.id);
+
+      const { error: storageError } = await supabase.storage
+        .from("documents")
+        .remove(batchPaths);
+
+      if (storageError) {
+        log?.(
+          "warning",
+          "تعذر حذف بعض ملفات الوثائق السحابية (ستُعاد المحاولة لاحقاً).",
+          storageError.message,
+        );
+        continue;
+      }
+
+      const { error: updateError } = await supabase
+        .from("case_documents")
+        .update({ storage_path: "", updated_at: nowIso })
+        .eq("user_id", officeOwnerId)
+        .in("id", batchIds);
+
+      if (updateError) {
+        log?.(
+          "warning",
+          "تم حذف الملفات السحابية لكن تعذر تحديث مسارها.",
+          updateError.message,
+        );
+        continue;
+      }
+
+      for (const doc of batch) {
+        clearedRows.push({
+          ...doc,
+          storage_path: "",
+          updated_at: nowIso,
+        });
+      }
+    }
+
+    if (clearedRows.length > 0) {
+      const expCount = expiredCandidates.filter((d) =>
+        clearedRows.some((c) => c.id === d.id),
+      ).length;
+      const delCount = clearedRows.length - expCount;
+      const parts: string[] = [];
+      if (delCount > 0) parts.push(`${delCount} بعد التسليم لجميع المستخدمين`);
+      if (expCount > 0) parts.push(`${expCount} بعد مرور 30 يوماً`);
+      log?.(
+        "info",
+        `تم حذف ${clearedRows.length} وثيقة من السحابة (${parts.join("، ")}) مع بقاء النسخ المحلية محفوظة.`,
+      );
+    }
+
+    return clearedRows;
+  } catch (e: any) {
+    log?.(
+      "warning",
+      "حدث خطأ غير متوقع أثناء تنظيف الوثائق السحابية.",
+      e?.message || String(e),
+    );
+    return [];
   }
 };
 
@@ -882,6 +1050,7 @@ const enforceRelationalIntegrity = (
   has_accessible_stage_hierarchy: boolean,
   has_clients_scope: boolean = true,
   has_cases_scope: boolean = true,
+  explicitly_deleted_case_ids?: Set<string>,
 ) => {
   // CRITICAL: Build valid IDs from merged_flat_data (preserved local + remote delta),
   // NOT just remote_flat_data, so incremental partial fetches keep untouched children intact.
@@ -920,9 +1089,13 @@ const enforceRelationalIntegrity = (
       );
     }
     if (merged_flat_data.case_documents) {
-      merged_flat_data.case_documents = merged_flat_data.case_documents.filter(
-        (doc) => valid_case_ids.has(doc.case_id),
-      );
+      // Never auto-drop documents from local state just because parent case metadata
+      // hasn't arrived in a partial/incremental sync — only remove when the case was explicitly deleted.
+      if (explicitly_deleted_case_ids && explicitly_deleted_case_ids.size > 0) {
+        merged_flat_data.case_documents = merged_flat_data.case_documents.filter(
+          (doc) => !explicitly_deleted_case_ids.has(doc.case_id),
+        );
+      }
     }
     if (flat_upserts.case_documents) {
       flat_upserts.case_documents = flat_upserts.case_documents.filter((doc) =>
@@ -1117,11 +1290,29 @@ export const executeSmartSyncCycle = async (
   let hadDocStateChange = false;
   let docUploadFailureCount = 0;
   if (direction === "push" || direction === "bidirectional") {
-    const pending_docs = (deps.localData.documents || []).filter(
+    const raw_pending_docs = (deps.localData.documents || []).filter(
       (d) =>
         d.local_state === "pending_upload" &&
         !deps.excludedDocIds?.has(d.id),
     );
+
+    const pending_docs: typeof raw_pending_docs = [];
+    for (const d of raw_pending_docs) {
+      if (isDocumentExpiredForCloud(d)) {
+        // Older than 30 days: keep locally only, never upload to cloud storage
+        if (!deps.skipFileUploadsAndDb) {
+          d.local_state = "synced";
+          d.storage_path = "";
+          hadDocStateChange = true;
+          deps.log?.(
+            "info",
+            `تم إبقاء الوثيقة «${d.name}» محلياً فقط لأن تاريخ إضافتها أقدم من 30 يوماً.`,
+          );
+        }
+        continue;
+      }
+      pending_docs.push(d);
+    }
 
     if (pending_docs.length > 0 && !deps.skipFileUploadsAndDb) {
       deps.log?.("info", `جاري رفع ${pending_docs.length} وثائق...`);
@@ -1192,6 +1383,13 @@ export const executeSmartSyncCycle = async (
                 doc.updated_at = new Date().toISOString();
                 hadDocStateChange = true;
                 uploaded_doc_ids.push(doc.id);
+                void recordDocumentDeliveryReceipt({
+                  supabase,
+                  officeOwnerId,
+                  userId: currentUser.id,
+                  docId: doc.id,
+                  userName: currentUser.user_metadata?.full_name || currentUser.email,
+                });
               }
             } else {
               doc.local_state = "error";
@@ -1536,6 +1734,31 @@ export const executeSmartSyncCycle = async (
     return makeOutcome("skipped", existingCursor);
   }
 
+  // Cloud-only 30-day / delivered-to-all document cleanup (NEVER deletes local copies or writes sync_deletions)
+  const hasLocalExpiredCloudDocs = (local_flat_data.case_documents || []).some(
+    (doc: any) =>
+      typeof doc?.storage_path === "string" &&
+      doc.storage_path.trim().length > 0 &&
+      isDocumentExpiredForCloud(doc),
+  );
+  let expiredCloudClearedRows: any[] = [];
+  if (
+    !deps.skipFileUploadsAndDb &&
+    direction !== "pull" &&
+    (executionMode === "full" ||
+      hasLocalExpiredCloudDocs ||
+      uploaded_doc_ids.length > 0)
+  ) {
+    expiredCloudClearedRows = await cleanup_expired_cloud_documents(
+      supabase,
+      officeOwnerId,
+      deps.log,
+    );
+    if (!isActive()) {
+      return makeOutcome("cancelled", existingCursor);
+    }
+  }
+
   // Fast no-op exit on clean incremental cycle with 0 server changes, 0 deletions, and 0 dirty local records
   if (
     executionMode === "incremental" &&
@@ -1545,6 +1768,7 @@ export const executeSmartSyncCycle = async (
     !has_pending_deletions &&
     uploaded_doc_ids.length === 0 &&
     !hadDocStateChange &&
+    expiredCloudClearedRows.length === 0 &&
     !deps.hasMutatedSinceStart?.()
   ) {
     const idleCursor: SyncCursorState = {
@@ -1565,29 +1789,23 @@ export const executeSmartSyncCycle = async (
   }
 
   let remote_flat_data = transform_remote_to_local(remote_data_raw) as FlatData;
+  if (expiredCloudClearedRows.length > 0) {
+    const remoteDocsMap = new Map<string, any>(
+      (remote_flat_data.case_documents || []).map((d: any) => [d.id, d]),
+    );
+    for (const cleared of expiredCloudClearedRows) {
+      remoteDocsMap.set(cleared.id, cleared);
+    }
+    remote_flat_data.case_documents = Array.from(remoteDocsMap.values());
+  }
   remote_flat_data = apply_deletions_to_local(
     remote_flat_data,
     remote_deletions,
   );
 
-  if (
-    !deps.skipFileUploadsAndDb &&
-    remote_data_raw.case_documents &&
-    remote_data_raw.case_documents.length > 0
-  ) {
-    const hours_72_cutoff = Date.now() - 72 * 60 * 60 * 1000;
-    const hasExpiredDocs = remote_data_raw.case_documents.some(
-      (d: any) => d?.added_at && safe_revive_date(d.added_at).getTime() < hours_72_cutoff,
-    );
-    if (hasExpiredDocs) {
-      await cleanup_expired_documents(remote_data_raw.case_documents, supabase);
-      if (!isActive()) {
-        return makeOutcome("cancelled", existingCursor);
-      }
-    }
-  }
-
-  // Apply remote deletions to local data and purge deleted cached files
+  // Apply remote deletions (recorded ONLY from explicit authorized manual deletions)
+  // to local data and purge their cached local files.
+  // Cloud expiration (> 7 days) never inserts into sync_deletions and never deletes local files.
   local_flat_data = apply_deletions_to_local(local_flat_data, remote_deletions);
   if (!deps.skipFileUploadsAndDb && remote_deletions.length > 0) {
     await cleanup_local_files(remote_deletions);
@@ -1946,6 +2164,7 @@ export const executeSmartSyncCycle = async (
     has_accessible_stage_hierarchy,
     has_clients_scope,
     has_cases_scope,
+    deleted_ids_sets.cases,
   );
 
   // Recount total_upserts after relational filtering

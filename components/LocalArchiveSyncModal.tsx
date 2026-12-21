@@ -121,6 +121,7 @@ const LocalArchiveSyncModal: React.FC<LocalArchiveSyncModalProps> = ({
     update_document_file,
     move_document,
     delete_document,
+    permissions,
     is_auto_archive_sync_enabled,
     set_auto_archive_sync_enabled,
     last_auto_archive_sync_summary,
@@ -593,6 +594,10 @@ const LocalArchiveSyncModal: React.FC<LocalArchiveSyncModalProps> = ({
     decision: "confirm_delete" | "restore",
   ) => {
     if (items.length === 0) return;
+    if (decision === "confirm_delete" && !permissions.can_delete_document) {
+      showFeedback("ليس لديك صلاحية حذف الوثائق.", "warning");
+      return;
+    }
     const adapter = await getActiveAdapter();
     if (!adapter) {
       showFeedback("فقد التطبيق صلاحية الوصول إلى مجلد الأرشيف.", "error");
@@ -1207,19 +1212,21 @@ const LocalArchiveSyncModal: React.FC<LocalArchiveSyncModalProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={processingDeletionId !== null}
-                        onClick={() =>
-                          handleConfirmPendingDeletions(
-                            summary.pendingDeletions,
-                            "confirm_delete",
-                          )
-                        }
-                        className="px-3 py-1.5 text-xs font-bold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors disabled:opacity-50"
-                      >
-                        تأكيد حذف الكل
-                      </button>
+                      {permissions.can_delete_document && (
+                        <button
+                          type="button"
+                          disabled={processingDeletionId !== null}
+                          onClick={() =>
+                            handleConfirmPendingDeletions(
+                              summary.pendingDeletions,
+                              "confirm_delete",
+                            )
+                          }
+                          className="px-3 py-1.5 text-xs font-bold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors disabled:opacity-50"
+                        >
+                          تأكيد حذف الكل
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={processingDeletionId !== null}
@@ -1255,19 +1262,21 @@ const LocalArchiveSyncModal: React.FC<LocalArchiveSyncModalProps> = ({
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={processingDeletionId !== null}
-                            onClick={() =>
-                              handleConfirmPendingDeletions(
-                                [pending],
-                                "confirm_delete",
-                              )
-                            }
-                            className="px-3 py-1.5 text-xs font-bold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors disabled:opacity-50"
-                          >
-                            تأكيد الحذف
-                          </button>
+                          {permissions.can_delete_document && (
+                            <button
+                              type="button"
+                              disabled={processingDeletionId !== null}
+                              onClick={() =>
+                                handleConfirmPendingDeletions(
+                                  [pending],
+                                  "confirm_delete",
+                                )
+                              }
+                              className="px-3 py-1.5 text-xs font-bold bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-colors disabled:opacity-50"
+                            >
+                              تأكيد الحذف
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={processingDeletionId !== null}
