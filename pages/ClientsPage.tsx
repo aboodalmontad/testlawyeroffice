@@ -37,6 +37,7 @@ import {
   findSessionDecisionContext,
   shouldPromptAppealReminder,
 } from "../utils/appealReminderUtils";
+import { findSimilarClients } from "../utils/clientDuplicateUtils";
 
 interface ClientsPageProps {
   on_open_admin_task_modal: (initialData?: any) => void;
@@ -130,6 +131,33 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     decision_summary: "",
     decision_notes: "",
   });
+  const [show_similar_client_confirm, set_show_similar_client_confirm] =
+    React.useState(false);
+
+  const client_duplicate_matches = React.useMemo(() => {
+    if (modal.type !== "client") return [];
+    return findSimilarClients(
+      form_data.name || "",
+      form_data.contact_info || "",
+      clients,
+      {
+        excludeClientId: modal.is_editing ? modal.context?.item?.id : undefined,
+        maxResults: 5,
+      },
+    );
+  }, [
+    modal.type,
+    modal.is_editing,
+    modal.context?.item?.id,
+    form_data.name,
+    form_data.contact_info,
+    clients,
+  ]);
+
+  const exact_client_match = React.useMemo(
+    () => client_duplicate_matches.find((m) => m.matchType === "exact") || null,
+    [client_duplicate_matches],
+  );
 
   const filtered_clients = React.useMemo(() => {
     const lowercased_query = debounced_search_query.toLowerCase();
@@ -224,6 +252,7 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
         : undefined;
 
     set_modal({ type, context, is_editing });
+    set_show_similar_client_confirm(false);
     if (is_editing && context.item) {
       const item = context.item;
       if (type === "session") {
@@ -254,6 +283,7 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
   const handle_close_modal = () => {
     set_modal({ type: null, is_editing: false });
     set_form_data({});
+    set_show_similar_client_confirm(false);
   };
 
   const handle_form_change = (
@@ -266,6 +296,9 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
     // @ts-ignore
     const val = is_checkbox ? e.target.checked : value;
     set_form_data((prev) => ({ ...prev, [name]: val }));
+    if (name === "name" || name === "contact_info") {
+      set_show_similar_client_confirm(false);
+    }
   };
 
   const handle_import_contact = async () => {
@@ -392,27 +425,34 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
         return;
       }
 
-      const normalized_client_name = client_name.toLowerCase();
-      const found_client = clients.find(
-        (c) => c.name.trim().toLowerCase() === normalized_client_name,
+      const duplicate_matches = findSimilarClients(
+        client_name,
+        form_data.contact_info || "",
+        clients,
+        {
+          excludeClientId: is_editing ? context?.item?.id : undefined,
+          maxResults: 5,
+        },
       );
+      const exact_match = duplicate_matches.find((m) => m.matchType === "exact");
 
-      if (found_client) {
-        if (!is_editing) {
-          showFeedback(
-            `تنبيه: الموكل "${client_name}" موجود بالفعل.`,
-            "warning",
-          );
-          return;
-        }
-        if (is_editing && context?.item?.id !== found_client.id) {
-          showFeedback(
-            `تنبيه: الموكل "${client_name}" موجود بالفعل.`,
-            "warning",
-          );
-          return;
-        }
+      if (exact_match) {
+        showFeedback(
+          `تنبيه: الموكل "${exact_match.client.name}" موجود بالفعل.`,
+          "warning",
+        );
+        return;
       }
+
+      if (duplicate_matches.length > 0 && !show_similar_client_confirm) {
+        set_show_similar_client_confirm(true);
+        showFeedback(
+          "تنبيه: يوجد موكل مسجّل مسبقاً باسم مشابه أو رقم اتصال مطابق، يرجى المراجعة قبل المتابعة.",
+          "warning",
+        );
+        return;
+      }
+      set_show_similar_client_confirm(false);
 
       if (is_editing) {
         if (context?.item?.id) {
@@ -1441,6 +1481,70 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                       className="w-full p-2 border rounded"
                     />
                   </div>
+                  {client_duplicate_matches.length > 0 && (
+                    <div
+                      className={`p-3 rounded-lg border text-sm ${
+                        exact_client_match
+                          ? "bg-red-50 border-red-300 text-red-800"
+                          : "bg-amber-50 border-amber-300 text-amber-900"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 font-semibold mb-2">
+                        <ExclamationTriangleIcon
+                          className={`w-5 h-5 shrink-0 mt-0.5 ${
+                            exact_client_match
+                              ? "text-red-600"
+                              : "text-amber-600"
+                          }`}
+                        />
+                        <span>
+                          {exact_client_match
+                            ? "تنبيه: هذا الموكل مسجّل مسبقاً بنفس الاسم."
+                            : "تنبيه: تم العثور على موكلين مسجّلين بأسماء مشابهة أو رقم اتصال مطابق:"}
+                        </span>
+                      </div>
+                      <ul className="space-y-1.5 mr-7">
+                        {client_duplicate_matches.map((match) => (
+                          <li
+                            key={match.client.id}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-white/70 border border-current/15 rounded px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-bold">
+                                {match.client.name}
+                              </span>
+                              {match.client.contact_info && (
+                                <span className="text-xs opacity-80 mr-2">
+                                  ({match.client.contact_info})
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 text-xs shrink-0">
+                              <span className="opacity-75">
+                                {match.client.cases?.length || 0} قضية
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded font-medium ${
+                                  match.matchType === "exact"
+                                    ? "bg-red-100 text-red-700"
+                                    : match.matchType === "contact"
+                                      ? "bg-orange-100 text-orange-800"
+                                      : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {match.reason}
+                              </span>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                      {show_similar_client_confirm && !exact_client_match && (
+                        <p className="mt-2.5 text-xs font-medium mr-7">
+                          إذا كان شخصاً مختلفاً بالفعل، يمكنك الضغط على «نعم، إضافة رغم التشابه» أدناه للمتابعة.
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
               {modal.type === "case" && (
@@ -1742,16 +1846,32 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
               <div className="mt-6 flex justify-end gap-4">
                 <button
                   type="button"
-                  onClick={handle_close_modal}
+                  onClick={
+                    modal.type === "client" && show_similar_client_confirm
+                      ? () => set_show_similar_client_confirm(false)
+                      : handle_close_modal
+                  }
                   className="px-4 py-2 bg-gray-200 rounded-lg"
                 >
-                  إلغاء
+                  {modal.type === "client" && show_similar_client_confirm
+                    ? "مراجعة الاسم"
+                    : "إلغاء"}
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg"
+                  className={`px-4 py-2 text-white rounded-lg ${
+                    modal.type === "client" &&
+                    show_similar_client_confirm &&
+                    !exact_client_match
+                      ? "bg-amber-600 hover:bg-amber-700"
+                      : "bg-blue-600"
+                  }`}
                 >
-                  حفظ
+                  {modal.type === "client" &&
+                  show_similar_client_confirm &&
+                  !exact_client_match
+                    ? "نعم، إضافة رغم التشابه"
+                    : "حفظ"}
                 </button>
               </div>
             </form>

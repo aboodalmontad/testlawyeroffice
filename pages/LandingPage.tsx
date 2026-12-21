@@ -1171,7 +1171,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
 
           <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <span>
-              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 18-12-2026)
+              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 21-12-2026)
             </span>
             <span>نظام العمل المحلي أولاً والأرشفة الآمنة</span>
           </div>

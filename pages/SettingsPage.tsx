@@ -357,7 +357,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "13-12-2026");
+        localStorage.setItem("app_version", "21-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {

@@ -105,7 +105,7 @@ export type AutoArchiveSyncStatus =
   | "unsupported";
 
 export const APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
-export const APP_VERSION = "13-12-2026";
+export const APP_VERSION = "21-12-2026";
 export const get_app_data_key = (user_id: string | null) =>
   user_id ? `${APP_DATA_KEY_PREFIX}_${user_id}` : APP_DATA_KEY_PREFIX;
 
