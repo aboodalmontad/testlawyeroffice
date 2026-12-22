@@ -21,7 +21,6 @@ import {
   ClipboardDocumentIcon,
   UserIcon,
   UserGroupIcon,
-  FolderIcon,
   CloudArrowDownIcon,
 } from "../components/icons";
 import { useData } from "../context/DataContext";
@@ -33,6 +32,11 @@ import {
   groupUsersForAdminTable,
   isAssistantAcceptedByLawyer,
 } from "../utils/visibilityControl";
+import {
+  formatDaysSinceExpiryArabic,
+  formatExpiredUsersCountArabic,
+  getTrialExpiryStatus,
+} from "../utils/trialUtils";
 
 const formatSubscriptionDateRange = (user: Profile): string => {
   const { subscription_start_date, subscription_end_date } = user;
@@ -64,7 +68,6 @@ interface UserRowProps {
   on_toggle_active: (user: Profile) => void;
   on_toggle_verification: (user: Profile) => void;
   on_generate_otp: (user: Profile) => void;
-  on_view_office: (user: Profile) => void;
   on_download_backup: (user: Profile) => void;
   generating_otp_for: string | null;
   current_admin_id: string | undefined;
@@ -81,7 +84,6 @@ const UserRow: React.FC<UserRowProps> = ({
   on_toggle_active,
   on_toggle_verification,
   on_generate_otp,
-  on_view_office,
   on_download_backup,
   generating_otp_for,
   current_admin_id,
@@ -156,11 +158,12 @@ const UserRow: React.FC<UserRowProps> = ({
     ? lawyer.is_active && lawyer.is_approved && is_parent_subscription_valid
     : true;
 
+  const trial_status = getTrialExpiryStatus(user);
   const subscription_date_obj = user.subscription_end_date ? new Date(user.subscription_end_date) : null;
   const days_until_expiry = subscription_date_obj ? Math.ceil((subscription_date_obj.getTime() - new Date().getTime()) / (1000 * 3600 * 24)) : null;
-  
-  const is_expired = days_until_expiry !== null && days_until_expiry < 0;
-  const is_expiring_soon = days_until_expiry !== null && days_until_expiry >= 0 && days_until_expiry <= 7;
+
+  const is_expired = trial_status.isSubscriptionExpired;
+  const is_expiring_soon = !is_expired && days_until_expiry !== null && days_until_expiry >= 0 && days_until_expiry <= 7;
 
   return (
     <tr
@@ -232,21 +235,30 @@ const UserRow: React.FC<UserRowProps> = ({
                   المحامي غير نشط
                 </span>
               )}
-              {user.role !== "admin" && (
-                <span
-                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
-                    user.trial_used
-                      ? "text-slate-600 bg-slate-100"
-                      : "text-emerald-700 bg-emerald-50 border border-emerald-200"
-                  }`}
-                  title={
-                    user.trial_used
-                      ? "تم استهلاك فترة الـ 45 يوماً المجانية، والتفعيل القادم يتم من المدير حصراً"
-                      : "المستخدم مؤهل لتفعيل تلقائي لمرة واحدة لمدة 45 يوماً عند إدخال كود التحقق"
-                  }
-                >
-                  {user.trial_used ? "مستهلك للتجربة" : "فترة 45 يوم متاحة"}
-                </span>
+              {user.role !== "admin" && !is_assistant && (
+                trial_status.isTrialExpired ? (
+                  <span
+                    className="text-[10px] font-black px-2 py-0.5 rounded bg-red-100 text-red-700 border border-red-200"
+                    title={`انتهت الفترة التجريبية بتاريخ ${user.subscription_end_date ? format_date(user.subscription_end_date) : "-"} (${formatDaysSinceExpiryArabic(trial_status.daysSinceExpiry)})`}
+                  >
+                    انتهت الفترة التجريبية ({formatDaysSinceExpiryArabic(trial_status.daysSinceExpiry)})
+                  </span>
+                ) : (
+                  <span
+                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                      user.trial_used
+                        ? "text-slate-600 bg-slate-100"
+                        : "text-emerald-700 bg-emerald-50 border border-emerald-200"
+                    }`}
+                    title={
+                      user.trial_used
+                        ? "تم استهلاك الفترة التجريبية، والتفعيل القادم يتم من المدير حصراً"
+                        : "المستخدم مؤهل لتفعيل تلقائي لمرة واحدة عند إدخال كود التحقق"
+                    }
+                  >
+                    {user.trial_used ? "مستهلك للتجربة" : "فترة 45 يوم متاحة"}
+                  </span>
+                )
               )}
             </div>
           </div>
@@ -277,9 +289,18 @@ const UserRow: React.FC<UserRowProps> = ({
                     is_expiring_soon ? 'bg-orange-100 text-orange-700 border border-orange-200 animate-pulse' :
                     'bg-slate-100 text-slate-600'
                  }`}>
-                   {user.subscription_end_date ? format_date(user.subscription_end_date) : "غير محدد"}
+                   {user.subscription_end_date ? (
+                     trial_status.isTrialExpired
+                       ? `انتهت التجربة: ${format_date(user.subscription_end_date)}`
+                       : format_date(user.subscription_end_date)
+                   ) : "غير محدد"}
                  </span>
              </div>
+             {trial_status.isTrialExpired && (
+               <span className="text-[10px] font-bold text-red-600">
+                 {formatDaysSinceExpiryArabic(trial_status.daysSinceExpiry)}
+               </span>
+             )}
              {(is_expiring_soon || is_expired) && (
                  <button 
                     onClick={send_expiry_warning_to_user}
@@ -405,13 +426,6 @@ const UserRow: React.FC<UserRowProps> = ({
                 <ArrowPathIcon className="w-4 h-4 rotate-180" />
               </button>
               <button
-                onClick={() => on_view_office(user)}
-                className="p-2 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded-xl transition-all"
-                title="عرض المكتب"
-              >
-                <FolderIcon className="w-4 h-4" />
-              </button>
-              <button
                 onClick={() => on_edit(user)}
                 className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all"
                 title="تعديل"
@@ -455,7 +469,6 @@ const AdminPage: React.FC = () => {
     cancel_sync,
     sync_status,
     is_online,
-    set_admin_viewing_user_id,
     unfiltered_data,
   } = useData();
   const { showFeedback } = useFeedback();
@@ -474,7 +487,7 @@ const AdminPage: React.FC = () => {
   >(null);
   const [search_query, set_search_query] = React.useState("");
   const [filter_status, set_filter_status] = React.useState<
-    "all" | "pending" | "active" | "inactive"
+    "all" | "pending" | "trial_expired" | "active" | "inactive"
   >("all");
 
   const supabase = get_supabase_client();
@@ -776,6 +789,34 @@ const AdminPage: React.FC = () => {
       });
   }, [users]);
 
+  const trialExpiredUsers = React.useMemo(() => {
+    return users
+      .filter((u) => getTrialExpiryStatus(u).isTrialExpired)
+      .sort((a, b) => {
+        const dateA = a.subscription_end_date
+          ? safe_revive_date(a.subscription_end_date).getTime()
+          : 0;
+        const dateB = b.subscription_end_date
+          ? safe_revive_date(b.subscription_end_date).getTime()
+          : 0;
+        return dateB - dateA;
+      });
+  }, [users]);
+
+  const sendTrialRenewalWhatsApp = React.useCallback((user: Profile) => {
+    if (!user.mobile_number) return;
+    const cleanMobile = user.mobile_number.replace(/\D/g, "");
+    const waNumber = cleanMobile.startsWith("0")
+      ? "963" + cleanMobile.substring(1)
+      : cleanMobile;
+    const endDate = user.subscription_end_date
+      ? format_date(user.subscription_end_date)
+      : "-";
+    const messageText = `مرحباً الأستاذ ${user.full_name}،\nنود إعلامكم بأن الفترة التجريبية في تطبيق "مكتب المحامي" قد انتهت بتاريخ: ${endDate}.\nيرجى التواصل معنا لتجديد الاشتراك وضمان استمرار عمل التطبيق بدون انقطاع.\nشكراً جزيلاً لثقتكم.`;
+    const url = `https://wa.me/${waNumber}?text=${encodeURIComponent(messageText)}`;
+    window.open(url, "_blank");
+  }, []);
+
   const filtered_users = React.useMemo(() => {
     return users.filter((u) => {
       const q = search_query.toLowerCase();
@@ -786,6 +827,7 @@ const AdminPage: React.FC = () => {
       const matches_status =
         filter_status === "all" ||
         (filter_status === "pending" && !u.is_approved) ||
+        (filter_status === "trial_expired" && getTrialExpiryStatus(u).isTrialExpired) ||
         (filter_status === "active" && u.is_active && u.is_approved) ||
         (filter_status === "inactive" && !u.is_active);
 
@@ -841,7 +883,7 @@ const AdminPage: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
         <div className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
           <div className="text-slate-500 text-xs font-bold mb-1">إجمالي المستخدمين</div>
           <div className="text-2xl font-black text-slate-900">{stats.total}</div>
@@ -854,6 +896,32 @@ const AdminPage: React.FC = () => {
           <div className="text-orange-600 text-xs font-bold mb-1">تنتهي قريباً (أسبوع أو أقل)</div>
           <div className="text-2xl font-black text-orange-700">{stats.expiringSoon}</div>
         </div>
+        <button
+          type="button"
+          onClick={() =>
+            set_filter_status(filter_status === "trial_expired" ? "all" : "trial_expired")
+          }
+          className={`text-right p-4 rounded-2xl border shadow-sm transition-all ${
+            filter_status === "trial_expired"
+              ? "bg-rose-600 border-rose-700 text-white"
+              : "bg-rose-50 border-rose-200 hover:bg-rose-100"
+          }`}
+        >
+          <div
+            className={`text-xs font-bold mb-1 ${
+              filter_status === "trial_expired" ? "text-rose-100" : "text-rose-700"
+            }`}
+          >
+            انتهت فترة التجربة
+          </div>
+          <div
+            className={`text-2xl font-black ${
+              filter_status === "trial_expired" ? "text-white" : "text-rose-800"
+            }`}
+          >
+            {trialExpiredUsers.length}
+          </div>
+        </button>
         <div className="bg-red-50 p-4 rounded-2xl border border-red-100 shadow-sm">
           <div className="text-red-600 text-xs font-bold mb-1">منتهي الصلاحية</div>
           <div className="text-2xl font-black text-red-700">{stats.expired}</div>
@@ -1000,6 +1068,84 @@ const AdminPage: React.FC = () => {
         </div>
       )}
 
+      {trialExpiredUsers.length > 0 && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                <ExclamationTriangleIcon className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="font-bold text-rose-900 text-sm sm:text-base">
+                  انتهت الفترة التجريبية لـ {formatExpiredUsersCountArabic(trialExpiredUsers.length)}
+                </h3>
+                <p className="text-xs text-rose-700">
+                  هؤلاء المستخدمون الجدد أتمّوا فترتهم التجريبية وبانتظار تجديد الاشتراك من الإدارة.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                set_filter_status(
+                  filter_status === "trial_expired" ? "all" : "trial_expired",
+                )
+              }
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition-colors shrink-0"
+            >
+              {filter_status === "trial_expired"
+                ? "عرض جميع المستخدمين"
+                : `عرض منتهيي التجربة (${trialExpiredUsers.length})`}
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {trialExpiredUsers.slice(0, 4).map((expiredUser) => {
+              const expiredInfo = getTrialExpiryStatus(expiredUser);
+              return (
+                <div
+                  key={expiredUser.id}
+                  className="bg-white border border-rose-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 text-sm truncate">
+                      {expiredUser.full_name}
+                    </p>
+                    <p className="text-xs text-rose-700 mt-0.5 truncate">
+                      انتهت بتاريخ{" "}
+                      {expiredUser.subscription_end_date
+                        ? format_date(expiredUser.subscription_end_date)
+                        : "-"}{" "}
+                      • {formatDaysSinceExpiryArabic(expiredInfo.daysSinceExpiry)}
+                      {expiredUser.mobile_number
+                        ? ` • ${getDisplayPhoneNumber(expiredUser.mobile_number)}`
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {expiredUser.mobile_number && (
+                      <button
+                        type="button"
+                        onClick={() => sendTrialRenewalWhatsApp(expiredUser)}
+                        className="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-bold transition-colors"
+                      >
+                        واتساب
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => set_editing_user(expiredUser)}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors"
+                    >
+                      تجديد الاشتراك
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Search and Filters */}
       <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col md:flex-row gap-4">
         <div className="flex-grow relative">
@@ -1021,6 +1167,9 @@ const AdminPage: React.FC = () => {
             <option value="all">جميع الحالات</option>
             <option value="pending">
               بانتظار الموافقة ({pendingApprovalUsers.length})
+            </option>
+            <option value="trial_expired">
+              انتهت الفترة التجريبية ({trialExpiredUsers.length})
             </option>
             <option value="active">نشط</option>
             <option value="inactive">غير نشط</option>
@@ -1066,7 +1215,6 @@ const AdminPage: React.FC = () => {
                       toggle_user_verification(lawyer)
                     }
                     on_generate_otp={() => handle_generate_and_send_otp(lawyer)}
-                    on_view_office={(u) => set_admin_viewing_user_id(u.id)}
                     on_download_backup={handle_download_single_backup}
                     generating_otp_for={generating_otp_for}
                     current_admin_id={user_id}
@@ -1094,7 +1242,6 @@ const AdminPage: React.FC = () => {
                         on_generate_otp={() =>
                           handle_generate_and_send_otp(assistant)
                         }
-                        on_view_office={(u) => set_admin_viewing_user_id(u.id)}
                         on_download_backup={handle_download_single_backup}
                         generating_otp_for={generating_otp_for}
                         current_admin_id={user_id}
@@ -1129,7 +1276,6 @@ const AdminPage: React.FC = () => {
                   on_generate_otp={() =>
                     handle_generate_and_send_otp(assistant)
                   }
-                  on_view_office={(u) => set_admin_viewing_user_id(u.id)}
                   on_download_backup={handle_download_single_backup}
                   generating_otp_for={generating_otp_for}
                   current_admin_id={user_id}

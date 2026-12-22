@@ -17,6 +17,7 @@ import {
 } from "recharts";
 import { UserGroupIcon, ChartBarIcon, ClockIcon } from "../components/icons";
 import { safe_revive_date, to_input_date_string } from "../utils/dateUtils";
+import { getTrialExpiryStatus } from "../utils/trialUtils";
 
 const StatCard: React.FC<{
   title: string;
@@ -69,7 +70,6 @@ const AdminAnalyticsPage: React.FC = () => {
   const {
     unfiltered_data,
     is_data_loading: loading,
-    set_admin_viewing_user_id,
   } = useData();
   const { profiles, clients, admin_tasks } = unfiltered_data;
   const [stats, setStats] = React.useState<any>(null);
@@ -86,6 +86,9 @@ const AdminAnalyticsPage: React.FC = () => {
           safe_revive_date(p.subscription_end_date) >= today,
       ).length;
       const pendingApprovals = profiles.filter((p) => !p.is_approved).length;
+      const expiredTrials = profiles.filter(
+        (p) => getTrialExpiryStatus(p, today).isTrialExpired,
+      ).length;
 
       const allCases = clients.flatMap((c) => c.cases);
       const caseStatusCounts = allCases.reduce(
@@ -156,6 +159,7 @@ const AdminAnalyticsPage: React.FC = () => {
         totalUsers: profiles.length,
         activeSubscriptions,
         pendingApprovals,
+        expiredTrials,
         caseStatusData,
         userSignupsData,
         activityByUser,
@@ -202,7 +206,7 @@ const AdminAnalyticsPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         <StatCard
           title="إجمالي المستخدمين"
           value={stats.totalUsers}
@@ -220,6 +224,12 @@ const AdminAnalyticsPage: React.FC = () => {
           value={stats.pendingApprovals}
           icon={<ClockIcon className="w-7 h-7" />}
           color="bg-amber-100 text-amber-600"
+        />
+        <StatCard
+          title="انتهت الفترة التجريبية"
+          value={stats.expiredTrials}
+          icon={<ClockIcon className="w-7 h-7" />}
+          color="bg-rose-100 text-rose-600"
         />
       </div>
 
@@ -392,7 +402,6 @@ const AdminAnalyticsPage: React.FC = () => {
                 <th className="px-6 py-4 font-bold text-slate-700">
                   إجمالي الإدخالات
                 </th>
-                <th className="px-6 py-4 font-bold text-slate-700">الإجراء</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -406,14 +415,6 @@ const AdminAnalyticsPage: React.FC = () => {
                   </td>
                   <td className="px-6 py-4 text-slate-600">
                     {user["عدد الإدخالات"]}
-                  </td>
-                  <td className="px-6 py-4">
-                    <button
-                      onClick={() => set_admin_viewing_user_id(user.id)}
-                      className="px-4 py-1.5 bg-blue-50 text-blue-600 rounded-lg text-xs font-bold hover:bg-blue-100 transition-colors"
-                    >
-                      عرض المكتب
-                    </button>
                   </td>
                 </tr>
               ))}

@@ -4,26 +4,29 @@ import AdminPage from "./AdminPage";
 import {
   PowerIcon,
   UserGroupIcon,
-  UserIcon,
   ChartPieIcon,
   Bars3Icon,
   XMarkIcon,
   CurrencyDollarIcon,
   Cog6ToothIcon,
-  ExclamationTriangleIcon,
   ArrowPathIcon,
   CloudArrowDownIcon,
   ListBulletIcon,
+  ScaleIcon,
 } from "../components/icons";
 import { useData } from "../context/DataContext";
 import AdminAnalyticsPage from "./AdminAnalyticsPage";
 import SiteFinancesPage from "./SiteFinancesPage";
-import AdminTestsPage from "./AdminTestsPage";
 import AdminSettingsPage from "./AdminSettingsPage";
 import AdminActivityLogsPage from "./AdminActivityLogsPage";
+import AdminLegalPoliciesPage from "./AdminLegalPoliciesPage";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import { fetch_data_from_supabase } from "../hooks/useOnlineData";
 import { useFeedback } from "../context/FeedbackContext";
+import {
+  formatExpiredUsersCountArabic,
+  getTrialExpiryStatus,
+} from "../utils/trialUtils";
 
 interface AdminDashboardProps {
   on_logout: () => void;
@@ -35,8 +38,8 @@ type AdminView =
   | "users"
   | "activity_logs"
   | "finances"
-  | "settings"
-  | "tests";
+  | "legal_policies"
+  | "settings";
 
 const NavLink: React.FC<{
   label: string;
@@ -70,9 +73,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const {
     profiles,
     is_data_loading: loading,
-    admin_viewing_user_id,
-    set_admin_viewing_user_id,
-    unfiltered_data,
     is_update_available,
     manual_sync,
     cancel_sync,
@@ -113,32 +113,14 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const viewing_user_stats = React.useMemo(() => {
-    if (!admin_viewing_user_id || !unfiltered_data) return null;
-    const user_clients = unfiltered_data.clients.filter(
-      (c: any) => c.user_id === admin_viewing_user_id,
-    );
-    const user_cases = user_clients.flatMap((c: any) => c.cases || []);
-    const user_sessions = user_cases.flatMap((cs: any) =>
-      (cs.stages || []).flatMap((st: any) => st.sessions || []),
-    );
-    const user_documents = (unfiltered_data.documents || []).filter(
-      (d: any) => d.user_id === admin_viewing_user_id,
-    );
-
-    return {
-      clients: user_clients.length,
-      active_cases: user_cases.filter((cs: any) => cs.status === "active")
-        .length,
-      sessions: user_sessions.length,
-      documents: user_documents.length,
-    };
-  }, [admin_viewing_user_id, unfiltered_data]);
-
   const pending_users_count = React.useMemo(() => {
     return profiles.filter(
       (p) => p.role !== "admin" && !p.is_approved && p.is_active !== false,
     ).length;
+  }, [profiles]);
+
+  const expired_trial_users_count = React.useMemo(() => {
+    return profiles.filter((p) => getTrialExpiryStatus(p).isTrialExpired).length;
   }, [profiles]);
 
   const handle_admin_backup = async () => {
@@ -196,7 +178,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
               await caches.delete(name);
             }
           }
-          localStorage.setItem("app_version", "21-12-2026");
+          localStorage.setItem("app_version", "22-12-2026");
           window.location.reload();
         } catch (error) {
           console.error("Error clearing cache:", error);
@@ -248,10 +230,10 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
         return <AdminActivityLogsPage />;
       case "finances":
         return <SiteFinancesPage />;
+      case "legal_policies":
+        return <AdminLegalPoliciesPage />;
       case "settings":
         return <AdminSettingsPage on_open_config={on_open_config} />;
-      case "tests":
-        return <AdminTestsPage />;
       default:
         return <AdminPage />;
     }
@@ -288,9 +270,9 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       icon: <CurrencyDollarIcon className="w-5 h-5" />,
     },
     {
-      id: "tests",
-      label: "الاختبارات",
-      icon: <ExclamationTriangleIcon className="w-5 h-5" />,
+      id: "legal_policies",
+      label: "السياسات والاتفاقيات القانونية",
+      icon: <ScaleIcon className="w-5 h-5" />,
     },
     {
       id: "settings",
@@ -379,7 +361,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   title="تحديث النظام ومسح الكاش"
                 >
                   <ArrowPathIcon className="w-3 h-3" />
-                  تحديث (21-12-2026)
+                  تحديث (22-12-2026)
                 </button>
               )}
               <div className={`hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold ${is_online ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>
@@ -460,68 +442,18 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Main Content Area */}
       <main className="flex-grow p-4 md:p-6 lg:p-10 max-w-[1600px] mx-auto w-full">
-        {admin_viewing_user_id && (
-          <div className="mb-6 bg-blue-600 text-white p-6 rounded-2xl shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-6 animate-in slide-in-from-top-4 duration-300">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 bg-white/20 rounded-2xl flex items-center justify-center">
-                <UserIcon className="w-8 h-8 text-white" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-blue-100 uppercase tracking-widest">
-                  أنت تشاهد حالياً بيانات:
-                </p>
-                <p className="text-2xl font-black">
-                  {profiles.find((p) => p.id === admin_viewing_user_id)
-                    ?.full_name || "مستخدم غير معروف"}
-                </p>
-              </div>
-            </div>
-
-            {viewing_user_stats && (
-              <div className="flex flex-wrap items-center gap-4 md:gap-8 bg-white/10 p-4 rounded-xl border border-white/10">
-                <div className="text-center">
-                  <p className="text-[10px] font-bold text-blue-100 uppercase">
-                    الموكلين
-                  </p>
-                  <p className="text-xl font-black">
-                    {viewing_user_stats.clients}
-                  </p>
-                </div>
-                <div className="w-px h-8 bg-white/20 hidden sm:block"></div>
-                <div className="text-center">
-                  <p className="text-[10px] font-bold text-blue-100 uppercase">
-                    القضايا النشطة
-                  </p>
-                  <p className="text-xl font-black">
-                    {viewing_user_stats.active_cases}
-                  </p>
-                </div>
-                <div className="w-px h-8 bg-white/20 hidden sm:block"></div>
-                <div className="text-center">
-                  <p className="text-[10px] font-bold text-blue-100 uppercase">
-                    الجلسات
-                  </p>
-                  <p className="text-xl font-black">
-                    {viewing_user_stats.sessions}
-                  </p>
-                </div>
-                <div className="w-px h-8 bg-white/20 hidden sm:block"></div>
-                <div className="text-center">
-                  <p className="text-[10px] font-bold text-blue-100 uppercase">
-                    الوثائق
-                  </p>
-                  <p className="text-xl font-black">
-                    {viewing_user_stats.documents}
-                  </p>
-                </div>
-              </div>
-            )}
-
+        {expired_trial_users_count > 0 && view !== "users" && (
+          <div className="mb-5 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-sm font-bold text-rose-900">
+              انتهت الفترة التجريبية لـ{" "}
+              {formatExpiredUsersCountArabic(expired_trial_users_count)} — يُرجى مراجعة حساباتهم لتجديد الاشتراك.
+            </p>
             <button
-              onClick={() => set_admin_viewing_user_id(null)}
-              className="px-8 py-3 bg-white text-blue-600 font-bold rounded-xl hover:bg-blue-50 transition-all shadow-md active:scale-95 shrink-0"
+              type="button"
+              onClick={() => set_view("users")}
+              className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition-colors shrink-0"
             >
-              العودة للوحة الإدارة
+              عرض المستخدمين
             </button>
           </div>
         )}
@@ -530,7 +462,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {view === "users" && "إدارة المستخدمين"}
             {view === "analytics" && "التحليلات والإحصائيات"}
             {view === "finances" && "المحاسبة المالية"}
-            {view === "tests" && "اختبارات النظام"}
+            {view === "legal_policies" && "السياسات والاتفاقيات القانونية"}
             {view === "settings" && "إعدادات الإدارة"}
           </h1>
         </div>
@@ -542,7 +474,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Footer / Info */}
       <footer className="bg-white border-t border-slate-200 py-3 px-6 text-center no-print">
         <p className="text-[10px] text-slate-400 font-medium">
-          نظام إدارة المحاماة - الإصدار: 21-12-2026
+          نظام إدارة المحاماة - الإصدار: 22-12-2026
         </p>
       </footer>
     </div>

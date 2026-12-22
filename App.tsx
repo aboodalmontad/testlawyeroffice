@@ -57,6 +57,17 @@ import {
   isAssistantAcceptedByLawyer,
 } from "./utils/visibilityControl";
 import { AppealAppointmentPrefill } from "./utils/appealReminderUtils";
+import LegalConsentGateModal from "./components/LegalConsentGateModal";
+import {
+  fetchLegalDocuments,
+  fetchUserLegalConsents,
+  getPendingLegalConsents,
+  isPlatformAdminProfile,
+  LegalDocType,
+  LegalDocumentsBundle,
+  PendingLegalConsentItem,
+  recordUserLegalConsents,
+} from "./utils/legalDocuments";
 
 type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs" | "guide";
 
@@ -607,6 +618,10 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
   const [showAuditDownloadBanner, setShowAuditDownloadBanner] = useState(true);
+  const [legalBundle, setLegalBundle] = useState<LegalDocumentsBundle | null>(null);
+  const [pendingLegalConsents, setPendingLegalConsents] = useState<
+    PendingLegalConsentItem[]
+  >([]);
 
   const createMissingProfile = async () => {
     if (!session?.user || !supabase) return;
@@ -838,6 +853,55 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
   const userName =
     profile?.full_name || session?.user.user_metadata?.full_name || "مستخدم";
+
+  // Check mandatory legal consents for active non-admin users when online
+  useEffect(() => {
+    let active = true;
+    const checkConsents = async () => {
+      if (
+        !session?.user?.id ||
+        !profile ||
+        isPlatformAdminProfile(profile) ||
+        !isOnline
+      ) {
+        if (active) setPendingLegalConsents([]);
+        return;
+      }
+      try {
+        const [bundle, consents] = await Promise.all([
+          fetchLegalDocuments(),
+          fetchUserLegalConsents(session.user.id),
+        ]);
+        if (!active) return;
+        setLegalBundle(bundle);
+        // Only enforce when we successfully loaded current published versions from server
+        if (bundle.loadedFromServer) {
+          setPendingLegalConsents(getPendingLegalConsents(bundle, consents));
+        } else {
+          setPendingLegalConsents([]);
+        }
+      } catch {
+        // Offline / unreachable: never lock out authenticated lawyers from local files
+      }
+    };
+    void checkConsents();
+    return () => {
+      active = false;
+    };
+  }, [session?.user?.id, profile?.role, profile?.lawyer_id, isOnline]);
+
+  const handleAcceptPendingConsents = async (
+    items: Array<{ doc_type: LegalDocType; version_number: string }>,
+  ) => {
+    if (!session?.user?.id) return;
+    await recordUserLegalConsents({
+      userId: session.user.id,
+      userName,
+      items,
+      source: "reconsent",
+    });
+    setPendingLegalConsents([]);
+  };
 
   const handleLogout = async () => {
     if (isLoggingOutRef.current) return;
@@ -1104,7 +1168,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     );
   }
 
-  if (profile && profile.role === "admin" && !data.admin_viewing_user_id) {
+  if (profile && profile.role === "admin") {
     return (
       <DataProvider value={data}>
         <AdminDashboard
@@ -1223,20 +1287,6 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   return (
     <DataProvider value={data}>
       <div className="flex flex-col h-screen print:h-auto bg-gray-50 print:bg-white">
-        {data.admin_viewing_user_id && (
-          <div className="bg-red-600 text-white p-2 text-center text-sm font-bold flex justify-center items-center gap-4 z-50 sticky top-0">
-            <span>
-              أنت الآن تتصفح بيانات مكتب:{" "}
-              {data.profiles.find((p) => p.id === data.admin_viewing_user_id)?.full_name || "مستخدم آخر"}
-            </span>
-            <button
-              onClick={() => data.set_admin_viewing_user_id(null)}
-              className="bg-white text-red-600 px-3 py-1 rounded-md text-xs hover:bg-red-50 transition-colors shadow-sm"
-            >
-              العودة للوحة الإدارة
-            </button>
-          </div>
-        )}
         <Navbar
           currentPage={currentPage}
           onNavigate={handleNavigatePage}
@@ -1469,6 +1519,13 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
             text={data.whatsapp_share_data.text}
             phone={data.whatsapp_share_data.phone}
             onClose={() => data.set_whatsapp_share_data(null)}
+          />
+        )}
+        {pendingLegalConsents.length > 0 && legalBundle && (
+          <LegalConsentGateModal
+            pendingItems={pendingLegalConsents}
+            onAccept={handleAcceptPendingConsents}
+            onLogout={handleLogout}
           />
         )}
       </div>

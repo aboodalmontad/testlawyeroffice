@@ -9,6 +9,10 @@ import {
   get_month_name_with_number,
 } from "../utils/dateUtils";
 import {
+  formatDaysSinceExpiryArabic,
+  getTrialExpiryStatus,
+} from "../utils/trialUtils";
+import {
   XMarkIcon,
   PhoneIcon,
   UserGroupIcon,
@@ -82,7 +86,7 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
   onEdit,
   onToggleVerification,
 }) => {
-  const { unfiltered_data, set_admin_viewing_user_id } = useData();
+  const { unfiltered_data } = useData();
   const { clients, site_finances, documents, admin_tasks } = unfiltered_data;
 
   const user_stats = React.useMemo(() => {
@@ -160,7 +164,11 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
       diagnosisColor = "text-amber-600 bg-amber-50";
     }
 
-    if (
+    const trialStatus = getTrialExpiryStatus(user);
+    if (trialStatus.isTrialExpired) {
+      diagnosis = `انتهت الفترة التجريبية (${formatDaysSinceExpiryArabic(trialStatus.daysSinceExpiry)}) - يحتاج تواصل للتجديد`;
+      diagnosisColor = "text-red-700 bg-red-100";
+    } else if (
       user.subscription_end_date &&
       is_before_today(user.subscription_end_date)
     ) {
@@ -191,11 +199,17 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
 
   if (!user || !user_stats) return null;
 
+  const trialStatus = getTrialExpiryStatus(user);
+
   const getStatusInfo = () => {
     if (!user.is_approved)
       return { text: "بانتظار الموافقة", color: "bg-amber-100 text-amber-700" };
     if (!user.is_active)
       return { text: "حساب غير نشط", color: "bg-red-100 text-red-700" };
+
+    if (trialStatus.isTrialExpired) {
+      return { text: "انتهت الفترة التجريبية", color: "bg-red-100 text-red-700" };
+    }
 
     if (
       user.subscription_end_date &&
@@ -260,17 +274,21 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
                 >
                   {status.text}
                 </span>
-                {user.role !== "admin" && (
+                {user.role !== "admin" && !user.lawyer_id && (
                   <span
                     className={`px-3 py-1 text-[10px] font-black rounded-full uppercase tracking-widest ${
-                      user.trial_used
-                        ? "bg-slate-100 text-slate-700 border border-slate-200"
-                        : "bg-emerald-100 text-emerald-700 border border-emerald-200"
+                      trialStatus.isTrialExpired
+                        ? "bg-red-100 text-red-700 border border-red-200"
+                        : user.trial_used
+                          ? "bg-slate-100 text-slate-700 border border-slate-200"
+                          : "bg-emerald-100 text-emerald-700 border border-emerald-200"
                     }`}
                   >
-                    {user.trial_used
-                      ? "تم استهلاك فترة الـ 45 يوماً"
-                      : "فترة الـ 45 يوماً متاحة"}
+                    {trialStatus.isTrialExpired
+                      ? `انتهت الفترة التجريبية (${formatDaysSinceExpiryArabic(trialStatus.daysSinceExpiry)})`
+                      : user.trial_used
+                        ? "تم استهلاك فترة الـ 45 يوماً"
+                        : "فترة الـ 45 يوماً متاحة"}
                   </span>
                 )}
               </div>
@@ -290,16 +308,6 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => {
-                set_admin_viewing_user_id(user.id);
-                onClose();
-              }}
-              className="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-xl font-bold text-sm hover:bg-blue-700 transition-all shadow-md active:scale-95"
-            >
-              <FolderIcon className="w-5 h-5" />
-              عرض المكتب
-            </button>
             <button
               onClick={onClose}
               className="p-3 text-slate-400 hover:bg-slate-100 rounded-2xl transition-colors"

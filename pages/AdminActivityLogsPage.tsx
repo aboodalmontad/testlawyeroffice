@@ -191,7 +191,8 @@ export const AdminActivityLogsPage: React.FC = () => {
       (l: any) =>
         !(l.action || "").includes("LOGIN") &&
         l.entity_type !== "auth" &&
-        l.entity_type !== "document_delivery",
+        l.entity_type !== "document_delivery" &&
+        l.entity_type !== "legal_consent",
     );
   }, [logs]);
 
@@ -431,6 +432,7 @@ export const AdminActivityLogsPage: React.FC = () => {
       document: "الوثائق",
       auth: "المصادقة والنظام",
       admin_task: "المهام الإدارية",
+      legal_policy: "السياسات والاتفاقيات القانونية",
     };
     return map[type.toLowerCase()] || type;
   };

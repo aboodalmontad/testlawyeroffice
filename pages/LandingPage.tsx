@@ -40,6 +40,12 @@ import {
   SubscriptionPackage,
 } from "../utils/landingConfig";
 import Logo from "../components/Logo";
+import LegalDocumentModal from "../components/LegalDocumentModal";
+import {
+  buildDefaultLegalBundle,
+  fetchLegalDocuments,
+  LegalDocumentsBundle,
+} from "../utils/legalDocuments";
 
 interface LandingPageProps {
   on_open_login: () => void;
@@ -259,6 +265,9 @@ const LandingPage: React.FC<LandingPageProps> = ({
   const [legalModal, setLegalModal] = React.useState<"privacy" | "terms" | null>(
     null,
   );
+  const [legalBundle, setLegalBundle] = React.useState<LegalDocumentsBundle>(
+    () => buildDefaultLegalBundle(),
+  );
 
   React.useEffect(() => {
     let mounted = true;
@@ -267,6 +276,10 @@ const LandingPage: React.FC<LandingPageProps> = ({
       setPackages(cfg.packages);
       setContact(cfg.contact);
       setScreenshots(cfg.screenshots || []);
+    });
+    fetchLegalDocuments().then((bundle) => {
+      if (!mounted) return;
+      setLegalBundle(bundle);
     });
     return () => {
       mounted = false;
@@ -1151,27 +1164,31 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 )}
               </div>
               <div className="pt-2 flex items-center gap-4 text-xs text-slate-400">
-                <button
-                  type="button"
-                  onClick={() => setLegalModal("privacy")}
-                  className="hover:text-white underline underline-offset-4"
-                >
-                  سياسة الخصوصية
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLegalModal("terms")}
-                  className="hover:text-white underline underline-offset-4"
-                >
-                  شروط الاستخدام
-                </button>
+                {legalBundle.settings.privacy.is_enabled && legalBundle.activePublished.privacy && (
+                  <button
+                    type="button"
+                    onClick={() => setLegalModal("privacy")}
+                    className="hover:text-white underline underline-offset-4"
+                  >
+                    سياسة الخصوصية
+                  </button>
+                )}
+                {legalBundle.settings.terms.is_enabled && legalBundle.activePublished.terms && (
+                  <button
+                    type="button"
+                    onClick={() => setLegalModal("terms")}
+                    className="hover:text-white underline underline-offset-4"
+                  >
+                    شروط الاستخدام
+                  </button>
+                )}
               </div>
             </div>
           </div>
 
           <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <span>
-              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 21-12-2026)
+              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 22-12-2026)
             </span>
             <span>نظام العمل المحلي أولاً والأرشفة الآمنة</span>
           </div>
@@ -1193,65 +1210,18 @@ const LandingPage: React.FC<LandingPageProps> = ({
         <span className="hidden sm:inline">تواصل واتساب</span>
       </button>
 
-      {/* Legal Policy Modal */}
-      {legalModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setLegalModal(null)}
-          dir="rtl"
-        >
-          <div
-            className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-6 py-4 bg-[#0B192C] text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-[#DFB968]" />
-                <h3 className="font-display text-lg font-bold">
-                  {legalModal === "privacy"
-                    ? "سياسة الخصوصية وحفظ البيانات"
-                    : "شروط الاستخدام"}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLegalModal(null)}
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
-                aria-label="إغلاق"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-6 overflow-y-auto space-y-4 text-sm text-slate-700 leading-relaxed">
-              {legalModal === "privacy" ? (
-                <>
-                  <p>
-                    يعتمد تطبيق <strong>مكتب المحامي</strong> على حفظ بيانات مكتبك (الموكلين، القضايا، الجلسات، المواعيد، الحسابات، والمرفقات) محلياً داخل متصفحك (IndexedDB) ومزامنتها سحابياً لتمكينك من العمل عبر أجهزتك وحتى عند انقطاع الاتصال.
-                  </p>
-                  <p>
-                    تعمل ميزة «مزامنة الأرشيف المحلي» حصراً بين نسخة التطبيق على جهازك والمجلد الذي تحدده أنت على الحاسوب مع طلب تأكيد صريح قبل أي حذف، كما يخضع وصول المساعدين لموافقة المحامي المدير وتخصيص الصلاحيات.
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    ملاحظة: يوضح هذا النص آلية حفظ البيانات الفعلية في النظام، ويمكن تعديله أو استبداله بنص قانوني معتمد من إدارة المنصة.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p>
-                    يتيح التسجيل في منصة <strong>مكتب المحامي</strong> فترة تجريبية مجانية لمدة 45 يوماً تبدأ عند تفعيل الحساب عبر رمز التفعيل المستلم من الإدارة، ويشترط لاستمرار الخدمة بعد انتهائها تجديد الاشتراك لدى الإدارة.
-                  </p>
-                  <p>
-                    المستخدم (المحامي المدير) مسؤول عن إدارة وقبول حسابات المساعدين المرتبطين بمكتبه وتحديد صلاحياتهم وعن صحة البيانات القانونية والمالية المدخلة والاحتفاظ بنسخ احتياطية دورية وفق تقديره.
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    ملاحظة: يوضح هذا النص ضوابط التشغيل الحالية للتطبيق، ويمكن تحديثه بنص الشروط القانونية الرسمي فور اعتماده من الإدارة.
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Live Legal Policy Modal */}
+      <LegalDocumentModal
+        isOpen={Boolean(legalModal)}
+        onClose={() => setLegalModal(null)}
+        document={
+          legalModal === "privacy"
+            ? legalBundle.activePublished.privacy
+            : legalModal === "terms"
+              ? legalBundle.activePublished.terms
+              : null
+        }
+      />
     </div>
   );
 };

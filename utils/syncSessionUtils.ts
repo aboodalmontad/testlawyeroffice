@@ -591,10 +591,15 @@ export const diffFlatTableForSync = ({
     const id = getItemId(localItem);
 
     if (key === "case_documents") {
-      if (
-        localItem.local_state === "pending_upload" &&
-        !uploadedDocIds.includes(localItem.id)
-      ) {
+      const state = localItem.local_state;
+      const isUnuploadedState =
+        state === "pending_upload" ||
+        state === "error" ||
+        (Boolean(state) &&
+          state !== "synced" &&
+          state !== "pending_download" &&
+          state !== "downloading");
+      if (isUnuploadedState && !uploadedDocIds.includes(localItem.id)) {
         finalMergedItems.set(localItem.id, localItem);
         continue;
       }
@@ -762,8 +767,22 @@ export const diffFlatTableForSync = ({
         Boolean(deletedIdsSet?.has(id)) || remoteDeletionIdsSet.has(id);
 
       if (!isDeleted) {
-        if (key === "case_documents" && isDocumentExpiredForCloud(localItem)) {
-          // Expired cloud copy (> 7 days): keep locally intact and never re-upload to Supabase
+        const isJustUploaded =
+          key === "case_documents" && uploadedDocIds.includes(localItem.id);
+        const isPreviouslyCleanedCloudDoc =
+          key === "case_documents" &&
+          !isJustUploaded &&
+          localItem.local_state === "synced" &&
+          !localItem.storage_path &&
+          isDocumentExpiredForCloud(localItem);
+
+        if (isPreviouslyCleanedCloudDoc) {
+          // Previously synced & intentionally cleaned from cloud after 30 days:
+          // keep locally intact and never re-upload empty metadata row.
+          finalMergedItems.set(id, localItem);
+        } else if (isJustUploaded) {
+          // Newly uploaded document (regardless of creation age): always push metadata.
+          itemsToUpsert.push(localItem);
           finalMergedItems.set(id, localItem);
         } else {
           if (syncMode === "incremental") {

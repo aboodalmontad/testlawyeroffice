@@ -36,6 +36,16 @@ import {
   isAssistantAcceptedByLawyer,
   normalizePermissions,
 } from "../utils/visibilityControl";
+import LegalDocumentModal from "../components/LegalDocumentModal";
+import {
+  buildDefaultLegalBundle,
+  fetchLegalDocuments,
+  LEGAL_DOC_LABELS,
+  LegalDocType,
+  LegalDocumentsBundle,
+  LegalDocumentVersion,
+  recordUserLegalConsents,
+} from "../utils/legalDocuments";
 
 interface auth_page_props {
   on_force_setup: () => void;
@@ -129,6 +139,13 @@ const LoginPage: React.FC<auth_page_props> = ({
     password: "",
     lawyer_mobile: "",
   });
+  const [legal_bundle, set_legal_bundle] = React.useState<LegalDocumentsBundle>(
+    () => buildDefaultLegalBundle(),
+  );
+  const [accepted_privacy, set_accepted_privacy] = React.useState(false);
+  const [accepted_terms, set_accepted_terms] = React.useState(false);
+  const [reading_legal_doc, set_reading_legal_doc] =
+    React.useState<LegalDocumentVersion | null>(null);
 
   React.useEffect(() => {
     if (current_mobile) {
@@ -141,6 +158,9 @@ const LoginPage: React.FC<auth_page_props> = ({
     check_supabase_schema().then((res) => {
       console.log("DB status result:", res);
       set_db_status(res.success ? "connected" : "failed");
+    });
+    fetchLegalDocuments().then((bundle) => {
+      set_legal_bundle(bundle);
     });
   }, [current_mobile, initial_mode]);
 
@@ -1041,6 +1061,24 @@ const LoginPage: React.FC<auth_page_props> = ({
       try {
         if (!is_online)
           throw new Error("لا يمكن إنشاء حساب جديد بدون اتصال بالإنترنت.");
+        const needPrivacyConsent = Boolean(
+          legal_bundle.settings.privacy.is_enabled &&
+            legal_bundle.activePublished.privacy,
+        );
+        const needTermsConsent = Boolean(
+          legal_bundle.settings.terms.is_enabled &&
+            legal_bundle.activePublished.terms,
+        );
+        if (
+          (needPrivacyConsent && !accepted_privacy) ||
+          (needTermsConsent && !accepted_terms)
+        ) {
+          set_error(
+            "يجب قراءة والموافقة على سياسة الخصوصية وحماية البيانات وشروط الاستخدام وإخلاء المسؤولية القانونية لإكمال التسجيل.",
+          );
+          set_loading(false);
+          return;
+        }
         const normalized_mobile = normalize_mobile_for_db(form.mobile);
         if (!normalized_mobile) {
           set_error("رقم الجوال غير صالح.");
@@ -1188,6 +1226,45 @@ const LoginPage: React.FC<auth_page_props> = ({
             }
           }
 
+          // Record explicit legal consents after account creation succeeds
+          const consentItems: Array<{
+            doc_type: LegalDocType;
+            version_number: string;
+          }> = [];
+          if (
+            accepted_privacy &&
+            legal_bundle.settings.privacy.is_enabled &&
+            legal_bundle.activePublished.privacy
+          ) {
+            consentItems.push({
+              doc_type: "privacy",
+              version_number: legal_bundle.activePublished.privacy.version_number,
+            });
+          }
+          if (
+            accepted_terms &&
+            legal_bundle.settings.terms.is_enabled &&
+            legal_bundle.activePublished.terms
+          ) {
+            consentItems.push({
+              doc_type: "terms",
+              version_number: legal_bundle.activePublished.terms.version_number,
+            });
+          }
+          if (consentItems.length > 0) {
+            try {
+              await recordUserLegalConsents({
+                userId: created_user.id,
+                userName: trimmed_name,
+                items: consentItems,
+                source: "signup",
+                supabaseClient: supabase,
+              });
+            } catch (consentErr) {
+              console.warn("Could not record signup legal consent:", consentErr);
+            }
+          }
+
           if (is_assistant_signup && target_lawyer?.id) {
             try {
               await supabase.auth.signOut();
@@ -1239,7 +1316,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "21-12-2026");
+        localStorage.setItem("app_version", "22-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -1699,10 +1776,91 @@ const LoginPage: React.FC<auth_page_props> = ({
                   </div>
                 )}
               </div>
+              {auth_step === "signup" &&
+                ((legal_bundle.settings.privacy.is_enabled &&
+                  legal_bundle.activePublished.privacy) ||
+                  (legal_bundle.settings.terms.is_enabled &&
+                    legal_bundle.activePublished.terms)) && (
+                  <div className="space-y-2.5 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                    {legal_bundle.settings.privacy.is_enabled &&
+                      legal_bundle.activePublished.privacy && (
+                        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={accepted_privacy}
+                            onChange={(e) =>
+                              set_accepted_privacy(e.target.checked)
+                            }
+                            required
+                            className="mt-0.5 w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                          />
+                          <span className="text-xs text-gray-700 leading-relaxed">
+                            أوافق على{" "}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                set_reading_legal_doc(
+                                  legal_bundle.activePublished.privacy,
+                                )
+                              }
+                              className="text-blue-600 font-bold hover:underline"
+                            >
+                              {LEGAL_DOC_LABELS.privacy}
+                            </button>{" "}
+                            (الإصدار{" "}
+                            {legal_bundle.activePublished.privacy.version_number})
+                          </span>
+                        </label>
+                      )}
+                    {legal_bundle.settings.terms.is_enabled &&
+                      legal_bundle.activePublished.terms && (
+                        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={accepted_terms}
+                            onChange={(e) =>
+                              set_accepted_terms(e.target.checked)
+                            }
+                            required
+                            className="mt-0.5 w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                          />
+                          <span className="text-xs text-gray-700 leading-relaxed">
+                            أوافق على{" "}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                set_reading_legal_doc(
+                                  legal_bundle.activePublished.terms,
+                                )
+                              }
+                              className="text-blue-600 font-bold hover:underline"
+                            >
+                              {LEGAL_DOC_LABELS.terms}
+                            </button>{" "}
+                            (الإصدار{" "}
+                            {legal_bundle.activePublished.terms.version_number})
+                          </span>
+                        </label>
+                      )}
+                  </div>
+                )}
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full bg-blue-600 text-white p-2 rounded"
+                disabled={
+                  loading ||
+                  (auth_step === "signup" &&
+                    ((Boolean(
+                      legal_bundle.settings.privacy.is_enabled &&
+                        legal_bundle.activePublished.privacy,
+                    ) &&
+                      !accepted_privacy) ||
+                      (Boolean(
+                        legal_bundle.settings.terms.is_enabled &&
+                          legal_bundle.activePublished.terms,
+                      ) &&
+                        !accepted_terms)))
+                }
+                className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading
                   ? "جاري التحميل..."
@@ -1726,8 +1884,45 @@ const LoginPage: React.FC<auth_page_props> = ({
           )}
         </div>
 
-        <div className="mt-8 text-center">
-          <p className="text-xs text-gray-400 mb-1">الإصدار: 21-12-2026</p>
+        <div className="mt-8 text-center space-y-2">
+          {((legal_bundle.settings.privacy.is_enabled &&
+            legal_bundle.activePublished.privacy) ||
+            (legal_bundle.settings.terms.is_enabled &&
+              legal_bundle.activePublished.terms)) && (
+            <div className="flex items-center justify-center gap-3 flex-wrap text-xs text-blue-600">
+              {legal_bundle.settings.privacy.is_enabled &&
+                legal_bundle.activePublished.privacy && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      set_reading_legal_doc(legal_bundle.activePublished.privacy)
+                    }
+                    className="hover:underline font-medium"
+                  >
+                    سياسة الخصوصية وحماية البيانات
+                  </button>
+                )}
+              {legal_bundle.settings.privacy.is_enabled &&
+                legal_bundle.activePublished.privacy &&
+                legal_bundle.settings.terms.is_enabled &&
+                legal_bundle.activePublished.terms && (
+                  <span className="text-gray-300">|</span>
+                )}
+              {legal_bundle.settings.terms.is_enabled &&
+                legal_bundle.activePublished.terms && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      set_reading_legal_doc(legal_bundle.activePublished.terms)
+                    }
+                    className="hover:underline font-medium"
+                  >
+                    شروط الاستخدام وإخلاء المسؤولية
+                  </button>
+                )}
+            </div>
+          )}
+          <p className="text-xs text-gray-400 mb-1">الإصدار: 22-12-2026</p>
           <p className="text-xs text-gray-400">
             جميع حقوق الملكية محفوظة لشركة الحلول التقنية ©{" "}
             {new Date().getFullYear()}
@@ -1736,6 +1931,11 @@ const LoginPage: React.FC<auth_page_props> = ({
       </div>
       <div className="mt-8 border-t border-slate-100 pt-6">
       </div>
+      <LegalDocumentModal
+        isOpen={Boolean(reading_legal_doc)}
+        onClose={() => set_reading_legal_doc(null)}
+        document={reading_legal_doc}
+      />
     </div>
   );
 };

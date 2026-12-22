@@ -37,6 +37,7 @@ import {
   getPendingDirtyQueueStorageKey,
   hasDirtyRecordsInMap,
   isDocumentExpiredForCloud,
+  isDocumentPendingCloudUpload,
   loadSyncCursor,
   mergeDirtyRecordMaps,
   RealtimeSyncScheduler,
@@ -105,7 +106,7 @@ export type AutoArchiveSyncStatus =
   | "unsupported";
 
 export const APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
-export const APP_VERSION = "21-12-2026";
+export const APP_VERSION = "22-12-2026";
 export const get_app_data_key = (user_id: string | null) =>
   user_id ? `${APP_DATA_KEY_PREFIX}_${user_id}` : APP_DATA_KEY_PREFIX;
 
@@ -554,15 +555,9 @@ export const useSupabaseData = (
   >(null);
   admin_viewing_user_id_ref.current = admin_viewing_user_id;
 
-  const set_admin_viewing_user_id = React.useCallback(
-    (id: string | null) => {
-      if (id === null && admin_viewing_user_id !== null) {
-        set_is_data_loading(true); // Prevent race condition when leaving user view
-      }
-      set_admin_viewing_user_id_internal(id);
-    },
-    [admin_viewing_user_id],
-  );
+  const set_admin_viewing_user_id = React.useCallback((_id: string | null) => {
+    set_admin_viewing_user_id_internal(null);
+  }, []);
 
   // Reset admin viewing mode when user changes (e.g. logout)
   React.useEffect(() => {
@@ -1416,8 +1411,8 @@ export const useSupabaseData = (
       Object.values(deleted_ids_val_ref.current || {}).some(
         (arr: any) => Array.isArray(arr) && arr.length > 0,
       ) ||
-      (data_ref.current?.documents || []).some(
-        (d) => d.local_state === "pending_upload",
+      (data_ref.current?.documents || []).some((d) =>
+        isDocumentPendingCloudUpload(d),
       );
 
     const isLocalEffectivelyEmptyNow =
@@ -1557,8 +1552,8 @@ export const useSupabaseData = (
         is_dirty_val_ref.current ||
         hasDirtyRecordsInMap(dirty_records_ref.current) ||
         hasPendingDeletes ||
-        (data_ref.current?.documents || []).some(
-          (d) => d.local_state === "pending_upload",
+        (data_ref.current?.documents || []).some((d) =>
+          isDocumentPendingCloudUpload(d),
         );
 
       const cursor = loadSyncCursor(
