@@ -52,6 +52,23 @@ async function robustFetch(
   }
 
   const isAuthEndpoint = urlStr && urlStr.includes("/auth/v1/");
+  const isTransientAuthStatus = (status: number) =>
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    (status >= 520 && status <= 526);
+
+  // If browser is offline on an auth endpoint, fail fast as a retryable network error
+  if (
+    isAuthEndpoint &&
+    typeof navigator !== "undefined" &&
+    navigator.onLine === false
+  ) {
+    throw new TypeError("Failed to fetch");
+  }
+
   let requestAbortController: AbortController | null = null;
   let requestTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
@@ -69,14 +86,13 @@ async function robustFetch(
   try {
     const response = await fetch(fetchInput, fetchInit);
 
-    // Retry on common server-side transient errors (502, 503, 504)
-    if (!response.ok && [502, 503, 504].includes(response.status)) {
+    // VERY IMPORTANT: gotrue-js can permanently destroy the user's persisted session if a token refresh
+    // request returns transient 429/5xx errors. Convert them to TypeError("Failed to fetch") on auth
+    // endpoints so gotrue-js treats them as retryable offline network errors and preserves the session.
+    if (!response.ok && isTransientAuthStatus(response.status)) {
       if (isAuthEndpoint) {
-        // VERY IMPORTANT: gotrue-js will instantly permanently destroy the user's session if a refresh token
-        // request returns a 5xx error. To prevent this silent forced logout on transient server issues,
-        // we throw a TypeError to trick gotrue-js into treating it as a retryable offline network error.
         throw new TypeError("Failed to fetch");
-      } else if (retries > 0) {
+      } else if ([502, 503, 504].includes(response.status) && retries > 0) {
         throw new Error(`HTTP ${response.status}`);
       }
     }
@@ -94,7 +110,14 @@ async function robustFetch(
       message.includes("aborted") ||
       message.includes("abort") ||
       message.includes("timeout") ||
-      message.includes("connection");
+      message.includes("connection") ||
+      message.includes("load failed") ||
+      (typeof navigator !== "undefined" && navigator.onLine === false);
+
+    if (isAuthEndpoint && isNetworkError) {
+      // Ensure AbortError / timeout / WebView network errors all surface as TypeError("Failed to fetch")
+      throw new TypeError("Failed to fetch");
+    }
 
     if (isNetworkError && retries > 0 && !isAuthEndpoint) {
       console.warn(

@@ -15,9 +15,9 @@ import {
   Legend,
   ResponsiveContainer,
 } from "recharts";
-import { UserGroupIcon, ChartBarIcon, ClockIcon } from "../components/icons";
+import { UserGroupIcon, ChartBarIcon, ClockIcon, ArrowPathIcon } from "../components/icons";
 import { safe_revive_date, to_input_date_string } from "../utils/dateUtils";
-import { getTrialExpiryStatus } from "../utils/trialUtils";
+import { get_service_supabase_client, get_supabase_client } from "../supabaseClient";
 
 const StatCard: React.FC<{
   title: string;
@@ -71,51 +71,77 @@ const AdminAnalyticsPage: React.FC = () => {
     unfiltered_data,
     is_data_loading: loading,
   } = useData();
-  const { profiles, clients, admin_tasks } = unfiltered_data;
   const [stats, setStats] = React.useState<any>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [isFetchingLive, setIsFetchingLive] = React.useState<boolean>(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = React.useState<Date>(new Date());
 
-  React.useEffect(() => {
-    if (loading) return;
+  const fetchLiveAnalytics = React.useCallback(async () => {
+    setIsFetchingLive(true);
+    setError(null);
 
     try {
+      const supabase = get_service_supabase_client() || get_supabase_client();
+      if (!supabase) {
+        throw new Error("تعذر الاتصال بقاعدة البيانات السحابية.");
+      }
+
       const today = new Date();
+      const thirtyDaysAgo = new Date();
+      thirtyDaysAgo.setDate(today.getDate() - 30);
+
+      // Fetch live counts and distributions from Supabase
+      const [
+        { count: totalClientsCount },
+        { data: allCasesData },
+        { count: totalSessionsCount },
+        { count: totalDocsCount },
+        { data: allProfilesData },
+        { data: allTasksData },
+      ] = await Promise.all([
+        supabase.from("clients").select("*", { count: "exact", head: true }),
+        supabase.from("cases").select("id, status, user_id"),
+        supabase.from("sessions").select("*", { count: "exact", head: true }),
+        supabase.from("case_documents").select("*", { count: "exact", head: true }),
+        supabase.from("profiles").select("id, full_name, created_at, is_approved, subscription_end_date"),
+        supabase.from("admin_tasks").select("id, user_id, completed"),
+      ]);
+
+      const profiles = allProfilesData || [];
+      const cases = allCasesData || [];
+      const tasks = allTasksData || [];
+
       const activeSubscriptions = profiles.filter(
-        (p) =>
+        (p: any) =>
           p.subscription_end_date &&
           safe_revive_date(p.subscription_end_date) >= today,
       ).length;
-      const pendingApprovals = profiles.filter((p) => !p.is_approved).length;
-      const expiredTrials = profiles.filter(
-        (p) => getTrialExpiryStatus(p, today).isTrialExpired,
-      ).length;
+      const pendingApprovals = profiles.filter((p: any) => !p.is_approved).length;
 
-      const allCases = clients.flatMap((c) => c.cases);
-      const caseStatusCounts = allCases.reduce(
-        (acc, c) => {
+      const caseStatusCounts = cases.reduce(
+        (acc: Record<string, number>, c: any) => {
           acc[c.status] = (acc[c.status] || 0) + 1;
           return acc;
         },
         {} as Record<string, number>,
       );
+
       const caseStatusData = [
         { name: "نشطة", value: caseStatusCounts.active || 0 },
         { name: "مغلقة", value: caseStatusCounts.closed || 0 },
         { name: "معلقة", value: caseStatusCounts.on_hold || 0 },
-      ];
+      ].filter((d) => d.value > 0);
 
-      const thirtyDaysAgo = new Date();
-      thirtyDaysAgo.setDate(today.getDate() - 30);
       const userSignups = profiles
         .filter(
-          (p) =>
+          (p: any) =>
             p.created_at && safe_revive_date(p.created_at) >= thirtyDaysAgo,
         )
         .reduce(
-          (acc, p) => {
+          (acc: Record<string, number>, p: any) => {
             const dateStr = to_input_date_string(
               safe_revive_date(p.created_at!),
-            ); // YYYY-MM-DD
+            );
             acc[dateStr] = (acc[dateStr] || 0) + 1;
             return acc;
           },
@@ -130,55 +156,104 @@ const AdminAnalyticsPage: React.FC = () => {
             safe_revive_date(b.date).getTime(),
         );
 
+      // Count entries per user
+      const casesByUser: Record<string, number> = {};
+      cases.forEach((c: any) => {
+        if (c.user_id) casesByUser[c.user_id] = (casesByUser[c.user_id] || 0) + 1;
+      });
+
+      const tasksByUser: Record<string, number> = {};
+      tasks.forEach((t: any) => {
+        if (t.user_id) tasksByUser[t.user_id] = (tasksByUser[t.user_id] || 0) + 1;
+      });
+
       const activityByUser = profiles
-        .map((p) => {
-          const clientCount = clients.filter(
-            (c) => (c as any).user_id === p.id,
-          ).length;
-          const caseCount = allCases.filter(
-            (c) => (c as any).user_id === p.id,
-          ).length;
-          const taskCount = admin_tasks.filter(
-            (t) => (t as any).user_id === p.id,
-          ).length;
+        .map((p: any) => {
+          const caseCount = casesByUser[p.id] || 0;
+          const taskCount = tasksByUser[p.id] || 0;
           return {
             id: p.id,
             name: p.full_name,
-            "عدد الإدخالات": clientCount + caseCount + taskCount,
+            "عدد الإدخالات": caseCount + taskCount,
           };
         })
-        .sort((a, b) => b["عدد الإدخالات"] - a["عدد الإدخالات"])
+        .sort((a: any, b: any) => b["عدد الإدخالات"] - a["عدد الإدخالات"])
         .slice(0, 10);
-
-      const totalSessions = clients.flatMap((c) =>
-        c.cases.flatMap((cs) => cs.stages.flatMap((st) => st.sessions)),
-      ).length;
-      const totalDocuments = unfiltered_data.documents?.length || 0;
 
       setStats({
         totalUsers: profiles.length,
         activeSubscriptions,
         pendingApprovals,
-        expiredTrials,
         caseStatusData,
         userSignupsData,
         activityByUser,
-        totalClients: clients.length,
-        activeCases: allCases.filter((c) => c.status === "active").length,
-        totalSessions,
-        totalDocuments,
+        totalClients: totalClientsCount ?? 0,
+        activeCases: caseStatusCounts.active || 0,
+        totalSessions: totalSessionsCount ?? 0,
+        totalDocuments: totalDocsCount ?? 0,
+        isLive: true,
       });
+      setLastRefreshedAt(new Date());
     } catch (err: any) {
-      setError(err.message);
-    }
-  }, [loading, profiles, clients, admin_tasks, unfiltered_data.documents]);
+      console.warn("Live analytics fetch failed, falling back to local:", err);
+      // Fallback to local unfiltered_data
+      const {
+        profiles = [],
+        clients = [],
+        admin_tasks = [],
+        documents = [],
+      } = unfiltered_data || {};
 
-  if (loading)
-    return <div className="text-center p-8">جاري تحميل التحليلات...</div>;
-  if (error)
-    return (
-      <div className="p-4 text-red-700 bg-red-100 rounded-md">{error}</div>
-    );
+      const today = new Date();
+      const activeSubscriptions = profiles.filter(
+        (p: any) =>
+          p.subscription_end_date &&
+          safe_revive_date(p.subscription_end_date) >= today,
+      ).length;
+      const pendingApprovals = profiles.filter((p: any) => !p.is_approved).length;
+
+      const allCases = clients.flatMap((c: any) => c.cases || []);
+      const caseStatusCounts = allCases.reduce(
+        (acc: Record<string, number>, c: any) => {
+          acc[c.status] = (acc[c.status] || 0) + 1;
+          return acc;
+        },
+        {} as Record<string, number>,
+      );
+
+      const caseStatusData = [
+        { name: "نشطة", value: caseStatusCounts.active || 0 },
+        { name: "مغلقة", value: caseStatusCounts.closed || 0 },
+        { name: "معلقة", value: caseStatusCounts.on_hold || 0 },
+      ].filter((d) => d.value > 0);
+
+      const totalSessions = clients.flatMap((c: any) =>
+        (c.cases || []).flatMap((cs: any) =>
+          (cs.stages || []).flatMap((st: any) => st.sessions || []),
+        ),
+      ).length;
+
+      setStats({
+        totalUsers: profiles.length,
+        activeSubscriptions,
+        pendingApprovals,
+        caseStatusData,
+        userSignupsData: [],
+        activityByUser: [],
+        totalClients: clients.length,
+        activeCases: allCases.filter((c: any) => c.status === "active").length,
+        totalSessions,
+        totalDocuments: documents.length,
+        isLive: false,
+      });
+    } finally {
+      setIsFetchingLive(false);
+    }
+  }, [unfiltered_data]);
+
+  React.useEffect(() => {
+    fetchLiveAnalytics();
+  }, [fetchLiveAnalytics]);
   if (!stats)
     return (
       <div className="text-center p-8">
@@ -199,14 +274,37 @@ const AdminAnalyticsPage: React.FC = () => {
             نظرة شاملة على أداء النظام ونمو المستخدمين.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl border border-slate-200 font-bold text-sm">
-            آخر تحديث: {new Date().toLocaleTimeString("ar-SA")}
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => fetchLiveAnalytics()}
+            disabled={isFetchingLive}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all shadow-sm ${
+              isFetchingLive
+                ? "bg-slate-100 text-slate-400 cursor-wait"
+                : stats.isLive
+                  ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200"
+                  : "bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200"
+            }`}
+            title="جلب وتحديث التحليلات الحالية مباشرة من السحابة"
+          >
+            <ArrowPathIcon
+              className={`w-4 h-4 ${isFetchingLive ? "animate-spin" : ""}`}
+            />
+            <span>
+              {isFetchingLive
+                ? "جاري التحديث..."
+                : stats.isLive
+                  ? "بيانات حية من السحابة"
+                  : "تحديث من السحابة"}
+            </span>
+          </button>
+          <div className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl border border-slate-200 font-bold text-xs">
+            توقيت التحديث: {lastRefreshedAt.toLocaleTimeString("ar-EG")}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <StatCard
           title="إجمالي المستخدمين"
           value={stats.totalUsers}
@@ -224,12 +322,6 @@ const AdminAnalyticsPage: React.FC = () => {
           value={stats.pendingApprovals}
           icon={<ClockIcon className="w-7 h-7" />}
           color="bg-amber-100 text-amber-600"
-        />
-        <StatCard
-          title="انتهت الفترة التجريبية"
-          value={stats.expiredTrials}
-          icon={<ClockIcon className="w-7 h-7" />}
-          color="bg-rose-100 text-rose-600"
         />
       </div>
 

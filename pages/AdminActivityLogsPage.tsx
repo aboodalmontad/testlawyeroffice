@@ -191,8 +191,7 @@ export const AdminActivityLogsPage: React.FC = () => {
       (l: any) =>
         !(l.action || "").includes("LOGIN") &&
         l.entity_type !== "auth" &&
-        l.entity_type !== "document_delivery" &&
-        l.entity_type !== "legal_consent",
+        l.entity_type !== "document_delivery",
     );
   }, [logs]);
 
@@ -412,6 +411,61 @@ export const AdminActivityLogsPage: React.FC = () => {
         </span>
       );
     }
+    if (action.startsWith("FULL_BACKUP_")) {
+      const failed = action.includes("FAILED");
+      const partial = action.includes("INCOMPLETE");
+      return (
+        <span
+          className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+            failed
+              ? "bg-red-100 text-red-800 border-red-200"
+              : partial
+                ? "bg-amber-100 text-amber-800 border-amber-200"
+                : "bg-blue-100 text-blue-800 border-blue-200"
+          }`}
+        >
+          {failed ? "فشل نسخ احتياطي" : partial ? "نسخ احتياطي جزئي" : "نسخ احتياطي"}
+        </span>
+      );
+    }
+    if (action.startsWith("RESTORE_")) {
+      const failed = action.includes("FAILED");
+      const partial = action.includes("PARTIAL");
+      return (
+        <span
+          className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+            failed
+              ? "bg-red-100 text-red-800 border-red-200"
+              : partial
+                ? "bg-amber-100 text-amber-800 border-amber-200"
+                : "bg-emerald-100 text-emerald-800 border-emerald-200"
+          }`}
+        >
+          {failed ? "فشل استعادة" : partial ? "استعادة جزئية" : "استعادة ناجحة"}
+        </span>
+      );
+    }
+    if (action.startsWith("LEGAL_POLICY_")) {
+      const isPublish = action.includes("PUBLISH");
+      const isToggle = action.includes("TOGGLE");
+      return (
+        <span
+          className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+            isPublish
+              ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+              : isToggle
+                ? "bg-indigo-100 text-indigo-800 border-indigo-200"
+                : "bg-blue-100 text-blue-800 border-blue-200"
+          }`}
+        >
+          {isPublish
+            ? "نشر سياسة قانونية"
+            : isToggle
+              ? "تغيير عرض سياسة"
+              : "تحديث سياسة قانونية"}
+        </span>
+      );
+    }
     return (
       <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
         تعديل
@@ -432,7 +486,8 @@ export const AdminActivityLogsPage: React.FC = () => {
       document: "الوثائق",
       auth: "المصادقة والنظام",
       admin_task: "المهام الإدارية",
-      legal_policy: "السياسات والاتفاقيات القانونية",
+      backup: "النسخ الاحتياطي والاستعادة",
+      legal_policy: "السياسات القانونية",
     };
     return map[type.toLowerCase()] || type;
   };
@@ -824,6 +879,8 @@ export const AdminActivityLogsPage: React.FC = () => {
                     <option value="accounting">المحاسبة</option>
                     <option value="invoice">الفواتير</option>
                     <option value="document">المستندات</option>
+                    <option value="backup">النسخ الاحتياطي والاستعادة</option>
+                    <option value="legal_policy">السياسات القانونية</option>
                   </select>
                 </div>
 

@@ -79,6 +79,7 @@ export type FlatData = {
   sync_deletions: SyncDeletion[];
   voice_tasks: any[];
   voice_task_recipients: any[];
+  stage_rollovers: any[];
 };
 
 export interface DeleteSyncRecordResult {

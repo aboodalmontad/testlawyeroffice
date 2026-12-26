@@ -1,836 +1,996 @@
 import * as React from "react";
 import {
-  ArrowPathIcon,
-  CheckCircleIcon,
-  DocumentTextIcon,
-  ExclamationTriangleIcon,
-  EyeIcon,
-  PencilIcon,
-  PlusIcon,
-  ShieldCheckIcon,
-  UserGroupIcon,
-  XMarkIcon,
-} from "../components/icons";
-import LegalDocumentModal from "../components/LegalDocumentModal";
+  ShieldCheck,
+  FileText,
+  Plus,
+  Eye,
+  Pencil,
+  CheckCircle2,
+  XCircle,
+  Users,
+  RefreshCw,
+  AlertTriangle,
+  Clock,
+  Send,
+  Save,
+  Copy,
+  X,
+} from "lucide-react";
 import { useData } from "../context/DataContext";
 import { useFeedback } from "../context/FeedbackContext";
 import {
-  buildConsentCountsByVersion,
-  fetchAllLegalConsentsForAdmin,
-  fetchLegalDocuments,
+  createLegalDocumentVersion,
+  fetchAllLegalDocumentVersions,
+  fetchConsentCountsByDocument,
+  fetchConsentsForDocument,
   formatLegalDate,
-  isPlatformAdminProfile,
-  LEGAL_DOC_LABELS,
+  formatLegalDateShort,
+  getBuiltInDefaultContent,
+  LEGAL_DOC_META,
+  LegalConsentWithProfile,
   LegalDocType,
-  LegalDocumentsBundle,
-  LegalDocumentVersion,
-  publishLegalVersion,
-  saveLegalVersionDraft,
+  LegalDocumentRecord,
+  publishLegalDocumentVersion,
   suggestNextVersion,
-  toggleLegalDocumentEnabled,
-  UserLegalConsent,
+  toggleLegalDocumentActive,
+  updateDraftLegalDocument,
 } from "../utils/legalDocuments";
+import LegalDocumentModal, {
+  LegalContentRenderer,
+} from "../components/LegalDocumentModal";
 
-const SOURCE_LABELS: Record<string, string> = {
-  signup: "إنشاء حساب جديد",
-  login_gate: "عند تسجيل الدخول",
-  reconsent: "إعادة موافقة على إصدار جديد",
-  settings: "من الإعدادات",
-};
+interface EditorState {
+  mode: "new" | "edit_draft";
+  editingId: string | null;
+  doc_type: LegalDocType;
+  version: string;
+  title: string;
+  summary_of_changes: string;
+  content: string;
+  is_active: boolean;
+}
 
 const AdminLegalPoliciesPage: React.FC = () => {
-  const { current_user_profile, profiles = [] } = useData();
+  const { current_user_profile, user } = useData();
   const { showFeedback, confirm } = useFeedback();
 
-  const isAdmin = isPlatformAdminProfile(current_user_profile);
-
-  const [activeDocType, setActiveDocType] = React.useState<LegalDocType>("privacy");
-  const [bundle, setBundle] = React.useState<LegalDocumentsBundle | null>(null);
-  const [allConsents, setAllConsents] = React.useState<UserLegalConsent[]>([]);
+  const [activeTab, setActiveTab] =
+    React.useState<LegalDocType>("privacy_policy");
+  const [documents, setDocuments] = React.useState<LegalDocumentRecord[]>([]);
+  const [consentCounts, setConsentCounts] = React.useState<
+    Record<string, number>
+  >({});
+  const [migrationMissing, setMigrationMissing] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
 
-  // Editor state
-  const [editingVersionId, setEditingVersionId] = React.useState<string | null>(null);
-  const [title, setTitle] = React.useState(LEGAL_DOC_LABELS.privacy);
-  const [versionNumber, setVersionNumber] = React.useState("1.1");
-  const [summary, setSummary] = React.useState("");
-  const [content, setContent] = React.useState("");
+  const [editor, setEditor] = React.useState<EditorState | null>(null);
+  const [editorPreviewTab, setEditorPreviewTab] = React.useState<
+    "write" | "preview"
+  >("write");
 
-  // Modals state
-  const [previewDoc, setPreviewDoc] = React.useState<LegalDocumentVersion | null>(null);
-  const [previewBadge, setPreviewBadge] = React.useState<string | undefined>(undefined);
-  const [consentsModalVersion, setConsentsModalVersion] =
-    React.useState<LegalDocumentVersion | null>(null);
+  const [previewDoc, setPreviewDoc] =
+    React.useState<LegalDocumentRecord | null>(null);
 
-  const profileNamesMap = React.useMemo(() => {
-    const map = new Map<string, string>();
-    for (const p of profiles) {
-      if (p?.id) {
-        map.set(p.id, p.full_name || p.mobile_number || "مستخدم");
-      }
-    }
-    return map;
-  }, [profiles]);
+  const [consentsModalDoc, setConsentsModalDoc] =
+    React.useState<LegalDocumentRecord | null>(null);
+  const [consentsList, setConsentsList] = React.useState<
+    LegalConsentWithProfile[]
+  >([]);
+  const [consentsLoading, setConsentsLoading] = React.useState(false);
+
+  const email = String(user?.email || "").trim().toLowerCase();
+  const isAdmin =
+    current_user_profile?.role === "admin" ||
+    email === "nahwiabdo@gmail.com" ||
+    email === "avocat.nahwi@gmail.com" ||
+    email === "sy963958932922@email.com";
 
   const loadData = React.useCallback(async () => {
-    if (!isAdmin) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
+    setError(null);
     try {
-      const [docsBundle, consents] = await Promise.all([
-        fetchLegalDocuments({ includeDrafts: true }),
-        fetchAllLegalConsentsForAdmin({ actorProfile: current_user_profile }),
-      ]);
-      setBundle(docsBundle);
-      setAllConsents(consents);
+      const [{ documents: allDocs, migrationMissing: missing }, counts] =
+        await Promise.all([
+          fetchAllLegalDocumentVersions(),
+          fetchConsentCountsByDocument().catch(() => ({})),
+        ]);
+      setMigrationMissing(missing);
+      setDocuments(allDocs);
+      setConsentCounts(counts);
     } catch (err: any) {
-      showFeedback(
-        `تعذر تحميل الوثائق القانونية: ${err?.message || "خطأ غير متوقع"}`,
-        "error",
-      );
+      setError(err?.message || "تعذر تحميل السياسات القانونية.");
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, current_user_profile, showFeedback]);
+  }, []);
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    if (isAdmin) {
+      loadData();
+    } else {
+      setLoading(false);
+    }
+  }, [isAdmin, loadData]);
 
-  // Reset editor cleanly when switching document tab or first load
-  const initNewVersionFrom = React.useCallback(
-    (
-      targetType: LegalDocType,
-      targetBundle: LegalDocumentsBundle | null,
-      sourceVersion?: LegalDocumentVersion | null,
-      bump: "minor" | "major" = "minor",
-    ) => {
-      const versionsList = targetBundle?.versions[targetType] || [];
-      const baseDoc =
-        sourceVersion ||
-        targetBundle?.activePublished[targetType] ||
-        versionsList[0] ||
-        null;
-      setEditingVersionId(null);
-      setTitle(baseDoc?.title || LEGAL_DOC_LABELS[targetType]);
-      setVersionNumber(suggestNextVersion(versionsList, bump));
-      setSummary("");
-      setContent(baseDoc?.content || "");
-    },
-    [],
-  );
+  const tabVersions = React.useMemo(() => {
+    return documents
+      .filter((d) => d.doc_type === activeTab)
+      .sort(
+        (a, b) =>
+          new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      );
+  }, [documents, activeTab]);
 
-  React.useEffect(() => {
-    if (!bundle) return;
-    initNewVersionFrom(activeDocType, bundle);
-  }, [activeDocType, bundle?.loadedFromServer]);
+  const currentPublished = React.useMemo(() => {
+    return tabVersions.find((d) => d.status === "published") || null;
+  }, [tabVersions]);
 
-  const consentCounts = React.useMemo(
-    () => buildConsentCountsByVersion(allConsents),
-    [allConsents],
-  );
+  const totalTabConsents = React.useMemo(() => {
+    return tabVersions.reduce((acc, d) => acc + (consentCounts[d.id] || 0), 0);
+  }, [tabVersions, consentCounts]);
+
+  const meta = LEGAL_DOC_META[activeTab];
+
+  const openNewVersionEditor = (baseDoc?: LegalDocumentRecord | null) => {
+    const existingVersions = tabVersions.map((d) => d.version);
+    const nextVer = suggestNextVersion(existingVersions);
+    setEditorPreviewTab("write");
+    setEditor({
+      mode: "new",
+      editingId: null,
+      doc_type: activeTab,
+      version: nextVer,
+      title: baseDoc?.title || meta.defaultTitle,
+      summary_of_changes: "",
+      content: baseDoc?.content || "",
+      is_active: true,
+    });
+  };
+
+  const openEditDraftEditor = (doc: LegalDocumentRecord) => {
+    setEditorPreviewTab("write");
+    setEditor({
+      mode: "edit_draft",
+      editingId: doc.id,
+      doc_type: doc.doc_type,
+      version: doc.version,
+      title: doc.title,
+      summary_of_changes: doc.summary_of_changes || "",
+      content: doc.content,
+      is_active: doc.is_active,
+    });
+  };
+
+  const handleSaveEditor = async (publishNow: boolean) => {
+    if (!editor || saving) return;
+    if (!editor.version.trim()) {
+      showFeedback("يرجى إدخال رقم الإصدار.", "warning");
+      return;
+    }
+    if (!editor.title.trim()) {
+      showFeedback("يرجى إدخال عنوان الوثيقة.", "warning");
+      return;
+    }
+    if (!editor.content.trim()) {
+      showFeedback("يرجى إدخال نص الوثيقة القانونية.", "warning");
+      return;
+    }
+
+    const doSave = async () => {
+      setSaving(true);
+      try {
+        if (editor.mode === "edit_draft" && editor.editingId) {
+          const updated = await updateDraftLegalDocument({
+            id: editor.editingId,
+            version: editor.version,
+            title: editor.title,
+            content: editor.content,
+            summary_of_changes: editor.summary_of_changes,
+            is_active: editor.is_active,
+          });
+          if (publishNow) {
+            await publishLegalDocumentVersion(updated.id);
+            showFeedback(
+              `تم نشر الإصدار ${updated.version} بنجاح.`,
+              "success",
+            );
+          } else {
+            showFeedback(
+              `تم تحديث مسودة الإصدار ${updated.version}.`,
+              "success",
+            );
+          }
+        } else {
+          const created = await createLegalDocumentVersion({
+            doc_type: editor.doc_type,
+            version: editor.version,
+            title: editor.title,
+            content: editor.content,
+            summary_of_changes: editor.summary_of_changes,
+            publishNow,
+            is_active: editor.is_active,
+          });
+          showFeedback(
+            publishNow
+              ? `تم نشر الإصدار الجديد (${created.version}) وحفظ الإصدارات السابقة.`
+              : `تم حفظ مسودة الإصدار الجديد (${created.version}).`,
+            "success",
+          );
+        }
+        setEditor(null);
+        await loadData();
+      } catch (err: any) {
+        showFeedback(err?.message || "حدث خطأ أثناء الحفظ.", "error");
+      } finally {
+        setSaving(false);
+      }
+    };
+
+    if (publishNow) {
+      confirm({
+        title: "تأكيد نشر الإصدار القانوني",
+        message: `سيتم نشر (${editor.title}) برقم الإصدار (${editor.version}). عند النشر سيُطلب من جميع المستخدمين الموافقة على الإصدار الجديد عند دخولهم للتطبيق، مع الاحتفاظ بكافة الإصدارات السابقة وسجل موافقاتها.`,
+        confirmText: "نعم، انشر الإصدار الآن",
+        cancelText: "إلغاء",
+        variant: "default",
+        onConfirm: doSave,
+      });
+    } else {
+      await doSave();
+    }
+  };
+
+  const handlePublishExisting = (doc: LegalDocumentRecord) => {
+    confirm({
+      title: "تأكيد نشر واعتماد الإصدار",
+      message: `هل تريد نشر الإصدار (${doc.version}) من ${LEGAL_DOC_META[doc.doc_type].shortLabel}؟ سيصبح هذا الإصدار هو المعتمد لدى جميع المستخدمين.`,
+      confirmText: "نشر الإصدار",
+      cancelText: "إلغاء",
+      variant: "default",
+      onConfirm: async () => {
+        try {
+          await publishLegalDocumentVersion(doc.id);
+          showFeedback(`تم نشر الإصدار ${doc.version} بنجاح.`, "success");
+          await loadData();
+        } catch (err: any) {
+          showFeedback(err?.message || "تعذر نشر الإصدار.", "error");
+        }
+      },
+    });
+  };
+
+  const handleToggleActive = async (doc: LegalDocumentRecord) => {
+    const nextState = !doc.is_active;
+    try {
+      await toggleLegalDocumentActive(doc.id, nextState);
+      showFeedback(
+        nextState
+          ? `تم تفعيل عرض الإصدار ${doc.version} للمستخدمين.`
+          : `تم إيقاف عرض الإصدار ${doc.version} مؤقتاً.`,
+        "success",
+      );
+      await loadData();
+    } catch (err: any) {
+      showFeedback(err?.message || "تعذر تحديث حالة العرض.", "error");
+    }
+  };
+
+  const handleOpenConsentsModal = async (doc: LegalDocumentRecord) => {
+    setConsentsModalDoc(doc);
+    setConsentsLoading(true);
+    setConsentsList([]);
+    try {
+      const list = await fetchConsentsForDocument(doc.id);
+      setConsentsList(list);
+    } catch (err: any) {
+      showFeedback(err?.message || "تعذر جلب سجل الموافقات.", "error");
+    } finally {
+      setConsentsLoading(false);
+    }
+  };
 
   if (!isAdmin) {
     return (
-      <div className="bg-white rounded-xl border border-red-200 p-8 text-center space-y-3">
-        <ExclamationTriangleIcon className="w-12 h-12 text-red-500 mx-auto" />
-        <h2 className="text-xl font-bold text-slate-800">صلاحية مقيدة</h2>
-        <p className="text-sm text-slate-600">
-          إدارة السياسات والاتفاقيات القانونية وسجلات موافقات المستخدمين محصورة بإدارة المنصة العليا فقط.
-        </p>
+      <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-red-900">
+        <div className="flex items-center gap-3 font-bold">
+          <AlertTriangle className="w-6 h-6 text-red-600" />
+          <span>هذه الصفحة متاحة حصراً لمدير المنصة ذي الصلاحية العليا.</span>
+        </div>
       </div>
     );
   }
-
-  if (loading || !bundle) {
-    return (
-      <div className="bg-white rounded-xl border border-slate-200 p-12 text-center space-y-3">
-        <ArrowPathIcon className="w-8 h-8 animate-spin text-blue-600 mx-auto" />
-        <p className="text-sm font-medium text-slate-600">
-          جاري تحميل السياسات والاتفاقيات القانونية...
-        </p>
-      </div>
-    );
-  }
-
-  const currentSettings = bundle.settings[activeDocType];
-  const currentVersions = bundle.versions[activeDocType] || [];
-  const activePublished = bundle.activePublished[activeDocType];
-  const activePublishedAcceptCount = activePublished
-    ? consentCounts[`${activeDocType}:${activePublished.version_number}`] || 0
-    : 0;
-
-  const handleLoadDraftForEdit = (ver: LegalDocumentVersion) => {
-    setEditingVersionId(ver.id);
-    setTitle(ver.title);
-    setVersionNumber(ver.version_number);
-    setSummary(ver.summary || "");
-    setContent(ver.content);
-  };
-
-  const handlePreviewEditor = () => {
-    const now = new Date().toISOString();
-    setPreviewBadge("معاينة قبل النشر");
-    setPreviewDoc({
-      id: editingVersionId || "preview",
-      doc_type: activeDocType,
-      version_number: versionNumber.trim() || "—",
-      title: title.trim() || LEGAL_DOC_LABELS[activeDocType],
-      content,
-      summary: summary.trim(),
-      status: "draft",
-      is_active: false,
-      created_at: now,
-      created_by: current_user_profile?.id || "admin",
-      created_by_name: current_user_profile?.full_name || "إدارة المنصة",
-      updated_at: now,
-      published_at: null,
-      published_by: null,
-      published_by_name: "",
-    });
-  };
-
-  const handleSaveDraft = async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const { bundle: updated, version } = await saveLegalVersionDraft({
-        actorProfile: current_user_profile,
-        docType: activeDocType,
-        versionNumber,
-        title,
-        content,
-        summary,
-        editingVersionId,
-      });
-      setBundle(updated);
-      setEditingVersionId(version.id);
-      showFeedback(
-        `تم حفظ مسودة الإصدار ${version.version_number} بنجاح.`,
-        "success",
-      );
-    } catch (err: any) {
-      showFeedback(err?.message || "فشل حفظ المسودة.", "error");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handlePublishFromEditor = () => {
-    const cleanVer = versionNumber.trim();
-    if (!cleanVer || content.trim().length < 20) {
-      showFeedback("يرجى إدخال رقم إصدار صالح ونص قانوني مكتمل قبل النشر.", "warning");
-      return;
-    }
-
-    confirm({
-      title: "تأكيد نشر إصدار جديد",
-      message: `هل أنت متأكد من نشر الإصدار (${cleanVer}) من «${LEGAL_DOC_LABELS[activeDocType]}»؟ سيُحتفظ بالإصدار السابق في السجل، وسيُطلب من المستخدمين الموافقة على الإصدار الجديد عند تسجيل الدخول.`,
-      confirmText: "نعم، نشر الإصدار",
-      cancelText: "إلغاء",
-      variant: "default",
-      onConfirm: async () => {
-        setSaving(true);
-        try {
-          const versionIdToPublish = editingVersionId;
-          let updatedBundle: LegalDocumentsBundle;
-          let publishedVer: LegalDocumentVersion;
-
-          if (versionIdToPublish) {
-            const draftSaved = await saveLegalVersionDraft({
-              actorProfile: current_user_profile,
-              docType: activeDocType,
-              versionNumber,
-              title,
-              content,
-              summary,
-              editingVersionId: versionIdToPublish,
-            });
-            const pubRes = await publishLegalVersion({
-              actorProfile: current_user_profile,
-              docType: activeDocType,
-              versionId: draftSaved.version.id,
-            });
-            updatedBundle = pubRes.bundle;
-            publishedVer = pubRes.version;
-          } else {
-            const pubRes = await publishLegalVersion({
-              actorProfile: current_user_profile,
-              docType: activeDocType,
-              versionNumber,
-              title,
-              content,
-              summary,
-            });
-            updatedBundle = pubRes.bundle;
-            publishedVer = pubRes.version;
-          }
-
-          setBundle(updatedBundle);
-          initNewVersionFrom(activeDocType, updatedBundle, publishedVer);
-          showFeedback(
-            `تم نشر الإصدار ${publishedVer.version_number} بنجاح وحفظه في سجل الإصدارات.`,
-            "success",
-          );
-        } catch (err: any) {
-          showFeedback(err?.message || "تعذر نشر الإصدار.", "error");
-        } finally {
-          setSaving(false);
-        }
-      },
-    });
-  };
-
-  const handlePublishExistingDraft = (ver: LegalDocumentVersion) => {
-    confirm({
-      title: "نشر المسودة",
-      message: `هل تريد نشر المسودة (${ver.version_number}) لتصبح الإصدار الرسمي المعتمد؟ سيظل الإصدار السابق محفوظاً مع سجل موافقاته.`,
-      confirmText: "نشر الآن",
-      cancelText: "إلغاء",
-      variant: "default",
-      onConfirm: async () => {
-        setSaving(true);
-        try {
-          const { bundle: updated } = await publishLegalVersion({
-            actorProfile: current_user_profile,
-            docType: activeDocType,
-            versionId: ver.id,
-          });
-          setBundle(updated);
-          initNewVersionFrom(activeDocType, updated, ver);
-          showFeedback(`تم نشر الإصدار ${ver.version_number} بنجاح.`, "success");
-        } catch (err: any) {
-          showFeedback(err?.message || "تعذر نشر المسودة.", "error");
-        } finally {
-          setSaving(false);
-        }
-      },
-    });
-  };
-
-  const handleToggleEnabled = () => {
-    const nextEnabled = !currentSettings.is_enabled;
-    confirm({
-      title: nextEnabled ? "تفعيل عرض الوثيقة" : "إيقاف عرض الوثيقة مؤقتاً",
-      message: nextEnabled
-        ? `سيتم تفعيل عرض «${LEGAL_DOC_LABELS[activeDocType]}» للمستخدمين وتفعيل متطلب الموافقة عليها.`
-        : `سيتم إيقاف عرض «${LEGAL_DOC_LABELS[activeDocType]}» مؤقتاً للمستخدمين دون حذف أي إصدار أو سجل موافقات.`,
-      confirmText: nextEnabled ? "نعم، تفعيل العرض" : "نعم، إيقاف العرض",
-      cancelText: "إلغاء",
-      variant: nextEnabled ? "default" : "danger",
-      onConfirm: async () => {
-        setSaving(true);
-        try {
-          const updated = await toggleLegalDocumentEnabled({
-            actorProfile: current_user_profile,
-            docType: activeDocType,
-            isEnabled: nextEnabled,
-          });
-          setBundle(updated);
-          showFeedback(
-            nextEnabled
-              ? "تم تفعيل عرض الوثيقة بنجاح."
-              : "تم إيقاف عرض الوثيقة مؤقتاً بنجاح.",
-            "success",
-          );
-        } catch (err: any) {
-          showFeedback(err?.message || "تعذر تحديث حالة العرض.", "error");
-        } finally {
-          setSaving(false);
-        }
-      },
-    });
-  };
-
-  const consentsForModal = consentsModalVersion
-    ? allConsents.filter(
-        (c) =>
-          c.doc_type === consentsModalVersion.doc_type &&
-          c.version_number === consentsModalVersion.version_number,
-      )
-    : [];
 
   return (
-    <div className="space-y-6">
-      {/* Header & Section Tabs */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="space-y-6" dir="rtl">
+      {/* Header Banner */}
+      <div className="bg-gradient-to-l from-[#0B192C] to-[#162D4D] text-white rounded-2xl p-5 sm:p-6 border border-[#1E3556] flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
-          <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-            <ShieldCheckIcon className="w-6 h-6" />
+          <div className="w-12 h-12 rounded-xl bg-white/10 text-[#DFB968] flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-slate-900">
-              إدارة النصوص والإصدارات القانونية
+            <h2 className="text-xl sm:text-2xl font-extrabold">
+              السياسات والاتفاقيات القانونية
             </h2>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              تُحفظ جميع الإصدارات السابقة وسجل موافقات المستخدمين بشكل موثق ودائم، وتُسجّل جميع التعديلات الإدارية في سجل النشاطات.
+            <p className="text-xs sm:text-sm text-slate-300 mt-1">
+              الوثائق القانونية مدمجة ومحفوظة محلياً داخل التطبيق دون الحاجة لأي جداول في قاعدة البيانات، مع دعم الإصدارات والمعاينة والموافقات.
             </p>
           </div>
         </div>
 
         <button
           type="button"
-          onClick={() => void loadData()}
-          disabled={loading || saving}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors self-start md:self-auto"
+          onClick={loadData}
+          disabled={loading}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-sm font-bold transition-colors disabled:opacity-50 self-start md:self-auto"
         >
-          <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          تحديث السجل
+          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+          <span>تحديث البيانات</span>
         </button>
       </div>
 
-      {/* Two independent legal document tabs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {(["privacy", "terms"] as LegalDocType[]).map((type) => {
-          const isActive = activeDocType === type;
-          const st = bundle.settings[type];
-          const pub = bundle.activePublished[type];
-          const count = pub ? consentCounts[`${type}:${pub.version_number}`] || 0 : 0;
-
-          return (
-            <button
-              key={type}
-              type="button"
-              onClick={() => {
-                setActiveDocType(type);
-                initNewVersionFrom(type, bundle);
-              }}
-              className={`text-right p-4 rounded-xl border transition-all flex items-start gap-3 ${
-                isActive
-                  ? "bg-blue-600 text-white border-blue-600 shadow-md"
-                  : "bg-white text-slate-800 border-slate-200 hover:border-blue-300"
-              }`}
-            >
-              <div
-                className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-                  isActive ? "bg-white/20 text-white" : "bg-blue-50 text-blue-600"
-                }`}
-              >
-                {type === "privacy" ? (
-                  <ShieldCheckIcon className="w-5 h-5" />
-                ) : (
-                  <DocumentTextIcon className="w-5 h-5" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="font-bold text-sm sm:text-base leading-snug">
-                  {LEGAL_DOC_LABELS[type]}
-                </div>
-                <div
-                  className={`mt-1.5 flex items-center gap-2 flex-wrap text-[11px] font-semibold ${
-                    isActive ? "text-blue-100" : "text-slate-500"
-                  }`}
-                >
-                  <span>الإصدار الحالي: {pub?.version_number || "غير منشور"}</span>
-                  <span>·</span>
-                  <span>{st.is_enabled ? "مفعّلة للعرض" : "متوقفة"}</span>
-                  <span>·</span>
-                  <span>الموافقات: {count}</span>
-                </div>
-              </div>
-            </button>
-          );
-        })}
+      {/* Info Notice */}
+      <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 text-blue-950 text-xs sm:text-sm flex items-start gap-2.5">
+        <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
+        <p className="leading-relaxed">
+          تعمل <strong>سياسة الخصوصية</strong> و<strong>شروط الاستخدام</strong> مباشرة دون إضافتها إلى قاعدة البيانات. النص الأساسي (الإصدار 1.0) مفعّل تلقائياً ويمكنك تعديله بإصدار جديد أو إيقاف عرضه في أي وقت.
+        </p>
       </div>
 
-      {/* Stats & Display Toggle */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-xs text-slate-500 font-semibold">الإصدار المنشور حالياً</p>
-          <p className="text-xl font-black text-blue-700 mt-1">
-            {activePublished?.version_number || "—"}
-          </p>
+      {/* Error Notice */}
+      {error && (
+        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 text-red-900 text-sm flex items-start gap-2.5">
+          <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">{error}</p>
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-xs text-slate-500 font-semibold">الموافقون على الإصدار الحالي</p>
-          <p className="text-xl font-black text-emerald-700 mt-1">
-            {activePublishedAcceptCount}
-          </p>
+      )}
+
+      {/* Independent Policy Tabs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {(["privacy_policy", "terms_of_use"] as LegalDocType[]).map(
+          (docType) => {
+            const itemMeta = LEGAL_DOC_META[docType];
+            const isSelected = activeTab === docType;
+            const published = documents.find(
+              (d) => d.doc_type === docType && d.status === "published",
+            );
+            return (
+              <button
+                key={docType}
+                type="button"
+                onClick={() => {
+                  setActiveTab(docType);
+                  setEditor(null);
+                }}
+                className={`text-right p-4 rounded-2xl border-2 transition-all flex items-start gap-3 ${
+                  isSelected
+                    ? "bg-white border-[#0B192C] shadow-md"
+                    : "bg-white/70 border-slate-200 hover:border-slate-300"
+                }`}
+              >
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    isSelected
+                      ? "bg-[#0B192C] text-[#DFB968]"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-extrabold text-slate-900 text-sm sm:text-base">
+                    {itemMeta.label}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+                    {published ? (
+                      <>
+                        <span
+                          className={`font-bold ${
+                            published.is_active
+                              ? "text-emerald-700"
+                              : "text-amber-700"
+                          }`}
+                        >
+                          {published.is_active
+                            ? `منشورة ومفعلة (إصدار ${published.version})`
+                            : `متوقفة مؤقتاً (إصدار ${published.version})`}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-500">لا يوجد إصدار منشور</span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            );
+          },
+        )}
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="text-xs font-bold text-slate-500 mb-1">
+            حالة الوثيقة الحالية
+          </div>
+          {currentPublished ? (
+            currentPublished.is_active ? (
+              <div className="flex items-center gap-2 text-emerald-700 font-extrabold text-lg">
+                <CheckCircle2 className="w-5 h-5" />
+                <span>مفعّلة ومنشورة</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-amber-700 font-extrabold text-lg">
+                <XCircle className="w-5 h-5" />
+                <span>عرض متوقف</span>
+              </div>
+            )
+          ) : (
+            <div className="text-slate-600 font-extrabold text-lg">
+              غير منشورة بعد
+            </div>
+          )}
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-xs text-slate-500 font-semibold">آخر تحديث</p>
-          <p className="text-xs sm:text-sm font-bold text-slate-800 mt-2">
-            {formatLegalDate(currentSettings.last_updated_at)}
-          </p>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="text-xs font-bold text-slate-500 mb-1">
+            الإصدار المعتمد حالياً
+          </div>
+          <div className="text-2xl font-black text-[#0B192C] tabular-nums">
+            {currentPublished ? `v${currentPublished.version}` : "—"}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            إجمالي الإصدارات المحفوظة: {tabVersions.length}
+          </div>
         </div>
-        <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col justify-between gap-2">
-          <p className="text-xs text-slate-500 font-semibold">حالة العرض للمستخدمين</p>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="text-xs font-bold text-slate-500 mb-1">
+            تاريخ آخر تحديث منشور
+          </div>
+          <div className="text-sm font-extrabold text-slate-800 flex items-center gap-1.5 mt-1">
+            <Clock className="w-4 h-4 text-[#9E7B2F] shrink-0" />
+            <span>
+              {currentPublished
+                ? formatLegalDateShort(
+                    currentPublished.published_at ||
+                      currentPublished.updated_at,
+                  )
+                : "لم يُنشر بعد"}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4">
+          <div className="text-xs font-bold text-slate-500 mb-1">
+            الموافقون على الإصدار الحالي
+          </div>
+          <div className="text-2xl font-black text-indigo-700 tabular-nums flex items-center gap-2">
+            <Users className="w-5 h-5" />
+            <span>
+              {currentPublished
+                ? consentCounts[currentPublished.id] || 0
+                : 0}
+            </span>
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            إجمالي الموافقات بكل الإصدارات: {totalTabConsents}
+          </div>
+        </div>
+      </div>
+
+      {/* Primary Action Toolbar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-extrabold text-slate-900 text-base">
+            {meta.label}
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">{meta.description}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {currentPublished && (
+            <>
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(currentPublished)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-bold transition-colors"
+              >
+                <Eye className="w-4 h-4" />
+                <span>معاينة المنشورة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleActive(currentPublished)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-colors ${
+                  currentPublished.is_active
+                    ? "bg-amber-100 hover:bg-amber-200 text-amber-900"
+                    : "bg-emerald-100 hover:bg-emerald-200 text-emerald-900"
+                }`}
+              >
+                {currentPublished.is_active ? (
+                  <>
+                    <XCircle className="w-4 h-4" />
+                    <span>إيقاف العرض</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>تفعيل العرض</span>
+                  </>
+                )}
+              </button>
+            </>
+          )}
+
           <button
             type="button"
-            onClick={handleToggleEnabled}
-            disabled={saving}
-            className={`w-full py-1.5 px-3 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 ${
-              currentSettings.is_enabled
-                ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
-                : "bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100"
-            }`}
+            disabled={migrationMissing}
+            onClick={() => openNewVersionEditor(currentPublished)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B192C] hover:bg-[#132642] text-white text-xs sm:text-sm font-bold transition-colors disabled:opacity-45"
           >
-            {currentSettings.is_enabled ? "مفعّلة (اضغط للإيقاف)" : "متوقفة (اضغط للتفعيل)"}
+            <Plus className="w-4 h-4 text-[#DFB968]" />
+            <span>
+              {currentPublished ? "إضافة / تعديل بإصدار جديد" : "إضافة نص جديد"}
+            </span>
           </button>
         </div>
       </div>
 
-      {/* Main Editor */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">
-              {editingVersionId
-                ? `تعديل مسودة الإصدار ${versionNumber}`
-                : `إنشاء إصدار جديد من «${LEGAL_DOC_LABELS[activeDocType]}»`}
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              لا تُحذف الإصدارات السابقة أبداً؛ نشر إصدار جديد يحتفظ بكل ما قبله وموافقاته.
-            </p>
-          </div>
-          {editingVersionId && (
+      {/* Editor Panel */}
+      {editor && (
+        <div className="bg-white rounded-2xl border-2 border-[#0B192C] shadow-lg overflow-hidden">
+          <div className="px-5 py-4 bg-[#0B192C] text-white flex items-center justify-between gap-3">
+            <div>
+              <h4 className="font-extrabold text-base">
+                {editor.mode === "edit_draft"
+                  ? `تعديل المسودة (إصدار ${editor.version})`
+                  : `إنشاء إصدار جديد — ${LEGAL_DOC_META[editor.doc_type].shortLabel}`}
+              </h4>
+              <p className="text-xs text-slate-300 mt-0.5">
+                الإصدارات المنشورة السابقة تبقى محفوظة بالكامل مع سجل موافقات المستخدمين.
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => initNewVersionFrom(activeDocType, bundle)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 self-start sm:self-auto"
+              onClick={() => setEditor(null)}
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
             >
-              <PlusIcon className="w-4 h-4" />
-              إصدار جديد بدلاً منه
+              <X className="w-5 h-5" />
             </button>
-          )}
-        </div>
+          </div>
 
-        <div className="p-5 space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                عنوان الوثيقة
-              </label>
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                placeholder={LEGAL_DOC_LABELS[activeDocType]}
-              />
+          <div className="p-5 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  عنوان الوثيقة
+                </label>
+                <input
+                  type="text"
+                  value={editor.title}
+                  onChange={(e) =>
+                    setEditor({ ...editor, title: e.target.value })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                  placeholder={meta.defaultTitle}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  رقم الإصدار
+                </label>
+                <input
+                  type="text"
+                  value={editor.version}
+                  onChange={(e) =>
+                    setEditor({ ...editor, version: e.target.value })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm font-mono text-center"
+                  dir="ltr"
+                  placeholder="1.0"
+                />
+              </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                رقم الإصدار
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                ملخص التحديثات في هذا الإصدار (اختياري)
               </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={versionNumber}
-                  onChange={(e) => setVersionNumber(e.target.value)}
-                  disabled={Boolean(editingVersionId)}
-                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-slate-100"
-                  placeholder="1.1"
-                  dir="ltr"
+              <input
+                type="text"
+                value={editor.summary_of_changes}
+                onChange={(e) =>
+                  setEditor({ ...editor, summary_of_changes: e.target.value })
+                }
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm"
+                placeholder="مثال: تحديث بند حفظ الأرشيف المحلي وإضافة ضوابط صلاحيات المساعدين"
+              />
+            </div>
+
+            {/* Write vs Preview Tabs */}
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditorPreviewTab("write")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      editorPreviewTab === "write"
+                        ? "bg-white text-[#0B192C] shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    تحرير النص
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditorPreviewTab("preview")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center gap-1 ${
+                      editorPreviewTab === "preview"
+                        ? "bg-white text-[#0B192C] shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    معاينة قبل النشر
+                  </button>
+                </div>
+
+                <span className="text-[11px] text-slate-500">
+                  التنسيق المدعوم: <code># عنوان</code> · <code>## عنوان فرعي</code> · <code>- نقطة</code>
+                </span>
+              </div>
+
+              {editorPreviewTab === "write" ? (
+                <textarea
+                  rows={12}
+                  value={editor.content}
+                  onChange={(e) =>
+                    setEditor({ ...editor, content: e.target.value })
+                  }
+                  className="w-full px-4 py-3 rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm leading-7 font-sans"
+                  placeholder={`# مقدمة\nاكتب هنا النص القانوني المعتمد لوثيقة ${meta.label}...\n\n## نطاق البيانات\n- بند أول\n- بند ثانٍ`}
                 />
-                {!editingVersionId && (
-                  <div className="flex gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setVersionNumber(suggestNextVersion(currentVersions, "minor"))
-                      }
-                      className="px-2 py-2 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg"
-                      title="اقتراح رقم إصدار فرعي"
-                    >
-                      فرعي
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setVersionNumber(suggestNextVersion(currentVersions, "major"))
-                      }
-                      className="px-2 py-2 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg"
-                      title="اقتراح رقم إصدار رئيسي"
-                    >
-                      رئيسي
-                    </button>
+              ) : (
+                <div className="min-h-[260px] max-h-[460px] overflow-y-auto p-5 rounded-xl border border-slate-300 bg-slate-50">
+                  <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
+                    <div className="border-b border-slate-200 pb-3">
+                      <h5 className="font-extrabold text-lg text-[#0B192C]">
+                        {editor.title || meta.defaultTitle}
+                      </h5>
+                      <p className="text-xs text-slate-500 mt-1">
+                        الإصدار: {editor.version || "—"}
+                      </p>
+                      {editor.summary_of_changes && (
+                        <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 mt-2">
+                          <strong>ملخص التحديثات:</strong>{" "}
+                          {editor.summary_of_changes}
+                        </p>
+                      )}
+                    </div>
+                    <LegalContentRenderer content={editor.content} />
                   </div>
-                )}
+                </div>
+              )}
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editor.is_active}
+                onChange={(e) =>
+                  setEditor({ ...editor, is_active: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-emerald-600"
+              />
+              <span>إتاحة عرض هذا الإصدار للمستخدمين عند النشر</span>
+            </label>
+
+            <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const def = getBuiltInDefaultContent(editor.doc_type);
+                  setEditor({
+                    ...editor,
+                    title: def.title,
+                    content: def.content,
+                    summary_of_changes: def.summary,
+                  });
+                }}
+                disabled={saving}
+                className="px-3.5 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs sm:text-sm font-bold"
+              >
+                استعادة النص الأساسي المعتمد
+              </button>
+              <div className="flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setEditor(null)}
+                disabled={saving}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-bold"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveEditor(false)}
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-sm font-bold disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>{saving ? "جاري الحفظ..." : "حفظ كمسودة"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveEditor(true)}
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold disabled:opacity-50"
+              >
+                <Send className="w-4 h-4" />
+                <span>{saving ? "جاري النشر..." : "نشر الإصدار الآن"}</span>
+              </button>
               </div>
             </div>
           </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              ملخص التحديث (يظهر للمستخدم عند طلب الموافقة على الإصدار الجديد)
-            </label>
-            <input
-              type="text"
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              placeholder="مثال: تحديث بند حفظ الوثائق السحابية وتوضيح حقوق المستخدم."
-            />
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
-              <label className="block text-xs font-bold text-slate-700">
-                نص الوثيقة القانونية
-              </label>
-              <span className="text-[11px] text-slate-500">
-                يمكنك استخدام: <code className="bg-slate-100 px-1 rounded">## عنوان</code> ·{" "}
-                <code className="bg-slate-100 px-1 rounded">- بند</code> ·{" "}
-                <code className="bg-slate-100 px-1 rounded">**خط عريض**</code>
-              </span>
-            </div>
-            <textarea
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              rows={12}
-              className="w-full px-4 py-3 text-sm leading-relaxed border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              placeholder="اكتب النص الكامل للوثيقة القانونية هنا..."
-            />
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={handlePreviewEditor}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
-            >
-              <EyeIcon className="w-4 h-4" />
-              معاينة قبل النشر
-            </button>
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={() => void handleSaveDraft()}
-                disabled={saving}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors disabled:opacity-50"
-              >
-                <PencilIcon className="w-4 h-4" />
-                {editingVersionId ? "تحديث المسودة" : "حفظ كمسودة"}
-              </button>
-              <button
-                type="button"
-                onClick={handlePublishFromEditor}
-                disabled={saving}
-                className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors shadow-sm disabled:opacity-50"
-              >
-                {saving ? (
-                  <ArrowPathIcon className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CheckCircleIcon className="w-4 h-4" />
-                )}
-                نشر الإصدار وتفعيله
-              </button>
-            </div>
-          </div>
         </div>
-      </div>
+      )}
 
-      {/* Version History & Consents Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+      {/* Version History Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+        <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-base font-bold text-slate-900">
-              سجل الإصدارات والموافقات ({currentVersions.length})
-            </h3>
+            <h4 className="font-extrabold text-slate-900 text-sm sm:text-base">
+              سجل الإصدارات السابقة والموافقات — {meta.shortLabel}
+            </h4>
             <p className="text-xs text-slate-500 mt-0.5">
-              يُظهر عدد المستخدمين الذين أقرّوا بالموافقة الصريحة على كل إصدار.
+              يتم الاحتفاظ بكل إصدار مع عدد المستخدمين الذين وافقوا عليه دون حذف أو تعديل السجلات التاريخية.
             </p>
           </div>
         </div>
 
-        <div className="divide-y divide-slate-200">
-          {currentVersions.map((ver) => {
-            const count = consentCounts[`${ver.doc_type}:${ver.version_number}`] || 0;
-            const isCurrentPublished =
-              ver.status === "published" &&
-              activePublished?.version_number === ver.version_number;
-
-            return (
-              <div
-                key={ver.id}
-                className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
+        {loading ? (
+          <div className="py-12 text-center text-sm text-slate-500">
+            جاري تحميل سجل الإصدارات...
+          </div>
+        ) : tabVersions.length === 0 ? (
+          <div className="py-12 px-4 text-center space-y-3">
+            <FileText className="w-10 h-10 text-slate-300 mx-auto" />
+            <p className="text-sm font-bold text-slate-600">
+              لا توجد أي إصدارات مسجلة بعد لـ {meta.label}.
+            </p>
+            {!migrationMissing && (
+              <button
+                type="button"
+                onClick={() => openNewVersionEditor(null)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B192C] text-white text-xs font-bold"
               >
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-black text-slate-900">
-                      الإصدار {ver.version_number}
-                    </span>
-                    {isCurrentPublished ? (
-                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
-                        منشور حالياً
-                      </span>
-                    ) : ver.status === "draft" ? (
-                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold">
-                        مسودة غير منشورة
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[11px] font-bold">
-                        إصدار سابق مؤرشف
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[11px] font-bold border border-blue-100">
-                      <UserGroupIcon className="w-3.5 h-3.5" />
-                      {count} مستخدم موافق
-                    </span>
-                  </div>
-                  {ver.summary && (
-                    <p className="text-xs text-slate-600">{ver.summary}</p>
-                  )}
-                  <p className="text-[11px] text-slate-500">
-                    {ver.published_at
-                      ? `تاريخ النشر: ${formatLegalDate(ver.published_at)} · بواسطة: ${ver.published_by_name || "إدارة المنصة"}`
-                      : `آخر تعديل للمسودة: ${formatLegalDate(ver.updated_at)} · بواسطة: ${ver.created_by_name || "إدارة المنصة"}`}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviewBadge(
-                        isCurrentPublished
-                          ? "الإصدار الحالي"
-                          : ver.status === "draft"
-                            ? "مسودة"
-                            : "إصدار سابق",
-                      );
-                      setPreviewDoc(ver);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg"
-                  >
-                    <EyeIcon className="w-4 h-4" />
-                    معاينة
-                  </button>
-
-                  {ver.status !== "draft" && (
-                    <button
-                      type="button"
-                      onClick={() => setConsentsModalVersion(ver)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg"
-                    >
-                      <UserGroupIcon className="w-4 h-4" />
-                      الموافقات ({count})
-                    </button>
-                  )}
-
-                  {ver.status === "draft" ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleLoadDraftForEdit(ver)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg"
-                      >
-                        <PencilIcon className="w-4 h-4" />
-                        تعديل
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handlePublishExistingDraft(ver)}
-                        disabled={saving}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
-                      >
-                        <CheckCircleIcon className="w-4 h-4" />
-                        نشر
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => initNewVersionFrom(activeDocType, bundle, ver)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg"
-                    >
-                      <PlusIcon className="w-4 h-4" />
-                      إصدار جديد منه
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                <Plus className="w-4 h-4" />
+                إنشاء الإصدار الأول (1.0)
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-right text-xs sm:text-sm min-w-[780px]">
+              <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-3">الإصدار</th>
+                  <th className="px-4 py-3">العنوان</th>
+                  <th className="px-4 py-3">الحالة</th>
+                  <th className="px-4 py-3">العرض</th>
+                  <th className="px-4 py-3">تاريخ التحديث / النشر</th>
+                  <th className="px-4 py-3 text-center">الموافقون</th>
+                  <th className="px-4 py-3 text-left">إجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {tabVersions.map((doc) => {
+                  const count = consentCounts[doc.id] || 0;
+                  return (
+                    <tr key={doc.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 font-mono font-bold text-[#0B192C] whitespace-nowrap">
+                        v{doc.version}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-bold text-slate-900">
+                          {doc.title}
+                        </div>
+                        {doc.summary_of_changes && (
+                          <div className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                            {doc.summary_of_changes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {doc.status === "published" ? (
+                          <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            منشور ومعتمد
+                          </span>
+                        ) : doc.status === "draft" ? (
+                          <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                            مسودة
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                            إصدار سابق
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleActive(doc)}
+                          className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition-colors ${
+                            doc.is_active
+                              ? "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100"
+                              : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
+                          }`}
+                        >
+                          {doc.is_active ? "مفعّل" : "متوقف"}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
+                        {formatLegalDate(doc.published_at || doc.updated_at)}
+                      </td>
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenConsentsModal(doc)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs transition-colors"
+                          title="عرض المستخدمين الموافقين"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span className="tabular-nums">{count}</span>
+                        </button>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDoc(doc)}
+                            className="p-2 rounded-lg text-slate-600 hover:bg-slate-200 hover:text-slate-900"
+                            title="معاينة النص"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          {doc.status === "draft" ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditDraftEditor(doc)}
+                                className="p-2 rounded-lg text-blue-600 hover:bg-blue-50"
+                                title="تعديل المسودة"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handlePublishExisting(doc)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                              >
+                                نشر
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openNewVersionEditor(doc)}
+                                className="p-2 rounded-lg text-indigo-600 hover:bg-indigo-50"
+                                title="إنشاء إصدار جديد مبني على هذا النص"
+                              >
+                                <Copy className="w-4 h-4" />
+                              </button>
+                              {doc.status === "archived" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePublishExisting(doc)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold"
+                                >
+                                  اعتماد
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Preview Modal */}
-      <LegalDocumentModal
-        isOpen={Boolean(previewDoc)}
-        onClose={() => setPreviewDoc(null)}
-        document={previewDoc}
-        previewBadge={previewBadge}
-      />
+      {previewDoc && (
+        <LegalDocumentModal
+          docType={previewDoc.doc_type}
+          document={previewDoc}
+          isPreview={true}
+          onClose={() => setPreviewDoc(null)}
+        />
+      )}
 
-      {/* Accepted Users Consents Modal */}
-      {consentsModalVersion && (
+      {/* Admin Consents Viewer Modal */}
+      {consentsModalDoc && (
         <div
-          className="fixed inset-0 z-[100] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
-          onClick={() => setConsentsModalVersion(null)}
+          className="fixed inset-0 z-[120] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setConsentsModalDoc(null)}
           dir="rtl"
         >
           <div
             className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden border border-slate-200"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+            <div className="px-5 py-4 bg-[#0B192C] text-white flex items-center justify-between gap-3 border-b-2 border-[#C69C43]">
               <div>
-                <h3 className="text-base font-bold">
-                  سجل موافقات المستخدمين — الإصدار {consentsModalVersion.version_number}
-                </h3>
+                <h4 className="font-extrabold text-base">
+                  سجل موافقات المستخدمين — الإصدار v{consentsModalDoc.version}
+                </h4>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  {LEGAL_DOC_LABELS[consentsModalVersion.doc_type]} · إجمالي الموافقات:{" "}
-                  {consentsForModal.length}
+                  {consentsModalDoc.title} · إجمالي المسجلين:{" "}
+                  {consentsList.length}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setConsentsModalVersion(null)}
-                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
-                aria-label="إغلاق"
+                onClick={() => setConsentsModalDoc(null)}
+                className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
               >
-                <XMarkIcon className="w-5 h-5" />
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-4 sm:p-5 overflow-y-auto">
-              {consentsForModal.length === 0 ? (
-                <p className="text-center text-sm text-slate-500 py-10">
-                  لم يُسجّل أي موافقة على هذا الإصدار حتى الآن.
-                </p>
+            <div className="p-5 overflow-y-auto flex-1">
+              {consentsLoading ? (
+                <div className="py-12 text-center text-sm text-slate-500">
+                  جاري جلب سجل الموافقات...
+                </div>
+              ) : consentsList.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-500">
+                  لا توجد موافقات مسجلة على هذا الإصدار بعد.
+                </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-right border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-xs text-slate-500 bg-slate-50">
-                        <th className="py-2.5 px-3 font-bold">المستخدم</th>
-                        <th className="py-2.5 px-3 font-bold">معرف المستخدم</th>
-                        <th className="py-2.5 px-3 font-bold">طريقة الموافقة</th>
-                        <th className="py-2.5 px-3 font-bold">الحالة</th>
-                        <th className="py-2.5 px-3 font-bold">تاريخ ووقت الموافقة</th>
+                  <table className="w-full text-right text-xs sm:text-sm min-w-[540px]">
+                    <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="px-3 py-2.5">المستخدم</th>
+                        <th className="px-3 py-2.5">رقم الجوال</th>
+                        <th className="px-3 py-2.5">الإصدار</th>
+                        <th className="px-3 py-2.5">تاريخ الموافقة</th>
+                        <th className="px-3 py-2.5 text-center">الحالة</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {consentsForModal.map((consent) => (
-                        <tr key={consent.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
-                            {consent.user_name ||
-                              profileNamesMap.get(consent.user_id) ||
-                              "مستخدم"}
+                      {consentsList.map((c) => (
+                        <tr key={c.id} className="hover:bg-slate-50">
+                          <td className="px-3 py-2.5 font-bold text-slate-900">
+                            {c.user_name}
                           </td>
                           <td
-                            className="py-2.5 px-3 text-xs font-mono text-slate-500"
+                            className="px-3 py-2.5 font-mono text-xs text-slate-600"
                             dir="ltr"
                           >
-                            {consent.user_id}
+                            {c.user_mobile}
                           </td>
-                          <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
-                            {SOURCE_LABELS[consent.source] || consent.source}
+                          <td className="px-3 py-2.5 font-mono text-xs">
+                            v{c.version}
                           </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                          <td className="px-3 py-2.5 text-xs text-slate-600 whitespace-nowrap">
+                            {formatLegalDate(c.accepted_at)}
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-xs font-bold">
                               موافق
                             </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
-                            {formatLegalDate(consent.consented_at)}
                           </td>
                         </tr>
                       ))}
@@ -838,6 +998,16 @@ const AdminLegalPoliciesPage: React.FC = () => {
                   </table>
                 </div>
               )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setConsentsModalDoc(null)}
+                className="px-5 py-2 rounded-xl bg-[#0B192C] text-white text-sm font-bold"
+              >
+                إغلاق
+              </button>
             </div>
           </div>
         </div>

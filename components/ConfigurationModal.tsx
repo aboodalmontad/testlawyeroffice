@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     is_approved boolean DEFAULT true, -- تغيير الافتراضي للموافقة لتسهيل الدخول
     is_active boolean DEFAULT true,
     mobile_verified boolean DEFAULT true, -- تفعيل تلقائي لتجاوز تعليق OTP
-    trial_used boolean DEFAULT false, -- هل تم استهلاك فترة الـ 45 يوماً التجريبية التلقائية
+    trial_used boolean DEFAULT false, -- هل تم استهلاك فترة الـ 60 يوماً التجريبية التلقائية
     otp_code text,
     otp_expires_at timestamptz,
     subscription_start_date date DEFAULT CURRENT_DATE,
@@ -104,7 +104,7 @@ SELECT
         ELSE NULL
     END,
     CURRENT_DATE,
-    (CURRENT_DATE + interval '45 days')::date
+    (CURRENT_DATE + interval '60 days')::date
 FROM auth.users au
 WHERE au.id NOT IN (SELECT id FROM public.profiles)
 ON CONFLICT (id) DO UPDATE SET updated_at = now();
@@ -463,7 +463,7 @@ BEGIN
         false,
         CASE WHEN meta_lawyer_id IS NOT NULL THEN '{"office_approved": false}'::jsonb ELSE NULL END,
         CURRENT_DATE,
-        COALESCE(lawyer_sub_end, (CURRENT_DATE + interval '45 days')::date)
+        COALESCE(lawyer_sub_end, (CURRENT_DATE + interval '60 days')::date)
     )
     ON CONFLICT (id) DO NOTHING;
 

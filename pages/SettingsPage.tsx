@@ -35,15 +35,13 @@ import {
 import { isAssistantAcceptedByLawyer, isAssistantProfile, normalizePermissions } from "../utils/visibilityControl";
 import LegalDocumentModal from "../components/LegalDocumentModal";
 import {
-  buildDefaultLegalBundle,
-  fetchLegalDocuments,
-  fetchUserLegalConsents,
-  formatLegalDate,
-  LEGAL_DOC_LABELS,
+  ActiveLegalDocumentsBundle,
+  fetchActiveLegalDocuments,
+  fetchUserConsents,
+  formatLegalDateShort,
+  LEGAL_DOC_META,
+  LegalConsentRecord,
   LegalDocType,
-  LegalDocumentsBundle,
-  LegalDocumentVersion,
-  UserLegalConsent,
 } from "../utils/legalDocuments";
 
 interface SettingsPageProps {
@@ -54,6 +52,7 @@ interface SettingsPageProps {
 const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => {
   const {
     set_full_data,
+    restore_user_backup,
     assistants,
     set_assistants,
     user_id,
@@ -112,44 +111,41 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
   const [is_pwd_confirm_modal_open, set_is_pwd_confirm_modal_open] = React.useState(false);
   const [is_pwd_success_modal_open, set_is_pwd_success_modal_open] = React.useState(false);
 
-  // Legal documents & user consent status
-  const [legal_bundle, set_legal_bundle] = React.useState<LegalDocumentsBundle>(() =>
-    buildDefaultLegalBundle(),
-  );
-  const [user_consents, set_user_consents] = React.useState<UserLegalConsent[]>([]);
-  const [reading_legal_doc, set_reading_legal_doc] =
-    React.useState<LegalDocumentVersion | null>(null);
-
-  React.useEffect(() => {
-    let active = true;
-    const loadLegal = async () => {
-      try {
-        const bundle = await fetchLegalDocuments();
-        if (!active) return;
-        set_legal_bundle(bundle);
-        const currentUid = user?.id || user_id;
-        if (currentUid) {
-          const consents = await fetchUserLegalConsents(currentUid);
-          if (active) set_user_consents(consents);
-        }
-      } catch {
-        // Keep safe defaults / cached documents on error
-      }
-    };
-    void loadLegal();
-    return () => {
-      active = false;
-    };
-  }, [user?.id, user_id]);
-
   const [feedback, set_feedback] = React.useState<{
     message: string;
     type: "success" | "error";
   } | null>(null);
   const [is_confirm_modal_open, set_is_confirm_modal_open] =
     React.useState(false);
+  const [is_restoring_backup, set_is_restoring_backup] = React.useState(false);
   const [is_delete_assistant_modal_open, set_is_delete_assistant_modal_open] =
     React.useState(false);
+  const [legal_modal_type, set_legal_modal_type] =
+    React.useState<LegalDocType | null>(null);
+  const [legal_bundle, set_legal_bundle] =
+    React.useState<ActiveLegalDocumentsBundle | null>(null);
+  const [user_consents, set_user_consents] = React.useState<
+    LegalConsentRecord[]
+  >([]);
+
+  React.useEffect(() => {
+    let mounted = true;
+    fetchActiveLegalDocuments()
+      .then((bundle) => {
+        if (mounted) set_legal_bundle(bundle);
+      })
+      .catch(() => {});
+    if (user?.id) {
+      fetchUserConsents(user.id)
+        .then(({ consents }) => {
+          if (mounted) set_user_consents(consents);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      mounted = false;
+    };
+  }, [user?.id]);
   const [assistant_to_delete, set_assistant_to_delete] = React.useState<
     string | null
   >(null);
@@ -273,10 +269,12 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
     set_is_archive_sync_open(true);
   };
   const handle_import_data = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+    const inputEl = event.target;
+    const file = inputEl.files?.[0];
+    if (!file || is_restoring_backup) return;
     const reader = new FileReader();
-    reader.onload = (e) => {
+    reader.onload = async (e) => {
+      set_is_restoring_backup(true);
       try {
         const text = e.target?.result;
         if (typeof text !== "string")
@@ -294,16 +292,37 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
             if (mainProfile) backupUserId = mainProfile.id;
           }
 
-          if (backupUserId && backupUserId !== user_id) {
+          if (
+            backupUserId &&
+            backupUserId !== user_id &&
+            backupUserId !== officeOwnerId
+          ) {
             show_feedback("لا يمكن استيراد نسخة احتياطية لمكتب آخر. هذه النسخة تخص مكتباً أو مستخدماً مختلفاً.", "error");
             return;
           }
         }
 
-        set_full_data(data);
-        show_feedback("تم استيراد البيانات بنجاح.", "success");
+        const res = await restore_user_backup(data);
+        if (res.syncedToCloud) {
+          show_feedback(
+            "تمت استعادة النسخة الاحتياطية ورفعها إلى السحابة وتصحيح السجلات المحذوفة بنجاح.",
+            "success",
+          );
+        } else {
+          show_feedback(
+            "تمت استعادة النسخة محلياً، وسيتم رفعها إلى السحابة وتصحيح السجلات المحذوفة فور توفر الاتصال.",
+            "success",
+          );
+        }
       } catch (error) {
         show_feedback("فشل استيراد البيانات.", "error");
+      } finally {
+        set_is_restoring_backup(false);
+        try {
+          inputEl.value = "";
+        } catch {
+          // ignore
+        }
       }
     };
     reader.readAsText(file);
@@ -399,7 +418,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "22-12-2026");
+        localStorage.setItem("app_version", "13-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -849,13 +868,22 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
             <ArrowDownTrayIcon className="w-5 h-5" />
             <span>تنزيل نسخة احتياطية عن البيانات</span>
           </button>
-          <label className="flex items-center justify-center gap-2 px-6 py-3 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-lg cursor-pointer transition-colors border border-gray-300">
+          <label
+            className={`flex items-center justify-center gap-2 px-6 py-3 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-lg transition-colors border border-gray-300 ${
+              is_restoring_backup ? "opacity-60 cursor-wait" : "cursor-pointer"
+            }`}
+          >
             <ArrowUpTrayIcon className="w-5 h-5" />
-            <span>استعادة من نسخة احتياطية</span>
+            <span>
+              {is_restoring_backup
+                ? "جاري استعادة ورفع النسخة للسحابة..."
+                : "استعادة من نسخة احتياطية"}
+            </span>
             <input
               type="file"
               className="hidden"
               onChange={handle_import_data}
+              disabled={is_restoring_backup}
               accept=".json"
             />
           </label>
@@ -1026,78 +1054,87 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         </form>
       </div>
 
-      {/* Legal Policies & Information Section */}
+      {/* Legal Policies & Agreements Section */}
       <div className="bg-white p-6 rounded-lg shadow space-y-4">
-        <h2 className="text-xl font-bold text-gray-800 border-b pb-3 flex items-center gap-2">
-          <ShieldCheckIcon className="w-6 h-6 text-blue-600" />
-          السياسات والمعلومات القانونية
-        </h2>
-        <p className="text-sm text-gray-600">
-          يمكنك الاطلاع في أي وقت على النسخ المعتمدة من سياسة الخصوصية وحماية البيانات وشروط الاستخدام وإخلاء المسؤولية، وحالة موافقتك الشخصية عليها.
-        </p>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {(["privacy", "terms"] as LegalDocType[]).map((docType) => {
-            const st = legal_bundle.settings[docType];
-            const activeDoc = legal_bundle.activePublished[docType];
-            const accepted = activeDoc
-              ? user_consents.find(
-                  (c) =>
-                    c.doc_type === docType &&
-                    c.version_number === activeDoc.version_number &&
-                    c.status === "accepted",
-                )
-              : undefined;
+        <div className="flex items-center gap-2 border-b pb-3">
+          <ShieldCheckIcon className="w-6 h-6 text-[#0B192C]" />
+          <div>
+            <h2 className="text-xl font-bold text-gray-800">
+              السياسات والمعلومات القانونية
+            </h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              يمكنك الاطلاع في أي وقت على النسخة المعتمدة من سياسة الخصوصية وشروط الاستخدام.
+            </p>
+          </div>
+        </div>
 
-            return (
-              <div
-                key={docType}
-                className="p-4 rounded-xl border border-gray-200 bg-gray-50 flex flex-col justify-between gap-3"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-bold text-gray-900 text-sm">
-                      {LEGAL_DOC_LABELS[docType]}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {(["privacy_policy", "terms_of_use"] as LegalDocType[]).map(
+            (docType) => {
+              const meta = LEGAL_DOC_META[docType];
+              const activeDoc = legal_bundle?.[docType] || null;
+              const accepted = activeDoc
+                ? user_consents.find(
+                    (c) =>
+                      c.doc_type === docType &&
+                      c.version === activeDoc.version &&
+                      c.status === "accepted",
+                  )
+                : user_consents.find(
+                    (c) => c.doc_type === docType && c.status === "accepted",
+                  );
+
+              return (
+                <div
+                  key={docType}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+                      {meta.label}
                     </h3>
-                    {activeDoc && st.is_enabled && (
-                      <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 text-[11px] font-bold shrink-0">
-                        v{activeDoc.version_number}
-                      </span>
-                    )}
-                  </div>
-                  {st.is_enabled && activeDoc ? (
-                    <>
-                      <p className="text-xs text-gray-500">
-                        آخر تحديث: {formatLegalDate(activeDoc.published_at || activeDoc.updated_at)}
-                      </p>
-                      {accepted ? (
-                        <p className="text-xs text-emerald-700 font-semibold">
-                          ✓ تم تسجيل موافقتك بتاريخ {formatLegalDate(accepted.consented_at)}
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      {meta.description}
+                    </p>
+                    <div className="mt-2.5 text-xs space-y-1">
+                      {activeDoc ? (
+                        <p className="text-slate-600">
+                          الإصدار المعتمد:{" "}
+                          <strong className="text-slate-900">
+                            v{activeDoc.version}
+                          </strong>{" "}
+                          · آخر تحديث:{" "}
+                          {formatLegalDateShort(
+                            activeDoc.published_at || activeDoc.updated_at,
+                          )}
                         </p>
                       ) : (
-                        <p className="text-xs text-amber-700 font-semibold">
-                          بانتظار تسجيل الموافقة على هذا الإصدار
+                        <p className="text-slate-500">
+                          لم تُنشر نسخة معتمدة بعد من الإدارة.
                         </p>
                       )}
-                    </>
-                  ) : (
-                    <p className="text-xs text-gray-500">
-                      العرض متوقف مؤقتاً من قِبل إدارة المنصة.
-                    </p>
-                  )}
-                </div>
-
-                {st.is_enabled && activeDoc && (
+                      {accepted && (
+                        <p className="text-emerald-700 font-semibold flex items-center gap-1">
+                          <CheckCircleIcon className="w-4 h-4 shrink-0" />
+                          <span>
+                            تمت الموافقة (v{accepted.version}) بتاريخ{" "}
+                            {formatLegalDateShort(accepted.accepted_at)}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => set_reading_legal_doc(activeDoc)}
-                    className="w-full py-2 px-4 text-sm font-bold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg transition-colors"
+                    onClick={() => set_legal_modal_type(docType)}
+                    className="self-start px-4 py-2 rounded-lg bg-[#0B192C] hover:bg-[#132642] text-white text-xs sm:text-sm font-bold transition-colors"
                   >
-                    عرض الوثيقة كاملة
+                    قراءة الوثيقة
                   </button>
-                )}
-              </div>
-            );
-          })}
+                </div>
+              );
+            },
+          )}
         </div>
       </div>
 
@@ -1110,6 +1147,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           مسح كافة البيانات
         </button>
       </div>
+
+      {legal_modal_type && (
+        <LegalDocumentModal
+          docType={legal_modal_type}
+          onClose={() => set_legal_modal_type(null)}
+        />
+      )}
 
       {is_confirm_modal_open && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
@@ -1221,11 +1265,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           </div>
         </div>
       )}
-      <LegalDocumentModal
-        isOpen={Boolean(reading_legal_doc)}
-        onClose={() => set_reading_legal_doc(null)}
-        document={reading_legal_doc}
-      />
     </div>
   );
 };

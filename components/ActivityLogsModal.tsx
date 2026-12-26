@@ -165,8 +165,7 @@ export const ActivityLogsModal: React.FC<ActivityLogsModalProps> = ({ onClose })
       (l) =>
         !(l.action || "").includes("LOGIN") &&
         l.entity_type !== "auth" &&
-        l.entity_type !== "document_delivery" &&
-        l.entity_type !== "legal_consent",
+        l.entity_type !== "document_delivery",
     );
   }, [logs]);
 

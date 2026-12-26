@@ -29,7 +29,7 @@ import {
   normalize_mobile_to_e164,
 } from "../utils/mobileUtils";
 import { to_input_date_string } from "../utils/dateUtils";
-import type { User } from "@supabase/supabase-js";
+import type { Session as AuthSession, User } from "@supabase/supabase-js";
 import { EMPTY_ASSISTANT_PERMISSIONS } from "../types";
 import {
   canAssistantAccessOffice,
@@ -38,18 +38,26 @@ import {
 } from "../utils/visibilityControl";
 import LegalDocumentModal from "../components/LegalDocumentModal";
 import {
-  buildDefaultLegalBundle,
-  fetchLegalDocuments,
-  LEGAL_DOC_LABELS,
+  ActiveLegalDocumentsBundle,
+  fetchActiveLegalDocuments,
   LegalDocType,
-  LegalDocumentsBundle,
-  LegalDocumentVersion,
-  recordUserLegalConsents,
+  recordBatchUserConsents,
 } from "../utils/legalDocuments";
+import {
+  createOfflineAuthUser,
+  migrateAndPurgeLegacyPlaintextCredentials,
+  saveOfflineCredential,
+  setActiveOfflineSession,
+  verifyOfflineCredential,
+} from "../utils/offlineAuth";
 
 interface auth_page_props {
   on_force_setup: () => void;
-  on_login_success: (user: User, is_offline_login?: boolean) => void;
+  on_login_success: (
+    user: User,
+    is_offline_login?: boolean,
+    auth_session?: AuthSession | null,
+  ) => void;
   initial_mode?: "login" | "signup" | "otp";
   current_user?: User;
   current_mobile?: string;
@@ -61,8 +69,6 @@ interface auth_page_props {
   is_update_available?: boolean;
   on_back_to_landing?: () => void;
 }
-
-const LAST_USER_CREDENTIALS_CACHE_KEY = "lawyerAppLastUserCredentials";
 
 const CopyButton: React.FC<{ text_to_copy: string }> = ({ text_to_copy }) => {
   const [copied, set_copied] = React.useState(false);
@@ -106,6 +112,11 @@ const LoginPage: React.FC<auth_page_props> = ({
   const [auth_step, set_auth_step] = React.useState<
     "login" | "signup" | "otp" | "forgot-password"
   >(initial_mode);
+
+  React.useEffect(() => {
+    migrateAndPurgeLegacyPlaintextCredentials();
+  }, []);
+
   const [forgot_password_step, set_forgot_password_step] = React.useState<
     "request" | "verify"
   >("request");
@@ -119,10 +130,28 @@ const LoginPage: React.FC<auth_page_props> = ({
   const [waiting_approval, set_waiting_approval] = React.useState(false);
   const [new_password, set_new_password] = React.useState("");
   const [is_assistant_signup, set_is_assistant_signup] = React.useState(false);
+  const [agree_privacy, set_agree_privacy] = React.useState(false);
+  const [agree_terms, set_agree_terms] = React.useState(false);
+  const [active_legal_docs, set_active_legal_docs] =
+    React.useState<ActiveLegalDocumentsBundle | null>(null);
+  const [viewing_legal_doc, set_viewing_legal_doc] =
+    React.useState<LegalDocType | null>(null);
   const [db_status, set_db_status] = React.useState<
     "checking" | "connected" | "failed"
   >("checking");
   const [is_cleaned, set_is_cleaned] = React.useState(false);
+
+  React.useEffect(() => {
+    let mounted = true;
+    fetchActiveLegalDocuments()
+      .then((bundle) => {
+        if (mounted) set_active_legal_docs(bundle);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
   const [force_sync_loading, set_force_sync_loading] = React.useState(false);
   const [diagnostic_loading, set_diagnostic_loading] = React.useState(false);
   const [diagnostic_clients_loading, set_diagnostic_clients_loading] =
@@ -139,13 +168,6 @@ const LoginPage: React.FC<auth_page_props> = ({
     password: "",
     lawyer_mobile: "",
   });
-  const [legal_bundle, set_legal_bundle] = React.useState<LegalDocumentsBundle>(
-    () => buildDefaultLegalBundle(),
-  );
-  const [accepted_privacy, set_accepted_privacy] = React.useState(false);
-  const [accepted_terms, set_accepted_terms] = React.useState(false);
-  const [reading_legal_doc, set_reading_legal_doc] =
-    React.useState<LegalDocumentVersion | null>(null);
 
   React.useEffect(() => {
     if (current_mobile) {
@@ -158,9 +180,6 @@ const LoginPage: React.FC<auth_page_props> = ({
     check_supabase_schema().then((res) => {
       console.log("DB status result:", res);
       set_db_status(res.success ? "connected" : "failed");
-    });
-    fetchLegalDocuments().then((bundle) => {
-      set_legal_bundle(bundle);
     });
   }, [current_mobile, initial_mode]);
 
@@ -686,11 +705,17 @@ const LoginPage: React.FC<auth_page_props> = ({
                   password: form.password,
                 });
               if (sign_in_data.user) {
+                await saveOfflineCredential({
+                  user: sign_in_data.user,
+                  profile: profileData,
+                  mobile: form.mobile,
+                  password: form.password,
+                });
                 sessionStorage.setItem(
                   `just_logged_in_user_${sign_in_data.user.id}`,
                   "true",
                 );
-                on_login_success(sign_in_data.user);
+                on_login_success(sign_in_data.user, false, sign_in_data.session);
               }
             }
           } else {
@@ -753,7 +778,7 @@ const LoginPage: React.FC<auth_page_props> = ({
             .or(`mobile_number.eq.${normalized_mobile},mobile_number.eq.${form.mobile},mobile_number.eq.${e164_phone}`);
 
           set_message(
-            `تم تفعيل حسابك تلقائياً بنجاح لفترة تجريبية مجانية لمدة 45 يوماً كاملة (حتى ${endDateStr}). جاري الدخول...`
+            `تم تفعيل حسابك تلقائياً بنجاح لفترة تجريبية مجانية لمدة شهرين (60 يوماً) كاملة (حتى ${endDateStr}). جاري الدخول...`
           );
 
           if (on_verification_success) {
@@ -775,8 +800,14 @@ const LoginPage: React.FC<auth_page_props> = ({
                   .update(updatePayload)
                   .eq("id", sign_in_data.user.id);
 
+                await saveOfflineCredential({
+                  user: sign_in_data.user,
+                  profile: { ...(profileData || {}), ...updatePayload, id: sign_in_data.user.id },
+                  mobile: form.mobile,
+                  password: form.password,
+                });
                 sessionStorage.setItem(`just_logged_in_user_${sign_in_data.user.id}`, "true");
-                on_login_success(sign_in_data.user);
+                on_login_success(sign_in_data.user, false, sign_in_data.session);
               }
             } else {
               set_auth_step("login");
@@ -819,14 +850,20 @@ const LoginPage: React.FC<auth_page_props> = ({
                   password: form.password,
                 });
               if (sign_in_data.user) {
+                await saveOfflineCredential({
+                  user: sign_in_data.user,
+                  profile: profileData,
+                  mobile: form.mobile,
+                  password: form.password,
+                });
                 sessionStorage.setItem(`just_logged_in_user_${sign_in_data.user.id}`, "true");
-                on_login_success(sign_in_data.user);
+                on_login_success(sign_in_data.user, false, sign_in_data.session);
               }
             }
           } else {
             // Needs admin approval
             set_message(
-              "تم التحقق من رقم الجوال بنجاح. لقد تم استهلاك الفترة التجريبية (45 يوماً) مسبقاً لهذا الحساب. تفعيل الحساب أو التجديد يتم حصراً من قبل المدير."
+              "تم التحقق من رقم الجوال بنجاح. لقد تم استهلاك الفترة التجريبية (شهرين / 60 يوماً) مسبقاً لهذا الحساب. تفعيل الحساب أو التجديد يتم حصراً من قبل المدير."
             );
             set_waiting_approval(true);
           }
@@ -870,6 +907,62 @@ const LoginPage: React.FC<auth_page_props> = ({
     }
 
     if (auth_step === "login") {
+      const attemptOfflineLogin = async (): Promise<string | null> => {
+        const result = await verifyOfflineCredential({
+          mobile: form.mobile,
+          password: form.password,
+        });
+
+        if (result.status === "not_found") {
+          return "لا توجد بيانات تسجيل دخول محلية محفوظة لهذا الحساب على هذا الجهاز. يجب إجراء أول تسجيل دخول مع وجود اتصال بالإنترنت.";
+        }
+        if (result.status === "wrong_password") {
+          return "بيانات الدخول غير صحيحة (وضع عدم الاتصال).";
+        }
+        if (result.status === "unsupported") {
+          return result.message;
+        }
+
+        const cachedProfile = result.record.profile;
+        if (cachedProfile.is_active === false) {
+          return "تم تعطيل هذا الحساب. يرجى التواصل مع المحامي المدير أو إدارة المنصة.";
+        }
+        if (cachedProfile.lawyer_id) {
+          if (!cachedProfile.is_approved) {
+            return "حسابك بانتظار التفعيل من إدارة المنصة أولاً.";
+          }
+          const assistantPerms = normalizePermissions(
+            cachedProfile.permissions,
+            cachedProfile,
+          );
+          if (!isAssistantAcceptedByLawyer(cachedProfile, assistantPerms)) {
+            return "حسابك بانتظار موافقة المحامي المدير ومنحك الصلاحيات.";
+          }
+        }
+
+        setActiveOfflineSession(result.record);
+        localStorage.removeItem("lawyerAppManualLogout");
+        sessionStorage.setItem(
+          `just_logged_in_user_${result.record.userId}`,
+          "true",
+        );
+        const offlineUser = createOfflineAuthUser(result.record);
+        on_login_success(offlineUser, true, null);
+        return null;
+      };
+
+      if (!is_online) {
+        try {
+          const offlineErr = await attemptOfflineLogin();
+          if (offlineErr) {
+            set_error(offlineErr);
+          }
+        } finally {
+          set_loading(false);
+        }
+        return;
+      }
+
       try {
         localStorage.removeItem("lawyerAppManualLogout");
         const { data: sign_in_data, error: sign_in_error } =
@@ -993,92 +1086,57 @@ const LoginPage: React.FC<auth_page_props> = ({
             set_loading(false);
             return;
           }
-          localStorage.setItem(
-            LAST_USER_CREDENTIALS_CACHE_KEY,
-            JSON.stringify({ mobile: form.mobile, password: form.password }),
-          );
-          localStorage.setItem(
-            "lawyerAppLastUserData",
-            JSON.stringify(sign_in_data.user),
-          );
 
-          // استدعاء نجاح تسجيل الدخول لتغيير واجهة التطبيق
+          // Save salted PBKDF2-SHA256 verifier (never plaintext password) for future offline logins on this device
+          await saveOfflineCredential({
+            user: sign_in_data.user,
+            profile,
+            mobile: form.mobile,
+            password: form.password,
+          });
+          localStorage.removeItem("lawyerAppLastUserData");
+
+          // استدعاء نجاح تسجيل الدخول مع تمرير الجلسة الفعلية لضمان حفظ رمز المصادقة
           sessionStorage.setItem(`just_logged_in_user_${sign_in_data.user.id}`, "true");
-          on_login_success(sign_in_data.user);
+          on_login_success(sign_in_data.user, false, sign_in_data.session);
         }
       } catch (err: any) {
-        let error_message = err.message || "فشل تسجيل الدخول.";
+        const rawMsg = String(err?.message || "").toLowerCase();
         const isNetworkErr =
-          error_message.toLowerCase().includes("failed to fetch") ||
-          error_message.toLowerCase().includes("network") ||
-          error_message.toLowerCase().includes("abort") ||
+          rawMsg.includes("failed to fetch") ||
+          rawMsg.includes("network") ||
+          rawMsg.includes("abort") ||
+          rawMsg.includes("timeout") ||
+          rawMsg.includes("load failed") ||
           !is_online;
 
         if (isNetworkErr) {
-          error_message =
-            "تعذر الاتصال بالخادم. يرجى التحقق من اتصالك بالإنترنت، أو التأكد من أن مشروع Supabase الخاص بك يعمل (غير متوقف).";
-
-          // Offline login fallback: attempt cached credentials login if available
-          const cached_creds_str = localStorage.getItem(
-            LAST_USER_CREDENTIALS_CACHE_KEY,
-          );
-          const cached_user_str = localStorage.getItem(
-            "lawyerAppLastUserData",
-          );
-
-          if (cached_creds_str && cached_user_str) {
-            try {
-              const cached_creds = JSON.parse(cached_creds_str);
-              if (
-                cached_creds.mobile === form.mobile &&
-                cached_creds.password === form.password
-              ) {
-                const cached_user = JSON.parse(cached_user_str);
-                console.log(
-                  "Offline login successful using cached credentials.",
-                );
-                localStorage.removeItem("lawyerAppManualLogout");
-                sessionStorage.setItem(`just_logged_in_user_${cached_user.id}`, "true");
-                on_login_success(cached_user);
-                return; // Exit early on successful offline login
-              } else {
-                error_message = "بيانات الدخول غير صحيحة (وضع عدم الاتصال).";
-              }
-            } catch (e) {
-              console.error("Error parsing cached credentials:", e);
-            }
-          } else if (!is_online) {
-            error_message =
-              "لا توجد بيانات تسجيل دخول محفوظة. يجب الاتصال بالإنترنت لتسجيل الدخول لأول مرة.";
+          const offlineErr = await attemptOfflineLogin();
+          if (!offlineErr) {
+            set_loading(false);
+            return;
           }
+          set_error(
+            `تعذر الاتصال بالخادم حالياً. ${offlineErr}`,
+          );
+        } else {
+          set_error(err?.message || "فشل تسجيل الدخول.");
         }
-        set_error(error_message);
       } finally {
         set_loading(false);
       }
     } else {
       // Sign up
       try {
-        if (!is_online)
-          throw new Error("لا يمكن إنشاء حساب جديد بدون اتصال بالإنترنت.");
-        const needPrivacyConsent = Boolean(
-          legal_bundle.settings.privacy.is_enabled &&
-            legal_bundle.activePublished.privacy,
-        );
-        const needTermsConsent = Boolean(
-          legal_bundle.settings.terms.is_enabled &&
-            legal_bundle.activePublished.terms,
-        );
-        if (
-          (needPrivacyConsent && !accepted_privacy) ||
-          (needTermsConsent && !accepted_terms)
-        ) {
+        if (!agree_privacy || !agree_terms) {
           set_error(
-            "يجب قراءة والموافقة على سياسة الخصوصية وحماية البيانات وشروط الاستخدام وإخلاء المسؤولية القانونية لإكمال التسجيل.",
+            "لا يمكن إكمال إنشاء الحساب دون الموافقة على سياسة الخصوصية وحماية البيانات وشروط الاستخدام وإخلاء المسؤولية القانونية.",
           );
           set_loading(false);
           return;
         }
+        if (!is_online)
+          throw new Error("لا يمكن إنشاء حساب جديد بدون اتصال بالإنترنت.");
         const normalized_mobile = normalize_mobile_for_db(form.mobile);
         if (!normalized_mobile) {
           set_error("رقم الجوال غير صالح.");
@@ -1226,43 +1284,26 @@ const LoginPage: React.FC<auth_page_props> = ({
             }
           }
 
-          // Record explicit legal consents after account creation succeeds
-          const consentItems: Array<{
-            doc_type: LegalDocType;
-            version_number: string;
-          }> = [];
-          if (
-            accepted_privacy &&
-            legal_bundle.settings.privacy.is_enabled &&
-            legal_bundle.activePublished.privacy
-          ) {
-            consentItems.push({
-              doc_type: "privacy",
-              version_number: legal_bundle.activePublished.privacy.version_number,
-            });
-          }
-          if (
-            accepted_terms &&
-            legal_bundle.settings.terms.is_enabled &&
-            legal_bundle.activePublished.terms
-          ) {
-            consentItems.push({
-              doc_type: "terms",
-              version_number: legal_bundle.activePublished.terms.version_number,
-            });
-          }
-          if (consentItems.length > 0) {
-            try {
-              await recordUserLegalConsents({
-                userId: created_user.id,
+          // Record mandatory user consents against currently active published versions (if available)
+          try {
+            const docsBundle =
+              active_legal_docs || (await fetchActiveLegalDocuments());
+            const docsToRecord = [
+              docsBundle?.privacy_policy,
+              docsBundle?.terms_of_use,
+            ].filter(Boolean) as any[];
+            if (docsToRecord.length > 0) {
+              await recordBatchUserConsents(created_user.id, docsToRecord, {
                 userName: trimmed_name,
-                items: consentItems,
-                source: "signup",
-                supabaseClient: supabase,
+                userMobile: normalized_mobile,
+                userRole: is_admin_signup_email ? "admin" : "user",
               });
-            } catch (consentErr) {
-              console.warn("Could not record signup legal consent:", consentErr);
             }
+          } catch (consentErr) {
+            console.warn(
+              "Could not persist legal consents immediately during signup (will be re-verified on login):",
+              consentErr,
+            );
           }
 
           if (is_assistant_signup && target_lawyer?.id) {
@@ -1316,7 +1357,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "22-12-2026");
+        localStorage.setItem("app_version", "13-12-2026");
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -1460,15 +1501,15 @@ const LoginPage: React.FC<auth_page_props> = ({
                   <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
                     <div className="flex items-center gap-2 mb-2">
                       <ExclamationCircleIcon className="w-5 h-5" />
-                      <p className="font-bold">تفعيل الحساب (فترة تجريبية 45 يوماً):</p>
+                      <p className="font-bold">تفعيل الحساب (فترة تجريبية لمدة شهرين / 60 يوماً):</p>
                     </div>
                     <p className="mb-2">
-                      عند إدخال كود التحقق الصحيح لأول مرة، سيتم تفعيل حسابك تلقائياً وبشكل مجاني لمدة 45 يوماً.
+                      عند إدخال كود التحقق الصحيح لأول مرة، سيتم تفعيل حسابك تلقائياً وبشكل مجاني لمدة شهرين (60 يوماً).
                     </p>
                     <ol className="list-decimal list-inside space-y-1 font-medium text-xs">
                       <li>اضغط على الزر أدناه لطلب كود التحقق من المدير عبر واتساب.</li>
                       <li>بعد استلام الكود، أدخله في المربع أدناه للتفعيل الفوري.</li>
-                      <li>بعد انتهاء فترة الـ 45 يوماً، يتم تجديد التفعيل حصراً من قبل المدير.</li>
+                      <li>بعد انتهاء فترة الـ 60 يوماً، يتم تجديد التفعيل حصراً من قبل المدير.</li>
                     </ol>
                   </div>
 
@@ -1776,91 +1817,58 @@ const LoginPage: React.FC<auth_page_props> = ({
                   </div>
                 )}
               </div>
-              {auth_step === "signup" &&
-                ((legal_bundle.settings.privacy.is_enabled &&
-                  legal_bundle.activePublished.privacy) ||
-                  (legal_bundle.settings.terms.is_enabled &&
-                    legal_bundle.activePublished.terms)) && (
-                  <div className="space-y-2.5 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
-                    {legal_bundle.settings.privacy.is_enabled &&
-                      legal_bundle.activePublished.privacy && (
-                        <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={accepted_privacy}
-                            onChange={(e) =>
-                              set_accepted_privacy(e.target.checked)
-                            }
-                            required
-                            className="mt-0.5 w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 shrink-0"
-                          />
-                          <span className="text-xs text-gray-700 leading-relaxed">
-                            أوافق على{" "}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                set_reading_legal_doc(
-                                  legal_bundle.activePublished.privacy,
-                                )
-                              }
-                              className="text-blue-600 font-bold hover:underline"
-                            >
-                              {LEGAL_DOC_LABELS.privacy}
-                            </button>{" "}
-                            (الإصدار{" "}
-                            {legal_bundle.activePublished.privacy.version_number})
-                          </span>
-                        </label>
-                      )}
-                    {legal_bundle.settings.terms.is_enabled &&
-                      legal_bundle.activePublished.terms && (
-                        <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={accepted_terms}
-                            onChange={(e) =>
-                              set_accepted_terms(e.target.checked)
-                            }
-                            required
-                            className="mt-0.5 w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 shrink-0"
-                          />
-                          <span className="text-xs text-gray-700 leading-relaxed">
-                            أوافق على{" "}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                set_reading_legal_doc(
-                                  legal_bundle.activePublished.terms,
-                                )
-                              }
-                              className="text-blue-600 font-bold hover:underline"
-                            >
-                              {LEGAL_DOC_LABELS.terms}
-                            </button>{" "}
-                            (الإصدار{" "}
-                            {legal_bundle.activePublished.terms.version_number})
-                          </span>
-                        </label>
-                      )}
-                  </div>
-                )}
+              {auth_step === "signup" && (
+                <div className="space-y-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <p className="text-xs font-bold text-slate-700">
+                    الموافقة الإلزامية قبل إنشاء الحساب:
+                  </p>
+                  <label className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={agree_privacy}
+                      onChange={(e) => set_agree_privacy(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                    />
+                    <span className="leading-snug">
+                      أوافق على{" "}
+                      <button
+                        type="button"
+                        onClick={() => set_viewing_legal_doc("privacy_policy")}
+                        className="font-bold text-blue-700 hover:text-blue-900 underline underline-offset-2"
+                      >
+                        سياسة الخصوصية وحماية البيانات
+                      </button>
+                      .
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={agree_terms}
+                      onChange={(e) => set_agree_terms(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                    />
+                    <span className="leading-snug">
+                      أوافق على{" "}
+                      <button
+                        type="button"
+                        onClick={() => set_viewing_legal_doc("terms_of_use")}
+                        className="font-bold text-blue-700 hover:text-blue-900 underline underline-offset-2"
+                      >
+                        شروط الاستخدام وإخلاء المسؤولية القانونية
+                      </button>
+                      .
+                    </span>
+                  </label>
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={
                   loading ||
-                  (auth_step === "signup" &&
-                    ((Boolean(
-                      legal_bundle.settings.privacy.is_enabled &&
-                        legal_bundle.activePublished.privacy,
-                    ) &&
-                      !accepted_privacy) ||
-                      (Boolean(
-                        legal_bundle.settings.terms.is_enabled &&
-                          legal_bundle.activePublished.terms,
-                      ) &&
-                        !accepted_terms)))
+                  (auth_step === "signup" && (!agree_privacy || !agree_terms))
                 }
-                className="w-full bg-blue-600 text-white p-2 rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white p-2.5 rounded-lg font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading
                   ? "جاري التحميل..."
@@ -1884,58 +1892,37 @@ const LoginPage: React.FC<auth_page_props> = ({
           )}
         </div>
 
-        <div className="mt-8 text-center space-y-2">
-          {((legal_bundle.settings.privacy.is_enabled &&
-            legal_bundle.activePublished.privacy) ||
-            (legal_bundle.settings.terms.is_enabled &&
-              legal_bundle.activePublished.terms)) && (
-            <div className="flex items-center justify-center gap-3 flex-wrap text-xs text-blue-600">
-              {legal_bundle.settings.privacy.is_enabled &&
-                legal_bundle.activePublished.privacy && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      set_reading_legal_doc(legal_bundle.activePublished.privacy)
-                    }
-                    className="hover:underline font-medium"
-                  >
-                    سياسة الخصوصية وحماية البيانات
-                  </button>
-                )}
-              {legal_bundle.settings.privacy.is_enabled &&
-                legal_bundle.activePublished.privacy &&
-                legal_bundle.settings.terms.is_enabled &&
-                legal_bundle.activePublished.terms && (
-                  <span className="text-gray-300">|</span>
-                )}
-              {legal_bundle.settings.terms.is_enabled &&
-                legal_bundle.activePublished.terms && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      set_reading_legal_doc(legal_bundle.activePublished.terms)
-                    }
-                    className="hover:underline font-medium"
-                  >
-                    شروط الاستخدام وإخلاء المسؤولية
-                  </button>
-                )}
-            </div>
-          )}
-          <p className="text-xs text-gray-400 mb-1">الإصدار: 22-12-2026</p>
+        <div className="mt-8 text-center space-y-2.5">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-semibold text-slate-600">
+            <button
+              type="button"
+              onClick={() => set_viewing_legal_doc("privacy_policy")}
+              className="hover:text-[#0B192C] underline underline-offset-4"
+            >
+              سياسة الخصوصية وحماية البيانات
+            </button>
+            <span className="text-slate-300">|</span>
+            <button
+              type="button"
+              onClick={() => set_viewing_legal_doc("terms_of_use")}
+              className="hover:text-[#0B192C] underline underline-offset-4"
+            >
+              شروط الاستخدام وإخلاء المسؤولية
+            </button>
+          </div>
+          <p className="text-xs text-gray-400">الإصدار: 26-12-2026</p>
           <p className="text-xs text-gray-400">
             جميع حقوق الملكية محفوظة لشركة الحلول التقنية ©{" "}
             {new Date().getFullYear()}
           </p>
         </div>
       </div>
-      <div className="mt-8 border-t border-slate-100 pt-6">
-      </div>
-      <LegalDocumentModal
-        isOpen={Boolean(reading_legal_doc)}
-        onClose={() => set_reading_legal_doc(null)}
-        document={reading_legal_doc}
-      />
+      {viewing_legal_doc && (
+        <LegalDocumentModal
+          docType={viewing_legal_doc}
+          onClose={() => set_viewing_legal_doc(null)}
+        />
+      )}
     </div>
   );
 };

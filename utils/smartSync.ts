@@ -25,68 +25,14 @@ export const CLOUD_DOCUMENT_RETENTION_MS =
 export const DOC_DELIVERY_AUDIT_ACTION = "DOC_DELIVERED";
 export const DOC_DELIVERY_AUDIT_ENTITY = "document_delivery";
 
-export function isDocumentPendingCloudUpload(
-  doc:
-    | {
-        id?: string;
-        local_state?: string | null;
-        size?: number | null;
-      }
-    | null
-    | undefined,
-  excludedDocIds?: Set<string>,
-): boolean {
-  if (!doc?.id) return false;
-  if (excludedDocIds?.has(doc.id)) return false;
-  if (doc.size && doc.size > SYNC_CONFIG.MAX_FILE_UPLOAD_SIZE_BYTES) {
-    return false;
-  }
-  const state = doc.local_state;
-  if (state === "pending_upload" || state === "error") return true;
-  if (
-    state &&
-    state !== "synced" &&
-    state !== "pending_download" &&
-    state !== "downloading"
-  ) {
-    return true;
-  }
-  return false;
-}
-
 export function isDocumentExpiredForCloud(
-  doc:
-    | {
-        added_at?: string | number | Date | null;
-        updated_at?: string | number | Date | null;
-        local_state?: string | null;
-      }
-    | null
-    | undefined,
+  doc: { added_at?: string | number | Date | null } | null | undefined,
   nowMs: number = Date.now(),
 ): boolean {
-  if (!doc) return false;
-  // Never consider an un-uploaded / incomplete local document expired.
-  if (
-    doc.local_state &&
-    doc.local_state !== "synced" &&
-    doc.local_state !== "pending_download" &&
-    doc.local_state !== "downloading"
-  ) {
-    return false;
-  }
-  const addedMs = doc.added_at ? safe_revive_date(doc.added_at).getTime() : 0;
-  const updatedMs = doc.updated_at
-    ? safe_revive_date(doc.updated_at).getTime()
-    : 0;
-  const validAdded = Number.isFinite(addedMs) && addedMs > 0 ? addedMs : 0;
-  const validUpdated =
-    Number.isFinite(updatedMs) && updatedMs > 0 ? updatedMs : 0;
-  // Measure cloud retention from the latest valid upload/sync timestamp so a
-  // document created offline >30 days ago gets a full 30 days once uploaded.
-  const referenceMs = Math.max(validAdded, validUpdated);
-  if (referenceMs <= 0) return false;
-  return nowMs - referenceMs >= CLOUD_DOCUMENT_RETENTION_MS;
+  if (!doc?.added_at) return false;
+  const addedMs = safe_revive_date(doc.added_at).getTime();
+  if (!Number.isFinite(addedMs) || addedMs <= 0) return false;
+  return nowMs - addedMs >= CLOUD_DOCUMENT_RETENTION_MS;
 }
 
 export function isDocumentDeliveredToAllUsers(
@@ -994,10 +940,7 @@ export const buildSyncedLedgerEntriesForTable = (
 ): Record<string, SyncedRecordStamp> => {
   const next = { ...existingLedger };
   for (const item of items || []) {
-    if (
-      table === "case_documents" &&
-      (item?.local_state === "pending_upload" || item?.local_state === "error")
-    ) {
+    if (table === "case_documents" && item?.local_state === "pending_upload") {
       continue;
     }
     const id = getRecordEntityId(table, item);

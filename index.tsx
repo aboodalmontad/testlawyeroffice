@@ -98,11 +98,10 @@ window.addEventListener("storage", (event) => {
 
 // Resilient Service Worker Registration & Background Sync
 if ("serviceWorker" in navigator) {
-  // Listen for messages from the service worker
+  // Note: intentionally do not force-reload active tabs on SW activation so offline work is never interrupted.
   navigator.serviceWorker.addEventListener("message", (event) => {
     if (event.data && event.data.type === "RELOAD_PAGE_NOW") {
-      console.log("Service Worker requested a reload.");
-      window.location.reload();
+      console.info("New app version available; skipping forced reload to protect active work.");
     }
   });
 

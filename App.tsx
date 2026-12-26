@@ -14,6 +14,7 @@ import PendingApprovalPage from "./pages/PendingApprovalPage";
 import SubscriptionExpiredPage from "./pages/SubscriptionExpiredPage";
 
 import ConfigurationModal from "./components/ConfigurationModal";
+import LegalConsentGateModal from "./components/LegalConsentGateModal";
 import Logo from "./components/Logo";
 import { useSupabaseData, SyncStatus } from "./hooks/useSupabaseData";
 import {
@@ -37,7 +38,7 @@ import {
   get_supabase_client,
   clear_supabase_auth_storage,
 } from "./supabaseClient";
-import { useOnlineStatus } from "./hooks/useOnlineStatus";
+import { useOnlineStatus, checkInternetConnection } from "./hooks/useOnlineStatus";
 import { DataProvider } from "./context/DataContext";
 import {
   safe_revive_date,
@@ -57,17 +58,19 @@ import {
   isAssistantAcceptedByLawyer,
 } from "./utils/visibilityControl";
 import { AppealAppointmentPrefill } from "./utils/appealReminderUtils";
-import LegalConsentGateModal from "./components/LegalConsentGateModal";
 import {
-  fetchLegalDocuments,
-  fetchUserLegalConsents,
-  getPendingLegalConsents,
-  isPlatformAdminProfile,
-  LegalDocType,
-  LegalDocumentsBundle,
-  PendingLegalConsentItem,
-  recordUserLegalConsents,
-} from "./utils/legalDocuments";
+  clearActiveOfflineSession,
+  createOfflineAuthUser,
+  getActiveOfflineSession,
+  getOfflineCredentialByUserId,
+  migrateAndPurgeLegacyPlaintextCredentials,
+  updateOfflineProfileSnapshot,
+} from "./utils/offlineAuth";
+import {
+  getQueuedOfflineActions,
+  popNextPendingWhatsAppAction,
+  removeQueuedOfflineAction,
+} from "./utils/offlineActionQueue";
 
 type Page = "home" | "admin-tasks" | "clients" | "accounting" | "settings" | "logs" | "guide";
 
@@ -89,6 +92,7 @@ interface NavbarProps {
   sync_log?: any[];
   on_clear_log?: () => void;
   pending_assistants_count?: number;
+  is_offline_session?: boolean;
 }
 
 const Navbar: React.FC<NavbarProps> = ({
@@ -109,6 +113,7 @@ const Navbar: React.FC<NavbarProps> = ({
   sync_log,
   on_clear_log,
   pending_assistants_count = 0,
+  is_offline_session = false,
 }) => {
   const navItems = [
     {
@@ -184,6 +189,7 @@ const Navbar: React.FC<NavbarProps> = ({
           is_auto_sync_enabled={is_auto_sync_enabled}
           sync_log={sync_log}
           on_clear_log={on_clear_log}
+          is_offline_session={is_offline_session}
         />
         <button
           onClick={() => onNavigate("settings")}
@@ -284,12 +290,40 @@ const BottomNav: React.FC<BottomNavProps> = ({
 
 const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   const isLoggingOutRef = useRef(false);
+  const authListenerAttachedRef = useRef(false);
+
+  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(() => {
+    try {
+      if (localStorage.getItem("lawyerAppManualLogout") === "true") return false;
+      return Boolean(getActiveOfflineSession());
+    } catch {
+      return false;
+    }
+  });
+  const isOfflineSessionRef = useRef(isOfflineSession);
+  useEffect(() => {
+    isOfflineSessionRef.current = isOfflineSession;
+  }, [isOfflineSession]);
+
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const [pendingQueueCount, setPendingQueueCount] = useState<number>(0);
+
   const [session, setSession] = useState<AuthSession | null>(() => {
     try {
+      migrateAndPurgeLegacyPlaintextCredentials();
       if (localStorage.getItem("lawyerAppManualLogout") === "true") {
         localStorage.removeItem("lawyerAppLastUser");
+        clearActiveOfflineSession();
         clear_supabase_auth_storage();
         return null;
+      }
+      const activeOffline = getActiveOfflineSession();
+      if (activeOffline) {
+        const record = getOfflineCredentialByUserId(activeOffline.userId);
+        if (record) {
+          return { user: createOfflineAuthUser(record) } as any;
+        }
+        clearActiveOfflineSession();
       }
       const cached = localStorage.getItem("lawyerAppLastUser");
       if (cached) return { user: JSON.parse(cached) } as any;
@@ -618,10 +652,6 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
   const [isCreatingProfile, setIsCreatingProfile] = useState(false);
   const [showAuditDownloadBanner, setShowAuditDownloadBanner] = useState(true);
-  const [legalBundle, setLegalBundle] = useState<LegalDocumentsBundle | null>(null);
-  const [pendingLegalConsents, setPendingLegalConsents] = useState<
-    PendingLegalConsentItem[]
-  >([]);
 
   const createMissingProfile = async () => {
     if (!session?.user || !supabase) return;
@@ -705,9 +735,46 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       setIsAuthLoading(false);
       return;
     }
+    if (authListenerAttachedRef.current) {
+      return;
+    }
+    authListenerAttachedRef.current = true;
+    let isMounted = true;
+
+    // Restore persisted Supabase session cleanly on refresh/reopen without wiping on transient network failures
+    supabase.auth
+      .getSession()
+      .then(({ data: sessionData, error: sessionError }) => {
+        if (!isMounted) return;
+        const isManualLogoutActive =
+          isLoggingOutRef.current ||
+          localStorage.getItem("lawyerAppManualLogout") === "true";
+        if (isManualLogoutActive) {
+          setIsAuthLoading(false);
+          return;
+        }
+        if (sessionData?.session) {
+          setSession(sessionData.session);
+          setIsOfflineSession(false);
+          clearActiveOfflineSession();
+          setSessionExpiredNotice(null);
+          localStorage.setItem(
+            "lawyerAppLastUser",
+            JSON.stringify(sessionData.session.user),
+          );
+        } else if (sessionError) {
+          console.warn("Session restore encountered transient error; keeping local state:", sessionError.message);
+        }
+        setIsAuthLoading(false);
+      })
+      .catch(() => {
+        if (isMounted) setIsAuthLoading(false);
+      });
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(async (event, newSession) => {
+      if (!isMounted) return;
       console.log("Auth state changed:", event, newSession?.user?.id);
 
       const isManualLogoutActive =
@@ -716,14 +783,70 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
       if (isManualLogoutActive) {
         localStorage.removeItem("lawyerAppLastUser");
+        clearActiveOfflineSession();
         clear_supabase_auth_storage();
+        setIsOfflineSession(false);
         setSession(null);
         setIsAuthLoading(false);
         return;
       }
 
       if (event === "SIGNED_OUT") {
+        // NEVER kick out a user who intentionally works in an offline session or is offline/unreachable
+        if (isOfflineSessionRef.current) {
+          setIsAuthLoading(false);
+          return;
+        }
+
+        const browserOffline =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        if (browserOffline) {
+          console.log("Ignoring SIGNED_OUT while offline; preserving active work session.");
+          setIsOfflineSession(true);
+          setIsAuthLoading(false);
+          return;
+        }
+
+        const reachable = await checkInternetConnection().catch(() => false);
+        if (!reachable) {
+          console.log("Ignoring SIGNED_OUT while server is unreachable; preserving active work session.");
+          setIsOfflineSession(true);
+          setIsAuthLoading(false);
+          return;
+        }
+
+        // Defer the server recheck slightly so gotrue's auth lock is fully released before calling getSession()
+        const recheckSession = await new Promise<AuthSession | null>((resolve) => {
+          setTimeout(() => {
+            const timeout = setTimeout(() => resolve(null), 6000);
+            supabase.auth
+              .getSession()
+              .then(({ data: recheck }) => {
+                clearTimeout(timeout);
+                resolve(recheck?.session ?? null);
+              })
+              .catch(() => {
+                clearTimeout(timeout);
+                resolve(null);
+              });
+          }, 0);
+        });
+        if (!isMounted) return;
+        if (recheckSession) {
+          setSession(recheckSession);
+          setIsOfflineSession(false);
+          clearActiveOfflineSession();
+          setIsAuthLoading(false);
+          return;
+        }
+
+        // Distinguish real server-side expiry/revocation from transient loss
         localStorage.removeItem("lawyerAppLastUser");
+        clearActiveOfflineSession();
+        setIsOfflineSession(false);
+        setSessionExpiredNotice(
+          "انتهت صلاحية جلستك أو تم إلغاؤها من الخادم. يرجى إعادة تسجيل الدخول للمتابعة.",
+        );
         setSession(null);
         setIsAuthLoading(false);
         return;
@@ -748,24 +871,33 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
 
       if (newSession) {
         setSession(newSession);
+        setIsOfflineSession(false);
+        clearActiveOfflineSession();
+        setSessionExpiredNotice(null);
         localStorage.setItem(
           "lawyerAppLastUser",
           JSON.stringify(newSession.user),
         );
       } else {
-        const hasCachedUser = !!localStorage.getItem("lawyerAppLastUser");
+        const hasCachedUser =
+          Boolean(localStorage.getItem("lawyerAppLastUser")) ||
+          Boolean(getActiveOfflineSession());
         if (hasCachedUser) {
           console.log(
             "Preserving active session to prevent unexpected logout during sync or token refresh.",
           );
-          // Keep current session state so the user remains logged in
         } else {
           setSession(null);
         }
       }
       setIsAuthLoading(false);
     });
-    return () => subscription.unsubscribe();
+
+    return () => {
+      isMounted = false;
+      authListenerAttachedRef.current = false;
+      subscription.unsubscribe();
+    };
   }, [supabase]);
 
   const normalizedSessionEmail = (session?.user?.email || "").trim().toLowerCase();
@@ -782,6 +914,31 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   const matchedProfile = session
     ? data.profiles.find((p) => p.id === session.user.id)
     : undefined;
+  const cachedAdminFlag = (() => {
+    try {
+      return Boolean(
+        session?.user?.id &&
+          localStorage.getItem(`lawyerAppIsAdmin_${session.user.id}`) === "true",
+      );
+    } catch {
+      return false;
+    }
+  })();
+  const is_admin_metadata =
+    String(session?.user?.user_metadata?.role || "").trim().toLowerCase() ===
+      "admin" ||
+    String((session?.user as any)?.app_metadata?.role || "")
+      .trim()
+      .toLowerCase() === "admin";
+  const is_admin_profile =
+    String(matchedProfile?.role || "").trim().toLowerCase() === "admin";
+  const is_admin_account = Boolean(
+    session &&
+      (is_admin_email ||
+        is_admin_metadata ||
+        is_admin_profile ||
+        cachedAdminFlag),
+  );
   const fallbackHasAssistantMeta = Boolean(
     session?.user?.user_metadata?.lawyer_id ||
       session?.user?.user_metadata?.lawyer_mobile_number,
@@ -804,10 +961,10 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
             session.user.email ||
             "مستخدم",
           mobile_number: session.user.user_metadata?.mobile_number || "",
-          role: (is_admin_email ? "admin" : "user") as "user" | "admin",
-          is_approved: is_admin_email || !fallbackHasAssistantMeta,
+          role: (is_admin_account ? "admin" : "user") as "user" | "admin",
+          is_approved: is_admin_account || !fallbackHasAssistantMeta,
           is_active: true,
-          mobile_verified: is_admin_email || fallbackHasAssistantMeta,
+          mobile_verified: is_admin_account || fallbackHasAssistantMeta,
           lawyer_id: session.user.user_metadata?.lawyer_id || null,
           permissions: fallbackHasAssistantMeta
             ? { ...EMPTY_ASSISTANT_PERMISSIONS }
@@ -819,10 +976,45 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         }
     : null;
 
-  // Admin Role Sync Watchdog: Ensure designated emails always have admin role in DB
+  // Persist resolved admin flag per user and keep offline profile/permissions snapshot fresh
+  useEffect(() => {
+    if (!session?.user?.id || !matchedProfile) return;
+    try {
+      const shouldBeAdmin =
+        is_admin_email ||
+        String(matchedProfile.role || "").trim().toLowerCase() === "admin";
+      if (shouldBeAdmin) {
+        localStorage.setItem(`lawyerAppIsAdmin_${session.user.id}`, "true");
+      } else {
+        localStorage.removeItem(`lawyerAppIsAdmin_${session.user.id}`);
+      }
+      if (!isOfflineSession) {
+        updateOfflineProfileSnapshot(matchedProfile);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [session?.user?.id, is_admin_email, matchedProfile, isOfflineSession]);
+
+  // Track queued offline-only actions (e.g., WhatsApp shares) and surface them gently when back online
+  useEffect(() => {
+    const refreshQueueCount = () => {
+      const uid = session?.user?.id;
+      setPendingQueueCount(uid ? getQueuedOfflineActions(uid).length : 0);
+    };
+    refreshQueueCount();
+    window.addEventListener("app:online_restored", refreshQueueCount);
+    window.addEventListener("storage", refreshQueueCount);
+    return () => {
+      window.removeEventListener("app:online_restored", refreshQueueCount);
+      window.removeEventListener("storage", refreshQueueCount);
+    };
+  }, [session?.user?.id, isOnline, data.whatsapp_share_data]);
+
+  // Admin Role Sync Watchdog: Ensure designated emails always have admin role in DB when online
   useEffect(() => {
     const syncAdminRole = async () => {
-      if (!session?.user || !supabase || !matchedProfile) return;
+      if (!isOnline || isOfflineSession || !session?.user || !supabase || !matchedProfile) return;
       if (is_admin_email && matchedProfile.role !== "admin") {
         console.log("Upgrading user to admin role based on email...");
         const { error } = await supabase
@@ -854,55 +1046,6 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   const userName =
     profile?.full_name || session?.user.user_metadata?.full_name || "مستخدم";
 
-  // Check mandatory legal consents for active non-admin users when online
-  useEffect(() => {
-    let active = true;
-    const checkConsents = async () => {
-      if (
-        !session?.user?.id ||
-        !profile ||
-        isPlatformAdminProfile(profile) ||
-        !isOnline
-      ) {
-        if (active) setPendingLegalConsents([]);
-        return;
-      }
-      try {
-        const [bundle, consents] = await Promise.all([
-          fetchLegalDocuments(),
-          fetchUserLegalConsents(session.user.id),
-        ]);
-        if (!active) return;
-        setLegalBundle(bundle);
-        // Only enforce when we successfully loaded current published versions from server
-        if (bundle.loadedFromServer) {
-          setPendingLegalConsents(getPendingLegalConsents(bundle, consents));
-        } else {
-          setPendingLegalConsents([]);
-        }
-      } catch {
-        // Offline / unreachable: never lock out authenticated lawyers from local files
-      }
-    };
-    void checkConsents();
-    return () => {
-      active = false;
-    };
-  }, [session?.user?.id, profile?.role, profile?.lawyer_id, isOnline]);
-
-  const handleAcceptPendingConsents = async (
-    items: Array<{ doc_type: LegalDocType; version_number: string }>,
-  ) => {
-    if (!session?.user?.id) return;
-    await recordUserLegalConsents({
-      userId: session.user.id,
-      userName,
-      items,
-      source: "reconsent",
-    });
-    setPendingLegalConsents([]);
-  };
-
   const handleLogout = async () => {
     if (isLoggingOutRef.current) return;
     isLoggingOutRef.current = true;
@@ -911,8 +1054,15 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         data.cancel_sync?.();
       } catch (e) {}
 
+      if (session?.user?.id) {
+        try {
+          localStorage.removeItem(`lawyerAppIsAdmin_${session.user.id}`);
+        } catch {}
+      }
       sessionStorage.clear();
       localStorage.removeItem("lawyerAppLastUser");
+      clearActiveOfflineSession();
+      setIsOfflineSession(false);
       localStorage.setItem("lawyerAppManualLogout", "true");
       localStorage.setItem("lawyerAppLoggedOut", "true");
       clear_supabase_auth_storage();
@@ -991,25 +1141,76 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       );
     }
     return (
-      <LoginPage
-        key={`auth-${publicView}`}
-        initial_mode={publicView === "signup" ? "signup" : "login"}
-        on_back_to_landing={() => navigatePublicView("landing")}
-        on_force_setup={() => setShowConfigModal(true)}
-        on_login_success={(u) => {
-          localStorage.removeItem("lawyerAppManualLogout");
-          localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
-          sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
-          if (typeof window !== "undefined" && (window.location.pathname === "/login" || window.location.pathname === "/signup" || window.location.pathname === "/register" || window.location.pathname.startsWith("/guide"))) {
-            window.history.replaceState({}, "", "/");
-          }
-          setSession({ user: u } as any);
-        }}
-        sync_log={syncLog}
-        on_clear_log={clearSyncLog}
-        is_local_empty={data.is_local_empty}
-        is_update_available={data.is_update_available}
-      />
+      <>
+        {sessionExpiredNotice && (
+          <div
+            className="fixed top-3 inset-x-3 z-50 mx-auto max-w-lg rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-900 shadow-lg flex items-center justify-between gap-3"
+            dir="rtl"
+          >
+            <span>{sessionExpiredNotice}</span>
+            <button
+              onClick={() => setSessionExpiredNotice(null)}
+              className="text-amber-700 hover:text-amber-900 shrink-0"
+              aria-label="إغلاق"
+            >
+              <XMarkIcon className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+        <LoginPage
+          key={`auth-${publicView}`}
+          initial_mode={publicView === "signup" ? "signup" : "login"}
+          on_back_to_landing={() => navigatePublicView("landing")}
+          on_force_setup={() => setShowConfigModal(true)}
+          on_login_success={(u, isOfflineLogin, authSession) => {
+            localStorage.removeItem("lawyerAppManualLogout");
+            setSessionExpiredNotice(null);
+            sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
+            if (
+              typeof window !== "undefined" &&
+              (window.location.pathname === "/login" ||
+                window.location.pathname === "/signup" ||
+                window.location.pathname === "/register" ||
+                window.location.pathname.startsWith("/guide"))
+            ) {
+              window.history.replaceState({}, "", "/");
+            }
+            if (isOfflineLogin) {
+              setIsOfflineSession(true);
+              setSession({ user: u } as any);
+            } else {
+              setIsOfflineSession(false);
+              clearActiveOfflineSession();
+              localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
+              setSession(authSession ? authSession : ({ user: u } as any));
+            }
+          }}
+          sync_log={syncLog}
+          on_clear_log={clearSyncLog}
+          is_local_empty={data.is_local_empty}
+          is_update_available={data.is_update_available}
+        />
+      </>
+    );
+  }
+
+  // Admin accounts MUST go straight to AdminDashboard and never see the diary/lawyer interface.
+  if (session && is_admin_account) {
+    return (
+      <DataProvider value={data}>
+        <AdminDashboard
+          on_logout={handleLogout}
+          on_open_config={() => setShowConfigModal(true)}
+        />
+        <NotificationCenter
+          appointmentAlerts={[]}
+          realtimeAlerts={[]}
+          userApprovalAlerts={data.user_approval_alerts}
+          dismissAppointmentAlert={data.dismiss_alert}
+          dismissRealtimeAlert={data.dismiss_realtime_alert}
+          dismissUserApprovalAlert={data.dismiss_user_approval_alert}
+        />
+      </DataProvider>
     );
   }
 
@@ -1018,8 +1219,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       data.sync_status === "syncing" ||
       data.sync_status === "loading" ||
       isCreatingProfile) &&
-    !profile &&
-    data.is_local_empty // Only show loading screen if local data is empty
+    !matchedProfile
   ) {
     // If we have a session and it's not a known admin, and we have mobile metadata, show OTP screen instead of loading
     if (session && !is_admin_email && has_metadata_mobile) {
@@ -1168,25 +1368,6 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     );
   }
 
-  if (profile && profile.role === "admin") {
-    return (
-      <DataProvider value={data}>
-        <AdminDashboard
-          on_logout={handleLogout}
-          on_open_config={() => setShowConfigModal(true)}
-        />
-        <NotificationCenter
-          appointmentAlerts={data.triggered_alerts}
-          realtimeAlerts={data.realtime_alerts}
-          userApprovalAlerts={data.user_approval_alerts}
-          dismissAppointmentAlert={data.dismiss_alert}
-          dismissRealtimeAlert={data.dismiss_realtime_alert}
-          dismissUserApprovalAlert={data.dismiss_user_approval_alert}
-        />
-      </DataProvider>
-    );
-  }
-
   if (
     session &&
     !is_admin_email &&
@@ -1199,11 +1380,19 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       <LoginPage
         key="auth-otp"
         on_force_setup={() => setShowConfigModal(true)}
-        on_login_success={(u) => {
+        on_login_success={(u, isOfflineLogin, authSession) => {
           localStorage.removeItem("lawyerAppManualLogout");
-          localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
+          setSessionExpiredNotice(null);
           sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
-          setSession({ user: u } as any);
+          if (isOfflineLogin) {
+            setIsOfflineSession(true);
+            setSession({ user: u } as any);
+          } else {
+            setIsOfflineSession(false);
+            clearActiveOfflineSession();
+            localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
+            setSession(authSession ? authSession : ({ user: u } as any));
+          }
         }}
         initial_mode="otp"
         current_user={session?.user}
@@ -1315,7 +1504,41 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
                 ).length
               : 0
           }
+          is_offline_session={isOfflineSession}
         />
+        {(isOfflineSession || !isOnline) && (
+          <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-amber-800 flex items-center justify-center gap-2 text-center no-print">
+            <ExclamationTriangleIcon className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>
+              {!isOnline
+                ? "وضع عمل دون اتصال — التغييرات محفوظة محلياً وستتم مزامنتها تلقائياً عند عودة الإنترنت."
+                : "أنت تعمل حالياً بجلسة محلية — للمزامنة الكاملة والعمليات السحابية يرجى تسجيل الدخول أثناء الاتصال."}
+            </span>
+          </div>
+        )}
+        {isOnline && pendingQueueCount > 0 && session?.user?.id && (
+          <div className="bg-emerald-50 border-b border-emerald-200 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-emerald-800 flex items-center justify-center gap-3 text-center no-print">
+            <span>
+              لديك {pendingQueueCount} رسالة واتساب في قائمة الانتظار لم تُرسل بعد.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const next = popNextPendingWhatsAppAction(session.user.id);
+                if (!next) return;
+                removeQueuedOfflineAction(next.id);
+                setPendingQueueCount(getQueuedOfflineActions(session.user.id).length);
+                data.set_whatsapp_share_data({
+                  text: String(next.payload?.text || ""),
+                  phone: next.payload?.phone ? String(next.payload.phone) : undefined,
+                });
+              }}
+              className="px-2.5 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 transition-colors"
+            >
+              إرسال الآن
+            </button>
+          </div>
+        )}
         <main className="flex-grow p-3 sm:p-4 overflow-y-auto print:overflow-visible print:p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-4 print:pb-0">
           {data.is_data_loading && (
             <div className="p-4 text-center text-gray-500 flex items-center justify-center gap-2">
@@ -1519,12 +1742,16 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
             text={data.whatsapp_share_data.text}
             phone={data.whatsapp_share_data.phone}
             onClose={() => data.set_whatsapp_share_data(null)}
+            userId={session?.user?.id}
+            isOnline={isOnline}
           />
         )}
-        {pendingLegalConsents.length > 0 && legalBundle && (
+        {session?.user?.id && (
           <LegalConsentGateModal
-            pendingItems={pendingLegalConsents}
-            onAccept={handleAcceptPendingConsents}
+            userId={session.user.id}
+            userRole={profile?.role}
+            userName={profile?.full_name || userName}
+            userMobile={profile?.mobile_number}
             onLogout={handleLogout}
           />
         )}

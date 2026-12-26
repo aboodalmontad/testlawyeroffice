@@ -22,6 +22,7 @@ interface SyncStatusIndicatorProps {
   className?: string;
   sync_log?: SyncLogEntry[];
   on_clear_log?: () => void;
+  is_offline_session?: boolean;
 }
 
 const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
@@ -36,6 +37,7 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   className = "",
   sync_log = [],
   on_clear_log = () => {},
+  is_offline_session = false,
 }) => {
   const [isLogOpen, setIsLogOpen] = React.useState(false);
   const [isManualSyncing, setIsManualSyncing] = React.useState(false);
@@ -65,18 +67,20 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   if (!is_online) {
     displayStatus = {
       icon: <WifiSlashIcon className="w-5 h-5 text-red-500 stroke-2 animate-pulse" />,
-      text: "منقطع الاتصال",
-      className: "text-red-500 font-bold",
-      title: "انقطع الاتصال بالإنترنت. التغييرات محفوظة محلياً وسيتم مزامنتها عند عودة الشبكة.",
+      text: is_dirty ? "غير متصل • تغييرات بانتظار المزامنة" : "غير متصل",
+      className: "text-red-600 font-bold",
+      title: is_dirty
+        ? "غير متصل بالإنترنت. لديك تغييرات محفوظة محلياً بانتظار المزامنة التلقائية عند عودة الشبكة."
+        : "غير متصل بالإنترنت. يمكنك متابعة العمل محلياً وسيتم الحفظ والمزامنة تلقائياً عند عودة الشبكة.",
     };
   } else if (isSyncingNow) {
     displayStatus = {
       icon: <ArrowPathIcon className="w-5 h-5 text-blue-500 animate-spin" />,
-      text: "جاري المزامنة...",
-      className: "text-blue-500 font-medium",
+      text: "جارٍ المزامنة...",
+      className: "text-blue-600 font-medium",
       title: on_cancel_sync
-        ? "جاري مزامنة بياناتك مع السحابة — اضغط لإيقاف المزامنة."
-        : "جاري مزامنة بياناتك مع السحابة...",
+        ? "جارٍ مزامنة بياناتك مع السحابة — اضغط لإيقاف المزامنة."
+        : "جارٍ مزامنة بياناتك مع السحابة...",
     };
   } else if (is_sync_paused) {
     displayStatus = {
@@ -87,12 +91,12 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
         ? "تم إيقاف المزامنة. التغييرات محفوظة محلياً، اضغط لاستئناف المزامنة."
         : "تم إيقاف المزامنة. اضغط لاستئناف المزامنة.",
     };
-  } else if (!is_auto_sync_enabled && is_dirty) {
+  } else if (status === "error") {
     displayStatus = {
-      icon: <ArrowPathIcon className="w-5 h-5 text-yellow-600 animate-pulse" />,
-      text: "مزامنة يدوية مطلوبة",
-      className: "text-yellow-600",
-      title: "المزامنة التلقائية متوقفة. اضغط للمزامنة الآن.",
+      icon: <ExclamationCircleIcon className="w-5 h-5 text-red-500" />,
+      text: "يوجد خطأ في المزامنة",
+      className: "text-red-600 font-medium",
+      title: `يوجد خطأ في المزامنة: ${last_error || "تعذر الاتصال بالخادم."} — اضغط لإعادة المحاولة.`,
     };
   } else if (status === "unconfigured" || status === "uninitialized") {
     displayStatus = {
@@ -108,26 +112,23 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
       className: "text-gray-500",
       title: "جاري تحميل البيانات...",
     };
-  } else if (status === "error") {
+  } else if (is_dirty) {
     displayStatus = {
-      icon: <ExclamationCircleIcon className="w-5 h-5 text-red-500" />,
-      text: "فشل المزامنة",
-      className: "text-red-500",
-      title: `فشل المزامنة: ${last_error}`,
-    };
-  } else if (is_dirty && !is_auto_sync_enabled) {
-    displayStatus = {
-      icon: <ArrowPathIcon className="w-5 h-5 text-yellow-600" />,
-      text: "تغييرات غير محفوظة",
-      className: "text-yellow-600",
-      title: "لديك تغييرات لم تتم مزامنتها بعد.",
+      icon: <ArrowPathIcon className="w-5 h-5 text-amber-600" />,
+      text: is_auto_sync_enabled ? "تغييرات بانتظار المزامنة" : "مزامنة يدوية مطلوبة",
+      className: "text-amber-600 font-medium",
+      title: is_auto_sync_enabled
+        ? "لديك تغييرات محلية بانتظار المزامنة التلقائية — اضغط للمزامنة الآن."
+        : "المزامنة التلقائية متوقفة. اضغط للمزامنة الآن.",
     };
   } else {
     displayStatus = {
       icon: <CheckCircleIcon className="w-5 h-5 text-green-500" />,
-      text: "متزامن",
-      className: "text-green-500",
-      title: "جميع بياناتك محدثة.",
+      text: is_offline_session ? "تمت المزامنة (جلسة محلية)" : "تمت المزامنة",
+      className: "text-green-600",
+      title: is_offline_session
+        ? "البيانات المحلية محدثة. أنت تعمل حالياً بجلسة محلية."
+        : "جميع بياناتك محدثة ومتزامنة.",
     };
   }
 

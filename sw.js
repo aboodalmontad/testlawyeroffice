@@ -1,221 +1,223 @@
 // sw.js - Unified Service Worker for Offline-First Lawyer Management App
-const CACHE_NAME = "lawyer-app-cache-v2026-11-17";
+const CACHE_NAME = "lawyer-app-cache-v2026-12-25";
 
-// App Shell URLs to precache during Service Worker installation
+// The list of URLs to cache (App Shell). Will be populated dynamically during build by generate-sw.js.
 const urlsToCache = [
-  "/",
-  "/index.html",
-  "/manifest.json",
-  "/icon.svg",
+  "./",
+  "./index.html",
+  "./manifest.json",
+  "./icon.svg",
+  "./icon-192.jpg",
+  "./icon-512.jpg",
+  "./logo.jpg",
+  "https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap",
+  "https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap",
   "https://cdn.tailwindcss.com",
-  "https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap"
 ];
 
+function isSensitiveOrBypassedRequest(request, url) {
+  // Never cache non-GET requests
+  if (request.method !== "GET") return true;
+
+  // Never cache requests carrying auth headers
+  if (request.headers && request.headers.has("Authorization")) return true;
+
+  // Never cache Supabase Auth, REST, Storage, Realtime, or local API routes
+  if (
+    url.hostname.includes("supabase.co") ||
+    url.pathname.includes("/auth/v1/") ||
+    url.pathname.includes("/rest/v1/") ||
+    url.pathname.includes("/storage/v1/") ||
+    url.pathname.startsWith("/api/")
+  ) {
+    return true;
+  }
+
+  // Never cache connectivity probe (version.json) or SW itself
+  if (
+    url.pathname.endsWith("/version.json") ||
+    url.pathname === "version.json" ||
+    url.pathname.endsWith("sw.js")
+  ) {
+    return true;
+  }
+
+  // Bypass Vite dev/HMR assets
+  if (
+    url.pathname.includes("@vite") ||
+    url.pathname.includes("?import") ||
+    url.pathname.includes("__vite_ping") ||
+    url.pathname.endsWith(".ts") ||
+    url.pathname.endsWith(".tsx")
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function isCacheableResponse(response) {
+  if (!response) return false;
+  if (response.status !== 200 && response.type !== "opaque") return false;
+  const cacheControl = (response.headers?.get("Cache-Control") || "").toLowerCase();
+  if (cacheControl.includes("no-store") || cacheControl.includes("private")) {
+    return false;
+  }
+  return true;
+}
+
 self.addEventListener("install", (event) => {
-  console.log("Service Worker: Installing and caching app shell assets.");
-  self.skipWaiting(); // Force the waiting service worker to become active immediately.
+  self.skipWaiting();
 
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
-      const cachePromises = urlsToCache.map(async (url) => {
-        try {
-          const req = new Request(url, {
-            mode: url.startsWith("http") ? "cors" : "no-cors",
-          });
-          const response = await fetch(req);
-          if (response.ok || response.type === "opaque") {
-            return await cache.put(url, response);
+      const uniqueUrls = Array.from(new Set(urlsToCache));
+      await Promise.all(
+        uniqueUrls.map(async (url) => {
+          try {
+            const req = new Request(url, {
+              mode: url.startsWith("http") ? "cors" : "same-origin",
+              credentials: url.startsWith("http") ? "omit" : "same-origin",
+            });
+            const response = await fetch(req);
+            if (isCacheableResponse(response)) {
+              await cache.put(url, response.clone());
+            }
+          } catch (error) {
+            console.warn(`SW precache skipped for ${url}:`, error);
           }
-        } catch (error) {
-          console.warn(`Failed to precache ${url}:`, error);
-        }
-      });
-      await Promise.all(cachePromises);
-      console.log("Service Worker: Precaching completed.");
+        })
+      );
     })
   );
 });
 
 self.addEventListener("activate", (event) => {
-  console.log("Service Worker: Activating and cleaning obsolete caches.");
   event.waitUntil(
     caches
       .keys()
-      .then((cacheNames) => {
-        return Promise.all(
+      .then((cacheNames) =>
+        Promise.all(
           cacheNames.map((cacheName) => {
             if (cacheName !== CACHE_NAME) {
-              console.log("Service Worker: Deleting obsolete cache:", cacheName);
               return caches.delete(cacheName);
             }
+            return Promise.resolve();
           })
-        );
-      })
-      .then(() => {
-        console.log("Service Worker: Claiming clients.");
-        return self.clients.claim();
-      })
+        )
+      )
+      .then(() => self.clients.claim())
+    // Note: intentionally do NOT broadcast RELOAD_PAGE_NOW so offline lawyers are never interrupted mid-work.
   );
 });
 
+async function matchAppShellFallback(request) {
+  const candidates = [request, "/index.html", "./index.html", "/"];
+  for (const candidate of candidates) {
+    const match = await caches.match(candidate);
+    if (match) return match;
+  }
+  return new Response(
+    '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>مكتب المحامي</title></head><body style="font-family:Tajawal,sans-serif;text-align:center;padding:48px"><h2>التطبيق غير متصل بالإنترنت</h2><p>يرجى فتح التطبيق مرة واحدة مع وجود اتصال بالإنترنت لتجهيزه للعمل دون اتصال.</p></body></html>',
+    {
+      status: 503,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    }
+  );
+}
+
 self.addEventListener("fetch", (event) => {
-  // Skip non-GET requests (e.g. POST, PUT, DELETE should never be cached)
-  if (event.request.method !== "GET") {
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch {
     return;
   }
 
-  const url = new URL(event.request.url);
-
-  // Bypass Service Worker completely for Supabase sync database calls & backend APIs
-  if (url.hostname.includes("supabase.co") || url.pathname.startsWith("/api/")) {
+  if (isSensitiveOrBypassedRequest(event.request, url)) {
     return;
   }
 
-  // Bypass Vite Hot Module Replacement (HMR) websocket pings
-  if (
-    url.pathname.includes("__vite_ping") ||
-    url.pathname.includes("@vite/client")
-  ) {
-    return;
-  }
-
-  // Bypass the Service Worker script itself to prevent updates loop
-  if (url.pathname.endsWith("sw.js")) {
-    return;
-  }
-
-  // Handle Cross-Origin requests securely
+  // Handle Cross-Origin requests securely (only fonts & Tailwind CDN)
   const isCrossOrigin = url.origin !== self.location.origin;
   const allowedOrigins = [
     "cdn.tailwindcss.com",
     "fonts.googleapis.com",
-    "fonts.gstatic.com"
+    "fonts.gstatic.com",
   ];
-  const isAllowedOrigin = allowedOrigins.some((origin) => url.hostname.includes(origin));
-
+  const isAllowedOrigin = allowedOrigins.some((origin) =>
+    url.hostname.includes(origin)
+  );
   if (isCrossOrigin && !isAllowedOrigin) {
     return;
   }
 
-  // Navigation requests: Network first with robust offline fallback to cached index.html
+  // Navigation requests: Network first, then reliable awaited fallback to cached App Shell
   if (event.request.mode === "navigate") {
     event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const responseToCache = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseToCache);
-              cache.put("/index.html", responseToCache.clone());
-            });
+      (async () => {
+        try {
+          const response = await fetch(event.request);
+          if (isCacheableResponse(response)) {
+            const cache = await caches.open(CACHE_NAME);
+            cache.put("/index.html", response.clone()).catch(() => {});
           }
           return response;
-        })
-        .catch(async () => {
-          console.log("Offline navigation fallback requested for:", event.request.url);
-          const cached =
-            (await caches.match(event.request)) ||
-            (await caches.match("/index.html")) ||
-            (await caches.match("/"));
-          
-          if (cached) return cached;
-
-          try {
-            const cache = await caches.open(CACHE_NAME);
-            const keys = await cache.keys();
-            for (const key of keys) {
-              if (key.url.endsWith("index.html") || key.url.endsWith("/")) {
-                const match = await cache.match(key);
-                if (match) return match;
-              }
-            }
-          } catch (e) {
-            console.error("Cache lookup error during navigation:", e);
-          }
-
-          return new Response("Offline Page Unavailable", {
-            status: 503,
-            statusText: "Service Unavailable",
-          });
-        })
+        } catch {
+          return matchAppShellFallback(event.request);
+        }
+      })()
     );
     return;
   }
 
-  // Static Assets & Code Modules: Stale-While-Revalidate / Cache-First when Offline
+  // Static Assets (JS, CSS, Images, Fonts, Manifest): Cache-first with Network Fallback
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
-      if (cachedResponse && (typeof navigator !== "undefined" && !navigator.onLine)) {
+    (async () => {
+      const cachedResponse = await caches.match(event.request, {
+        ignoreVary: true,
+      });
+      if (cachedResponse) {
         return cachedResponse;
       }
 
-      return fetch(event.request)
-        .then((networkResponse) => {
-          if (
-            networkResponse &&
-            (networkResponse.status === 200 || networkResponse.type === "opaque")
-          ) {
-            const responseToCache = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseToCache);
-            });
-          }
-          return networkResponse;
-        })
-        .catch(async (error) => {
-          console.warn("Fetch failed offline for asset:", url.href, error);
-          if (cachedResponse) {
-            return cachedResponse;
-          }
-
-          const altMatch = await caches.match(url.pathname);
-          if (altMatch) return altMatch;
-
-          if (url.pathname.endsWith(".css")) {
-            return new Response("", { headers: { "Content-Type": "text/css" } });
-          }
-
-          return new Response("Offline Resource Unavailable", {
-            status: 503,
-            statusText: "Service Unavailable",
-          });
+      try {
+        const networkResponse = await fetch(event.request);
+        if (isCacheableResponse(networkResponse)) {
+          const cache = await caches.open(CACHE_NAME);
+          cache.put(event.request, networkResponse.clone()).catch(() => {});
+        }
+        return networkResponse;
+      } catch {
+        return new Response("Offline Resource Unavailable", {
+          status: 503,
+          statusText: "Offline",
         });
-    })
+      }
+    })()
   );
 });
 
-// Background Sync: Triggered automatically by browser when connectivity is restored
+// Background Sync: notify active clients to run Smart Incremental Sync
 self.addEventListener("sync", (event) => {
-  console.log("Service Worker: Sync event triggered with tag:", event.tag);
-  if (event.tag === "sync-lawyer-data" || event.tag === "sync-data") {
+  if (event.tag === "sync-lawyer-data" || event.tag === "periodic-sync-lawyer-data") {
     event.waitUntil(
       self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
         clients.forEach((client) => {
-          client.postMessage({
-            type: "TRIGGER_BACKGROUND_SYNC",
-            tag: event.tag,
-            reason: "service_worker_sync",
-            timestamp: Date.now(),
-          });
+          client.postMessage({ type: "TRIGGER_BACKGROUND_SYNC", tag: event.tag });
         });
       })
     );
   }
 });
 
-// Periodic Background Sync: Triggered periodically by browser when online
+// Periodic Background Sync (where supported)
 self.addEventListener("periodicsync", (event) => {
-  console.log("Service Worker: Periodic Sync event triggered with tag:", event.tag);
   if (event.tag === "periodic-sync-lawyer-data") {
     event.waitUntil(
       self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
         clients.forEach((client) => {
-          client.postMessage({
-            type: "TRIGGER_BACKGROUND_SYNC",
-            tag: event.tag,
-            reason: "service_worker_periodic_sync",
-            timestamp: Date.now(),
-          });
+          client.postMessage({ type: "TRIGGER_BACKGROUND_SYNC", tag: event.tag });
         });
       })
     );

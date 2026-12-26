@@ -20,6 +20,10 @@ import {
   default_permissions,
   AuditLogEntry,
 } from "../types";
+import {
+  executeCaseRolloverInAppData,
+  RolloverStageRequestItem,
+} from "../utils/caseRolloverUtils";
 import { useOnlineStatus } from "./useOnlineStatus";
 import type { User } from "@supabase/supabase-js";
 import {
@@ -32,12 +36,12 @@ import {
   PullSyncOptions,
 } from "./useSync";
 import {
+  clearSyncCursor,
   createRealtimeSyncScheduler,
   decideEventDrivenTrigger,
   getPendingDirtyQueueStorageKey,
   hasDirtyRecordsInMap,
   isDocumentExpiredForCloud,
-  isDocumentPendingCloudUpload,
   loadSyncCursor,
   mergeDirtyRecordMaps,
   RealtimeSyncScheduler,
@@ -45,7 +49,7 @@ import {
   removeClearedDirtyRecords,
   SYNC_CONFIG,
 } from "../utils/smartSync";
-import { get_supabase_client } from "../supabaseClient";
+import { get_service_supabase_client, get_supabase_client } from "../supabaseClient";
 import { decodeAppointmentMetadata } from "../utils/appealReminderUtils";
 import {
   is_before_today,
@@ -106,7 +110,7 @@ export type AutoArchiveSyncStatus =
   | "unsupported";
 
 export const APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
-export const APP_VERSION = "22-12-2026";
+export const APP_VERSION = "26-12-2026";
 export const get_app_data_key = (user_id: string | null) =>
   user_id ? `${APP_DATA_KEY_PREFIX}_${user_id}` : APP_DATA_KEY_PREFIX;
 
@@ -126,6 +130,7 @@ const get_initial_data = (): AppData => ({
   audit_logs: [],
   voice_tasks: [],
   voice_task_recipients: [],
+  stage_rollovers: [],
 });
 
 const migrate_data = (old_data: any): AppData => {
@@ -555,9 +560,15 @@ export const useSupabaseData = (
   >(null);
   admin_viewing_user_id_ref.current = admin_viewing_user_id;
 
-  const set_admin_viewing_user_id = React.useCallback((_id: string | null) => {
-    set_admin_viewing_user_id_internal(null);
-  }, []);
+  const set_admin_viewing_user_id = React.useCallback(
+    (id: string | null) => {
+      if (id === null && admin_viewing_user_id !== null) {
+        set_is_data_loading(true); // Prevent race condition when leaving user view
+      }
+      set_admin_viewing_user_id_internal(id);
+    },
+    [admin_viewing_user_id],
+  );
 
   // Reset admin viewing mode when user changes (e.g. logout)
   React.useEffect(() => {
@@ -668,8 +679,15 @@ export const useSupabaseData = (
     ];
     const normalizedEmail = (user.email || "").trim().toLowerCase();
     if (normalizedEmail && adminEmails.includes(normalizedEmail)) return true;
+    if (
+      String(user.user_metadata?.role || "").trim().toLowerCase() === "admin" ||
+      String((user as any).app_metadata?.role || "").trim().toLowerCase() ===
+        "admin"
+    ) {
+      return true;
+    }
     const current_user_profile = data.profiles.find((p) => p.id === user.id);
-    return current_user_profile?.role === "admin";
+    return String(current_user_profile?.role || "").trim().toLowerCase() === "admin";
   }, [user, data.profiles]);
 
   const current_user_profile: Profile | null = React.useMemo(() => {
@@ -1411,8 +1429,8 @@ export const useSupabaseData = (
       Object.values(deleted_ids_val_ref.current || {}).some(
         (arr: any) => Array.isArray(arr) && arr.length > 0,
       ) ||
-      (data_ref.current?.documents || []).some((d) =>
-        isDocumentPendingCloudUpload(d),
+      (data_ref.current?.documents || []).some(
+        (d) => d.local_state === "pending_upload",
       );
 
     const isLocalEffectivelyEmptyNow =
@@ -1481,14 +1499,96 @@ export const useSupabaseData = (
       realtimeHealthy: realtime_healthy_ref.current,
     });
 
+    const checkServerBackupRestoreAndPull = async () => {
+      try {
+        const supabase = get_supabase_client();
+        const officeId = effective_user_id || user.id;
+        if (!supabase || !officeId || !is_online) return false;
+        const markerStorageKey = `office_last_handled_restore_${user.id}_${officeId}`;
+        let lastHandledAt = "";
+        try {
+          lastHandledAt = localStorage.getItem(markerStorageKey) || "";
+        } catch {
+          // ignore
+        }
+
+        const res: any = await Promise.race([
+          supabase
+            .from("audit_logs")
+            .select("created_at, entity_id")
+            .eq("office_id", officeId)
+            .eq("action", "OFFICE_BACKUP_RESTORED")
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("restore_marker_timeout")), 2500),
+          ),
+        ]);
+
+        const latestRestoreAt = String(res?.data?.created_at || "");
+        if (!latestRestoreAt) return false;
+
+        const latestMs = Date.parse(latestRestoreAt);
+        const baselineIso = lastHandledAt || currentCursor?.fullSyncCompletedAt || "";
+        const baselineMs = baselineIso ? Date.parse(baselineIso) : 0;
+
+        if (Number.isFinite(latestMs) && latestMs > (Number.isFinite(baselineMs) ? baselineMs : 0)) {
+          try {
+            localStorage.setItem(markerStorageKey, latestRestoreAt);
+          } catch {
+            // ignore
+          }
+          const emptyDel = get_initial_deleted_ids();
+          deleted_ids_val_ref.current = emptyDel;
+          set_deleted_ids(emptyDel);
+          try {
+            const db = await get_db();
+            const storage_key = get_app_data_key(user.id);
+            await db.put(DELETED_IDS_STORE_NAME, emptyDel, storage_key);
+          } catch {
+            // ignore
+          }
+          clearSyncCursor(user.id, officeId);
+          setTimeout(() => {
+            if (is_sync_paused_ref.current) return;
+            void raw_fetch_and_refresh({
+              forceFull: true,
+              immediate: true,
+              reason: "جلب بيانات المكتب بعد استعادة النسخة الاحتياطية",
+            }).catch((err) => console.warn("Restore marker pull handled:", err));
+          }, 120);
+          return true;
+        }
+      } catch {
+        // Non-fatal
+      }
+      return false;
+    };
+
     if (!appOpenDecision.shouldSync) {
+      void checkServerBackupRestoreAndPull();
       set_is_data_loading(false);
       set_sync_status((prev) => (prev === "loading" ? "synced" : prev));
       return;
     }
 
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       if (is_sync_paused_ref.current) return;
+      const officeIdForPending = effective_user_id || user.id;
+      if (officeIdForPending && is_online) {
+        try {
+          const pendingKey = `pending_backup_unblock_${officeIdForPending}`;
+          const rawPending = localStorage.getItem(pendingKey);
+          if (rawPending) {
+            await flushPendingBackupUnblockDeletions(officeIdForPending);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const handledRestore = await checkServerBackupRestoreAndPull();
+      if (handledRestore) return;
       if (appOpenDecision.direction === "push") {
         void raw_push_local_changes({
           reason: "رفع التعديلات المحلية المعلقة عند فتح التطبيق",
@@ -1552,8 +1652,8 @@ export const useSupabaseData = (
         is_dirty_val_ref.current ||
         hasDirtyRecordsInMap(dirty_records_ref.current) ||
         hasPendingDeletes ||
-        (data_ref.current?.documents || []).some((d) =>
-          isDocumentPendingCloudUpload(d),
+        (data_ref.current?.documents || []).some(
+          (d) => d.local_state === "pending_upload",
         );
 
       const cursor = loadSyncCursor(
@@ -1790,6 +1890,327 @@ export const useSupabaseData = (
     [],
   );
 
+  const is_restoring_backup_ref = React.useRef(false);
+
+  const flushPendingBackupUnblockDeletions = React.useCallback(
+    async (targetOfficeId: string, extraRecordIds?: string[]): Promise<boolean> => {
+      if (!targetOfficeId || !is_online_ref.current) return false;
+      const pendingKey = `pending_backup_unblock_${targetOfficeId}`;
+      const idSet = new Set<string>(
+        (extraRecordIds || []).map((v) => String(v || "").trim()).filter(Boolean),
+      );
+      try {
+        const stored = localStorage.getItem(pendingKey);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((v) => {
+              const s = String(v || "").trim();
+              if (s) idSet.add(s);
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+      if (idSet.size === 0) return true;
+
+      const supabase = get_service_supabase_client() || get_supabase_client();
+      if (!supabase) return false;
+
+      const memberSet = new Set<string>([targetOfficeId]);
+      if (user_ref.current?.id) memberSet.add(user_ref.current.id);
+      for (const p of data_ref.current?.profiles || []) {
+        if (p?.id && (p.id === targetOfficeId || p.lawyer_id === targetOfficeId)) {
+          memberSet.add(p.id);
+        }
+      }
+      const memberList = Array.from(memberSet);
+      const ids = Array.from(idSet);
+      const CHUNK = 100;
+      let allOk = true;
+
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const chunk = ids.slice(i, i + CHUNK);
+        try {
+          const res: any = await Promise.race([
+            supabase
+              .from("sync_deletions")
+              .delete()
+              .in("user_id", memberList)
+              .in("record_id", chunk),
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error("unblock_deletions_timeout")), 3500),
+            ),
+          ]);
+          if (res?.error) {
+            allOk = false;
+          }
+        } catch {
+          allOk = false;
+        }
+      }
+
+      if (allOk) {
+        try {
+          localStorage.removeItem(pendingKey);
+        } catch {
+          // ignore
+        }
+      }
+      return allOk;
+    },
+    [],
+  );
+
+  const restore_user_backup = React.useCallback(
+    async (
+      importedData: Partial<AppData>,
+    ): Promise<{ ok: boolean; syncedToCloud: boolean }> => {
+      const currentUserId = user_ref.current?.id || "";
+      const officeId = effective_user_id_val_ref.current || currentUserId;
+      const restoreNowIso = new Date().toISOString();
+
+      is_restoring_backup_ref.current = true;
+      try {
+        const migrated = migrate_data({
+          ...get_initial_data(),
+          ...importedData,
+          // Preserve live profiles/permissions/subscriptions from current session
+          profiles:
+            data_ref.current?.profiles && data_ref.current.profiles.length > 0
+              ? data_ref.current.profiles
+              : importedData.profiles || [],
+        });
+
+        const dirtyByTable: DirtyRecordMap = {};
+        const addDirty = (tbl: string, idVal: unknown) => {
+          const s = idVal !== undefined && idVal !== null ? String(idVal).trim() : "";
+          if (!s) return;
+          if (!dirtyByTable[tbl]) dirtyByTable[tbl] = [];
+          dirtyByTable[tbl].push(s);
+        };
+        const allRecordIds = new Set<string>();
+        const trackId = (tbl: string, idVal: unknown) => {
+          const s = idVal !== undefined && idVal !== null ? String(idVal).trim() : "";
+          if (!s) return;
+          addDirty(tbl, s);
+          allRecordIds.add(s);
+        };
+
+        const stampedClients = (migrated.clients || []).map((cl) => {
+          trackId("clients", cl.id);
+          return {
+            ...cl,
+            user_id: (cl as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+            cases: (cl.cases || []).map((cs) => {
+              trackId("cases", cs.id);
+              return {
+                ...cs,
+                user_id: (cs as any).user_id || officeId || undefined,
+                updated_at: restoreNowIso,
+                stages: (cs.stages || []).map((st) => {
+                  trackId("stages", st.id);
+                  return {
+                    ...st,
+                    user_id: (st as any).user_id || officeId || undefined,
+                    updated_at: restoreNowIso,
+                    sessions: (st.sessions || []).map((se) => {
+                      trackId("sessions", se.id);
+                      return {
+                        ...se,
+                        user_id: (se as any).user_id || officeId || undefined,
+                        updated_at: restoreNowIso,
+                      };
+                    }),
+                  };
+                }),
+              };
+            }),
+          };
+        });
+
+        const stampedAdminTasks = (migrated.admin_tasks || []).map((t) => {
+          trackId("admin_tasks", t.id);
+          return {
+            ...t,
+            user_id: (t as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+          };
+        });
+
+        const stampedAppointments = (migrated.appointments || []).map((a) => {
+          trackId("appointments", a.id);
+          return {
+            ...a,
+            user_id: (a as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+          };
+        });
+
+        const stampedAccounting = (migrated.accounting_entries || []).map((e) => {
+          trackId("accounting_entries", e.id);
+          return {
+            ...e,
+            user_id: (e as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+          };
+        });
+
+        const stampedInvoices = (migrated.invoices || []).map((inv) => {
+          trackId("invoices", inv.id);
+          return {
+            ...inv,
+            user_id: (inv as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+            items: (inv.items || []).map((it) => {
+              trackId("invoice_items", it.id);
+              return {
+                ...it,
+                user_id: (it as any).user_id || officeId || undefined,
+                updated_at: restoreNowIso,
+              };
+            }),
+          };
+        });
+
+        const stampedDocuments = (migrated.documents || []).map((doc) => {
+          trackId("case_documents", doc.id);
+          return {
+            ...doc,
+            user_id: (doc as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+          };
+        });
+
+        const stampedAssistants = (migrated.assistants || []).map((a) => {
+          const name = typeof a === "string" ? a : a?.name;
+          if (name) trackId("assistants", name);
+          if (typeof a === "string") return a;
+          return {
+            ...a,
+            user_id: (a as any).user_id || officeId || undefined,
+            updated_at: restoreNowIso,
+          };
+        });
+
+        const restoredData: AppData = {
+          ...migrated,
+          clients: stampedClients,
+          admin_tasks: stampedAdminTasks,
+          appointments: stampedAppointments,
+          accounting_entries: stampedAccounting,
+          invoices: stampedInvoices,
+          documents: stampedDocuments,
+          assistants: stampedAssistants,
+        };
+
+        // Clear any pending local deletions so restored records are not re-deleted
+        const emptyDel = get_initial_deleted_ids();
+        deleted_ids_val_ref.current = emptyDel;
+        set_deleted_ids(emptyDel);
+
+        // Apply restored data locally & mark all restored records dirty for upload
+        mutation_version_ref.current += 1;
+        data_ref.current = restoredData;
+        set_data(restoredData);
+        dirty_records_ref.current = mergeDirtyRecordMaps(
+          dirty_records_ref.current,
+          dirtyByTable,
+        );
+        void persist_dirty_queue(dirty_records_ref.current);
+        set_dirty(true);
+        is_sync_paused_ref.current = false;
+        set_is_sync_paused(false);
+        set_sync_status((prev) => (prev === "syncing" ? "syncing" : "synced"));
+        set_last_sync_error(null);
+
+        try {
+          const db = await get_db();
+          const storage_key = get_app_data_key(currentUserId || null);
+          await db.put(DATA_STORE_NAME, restoredData, storage_key);
+          await db.put(DELETED_IDS_STORE_NAME, emptyDel, storage_key);
+        } catch (err) {
+          console.warn("IndexedDB persist during user backup restore:", err);
+        }
+
+        const unblockIdsList = Array.from(allRecordIds);
+        if (officeId && unblockIdsList.length > 0) {
+          try {
+            localStorage.setItem(
+              `pending_backup_unblock_${officeId}`,
+              JSON.stringify(unblockIdsList),
+            );
+          } catch {
+            // ignore
+          }
+        }
+
+        if (currentUserId && officeId) {
+          clearSyncCursor(currentUserId, officeId);
+        }
+
+        if (
+          !is_online_ref.current ||
+          !currentUserId ||
+          admin_viewing_user_id_ref.current
+        ) {
+          return { ok: true, syncedToCloud: false };
+        }
+
+        // Delete any post-backup sync_deletions tombstones in Supabase before syncing
+        await flushPendingBackupUnblockDeletions(officeId, unblockIdsList);
+
+        const syncOutcome = await raw_manual_sync({
+          mode: "bidirectional",
+          force: true,
+          reason: "رفع النسخة الاحتياطية المستعادة إلى السحابة وتصحيح السجلات المحذوفة",
+        });
+
+        const syncedToCloud = syncOutcome === "completed";
+        if (syncedToCloud && officeId) {
+          try {
+            localStorage.setItem(
+              `office_last_handled_restore_${currentUserId}_${officeId}`,
+              restoreNowIso,
+            );
+            const sb = get_service_supabase_client() || get_supabase_client();
+            if (sb) {
+              await Promise.race([
+                sb.from("audit_logs").insert([
+                  {
+                    office_id: officeId,
+                    user_id: currentUserId,
+                    user_name:
+                      user_ref.current?.user_metadata?.full_name ||
+                      user_ref.current?.email ||
+                      "المستخدم",
+                    action: "OFFICE_BACKUP_RESTORED",
+                    entity_type: "backup_restore",
+                    entity_id: `user_restore_${Date.now()}`,
+                    details: `استعادة نسخة احتياطية من حساب المستخدم ورفعها للسحابة (${unblockIdsList.length} سجل)`,
+                    created_at: restoreNowIso,
+                  },
+                ]),
+                new Promise((_, reject) =>
+                  setTimeout(() => reject(new Error("user_restore_marker_timeout")), 2000),
+                ),
+              ]);
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        return { ok: true, syncedToCloud };
+      } finally {
+        is_restoring_backup_ref.current = false;
+      }
+    },
+    [flushPendingBackupUnblockDeletions, persist_dirty_queue, raw_manual_sync],
+  );
+
   // Persist data to IndexedDB whenever it changes
   React.useEffect(() => {
     const save_to_db = async () => {
@@ -1822,7 +2243,13 @@ export const useSupabaseData = (
 
   // Auto-sync local changes to cloud via push-first incremental path (only changed records)
   React.useEffect(() => {
-    if (is_remote_origin_syncing_ref.current || is_data_loading) return;
+    if (
+      is_remote_origin_syncing_ref.current ||
+      is_restoring_backup_ref.current ||
+      is_data_loading
+    ) {
+      return;
+    }
     const has_deleted_ids = Object.values(deleted_ids).some(
       (arr) => arr.length > 0,
     );
@@ -1859,6 +2286,138 @@ export const useSupabaseData = (
     sync_status,
     raw_push_local_changes,
   ]);
+
+  // Recover automatically from transient sync errors once connectivity is restored
+  React.useEffect(() => {
+    const handleOnlineRestored = () => {
+      had_offline_gap_ref.current = true;
+      if (sync_status_val_ref.current === "error") {
+        set_sync_status("synced");
+      }
+      if (
+        !user?.id ||
+        is_sync_paused_ref.current ||
+        !is_auto_sync_enabled_ref.current ||
+        admin_viewing_user_id_ref.current ||
+        is_sync_running_ref.current()
+      ) {
+        return;
+      }
+      const hasPendingDeletes = Object.values(
+        deleted_ids_val_ref.current || {},
+      ).some((arr: any) => Array.isArray(arr) && arr.length > 0);
+      const hasPendingLocal =
+        is_dirty_val_ref.current ||
+        hasDirtyRecordsInMap(dirty_records_ref.current) ||
+        hasPendingDeletes ||
+        (data_ref.current?.documents || []).some(
+          (d) => d.local_state === "pending_upload",
+        );
+
+      if (hasPendingLocal) {
+        const officeId = effective_user_id_val_ref.current || user.id;
+        void (async () => {
+          if (officeId) {
+            await flushPendingBackupUnblockDeletions(officeId);
+          }
+          await raw_manual_sync({
+            mode: "bidirectional",
+            force: true,
+            reason: "مزامنة تلقائية للتغييرات المحلية بعد عودة الإنترنت",
+          });
+        })().catch((err) => console.warn("Reconnect sync handled:", err));
+      }
+    };
+
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "TRIGGER_BACKGROUND_SYNC") return;
+      if (
+        !is_online_ref.current ||
+        !user?.id ||
+        is_sync_paused_ref.current ||
+        admin_viewing_user_id_ref.current ||
+        is_sync_running_ref.current()
+      ) {
+        return;
+      }
+      void raw_manual_sync({
+        mode: "bidirectional",
+        force: true,
+        reason: "مزامنة خلفية تلقائية عند توفر الاتصال",
+      }).catch((err) => console.warn("Background sync message handled:", err));
+    };
+
+    const handleOfficeBackupRestored = async (event: Event) => {
+      const detail = (event as CustomEvent)?.detail || {};
+      const restoredOfficeIds: string[] = Array.isArray(detail.officeIds)
+        ? detail.officeIds
+        : [];
+      const currentOfficeId =
+        effective_user_id_val_ref.current || user?.id || "";
+      if (!user?.id || !currentOfficeId) return;
+      if (
+        restoredOfficeIds.length > 0 &&
+        !restoredOfficeIds.includes(currentOfficeId) &&
+        !restoredOfficeIds.includes(user.id)
+      ) {
+        return;
+      }
+      try {
+        if (detail.restoredAt) {
+          localStorage.setItem(
+            `office_last_handled_restore_${user.id}_${currentOfficeId}`,
+            String(detail.restoredAt),
+          );
+        }
+      } catch {
+        // ignore
+      }
+      const emptyDel = get_initial_deleted_ids();
+      deleted_ids_val_ref.current = emptyDel;
+      set_deleted_ids(emptyDel);
+      try {
+        const db = await get_db();
+        const storage_key = get_app_data_key(user.id);
+        await db.put(DELETED_IDS_STORE_NAME, emptyDel, storage_key);
+      } catch {
+        // ignore
+      }
+      clearSyncCursor(user.id, currentOfficeId);
+      setTimeout(() => {
+        if (!is_online_ref.current || is_sync_paused_ref.current) return;
+        void raw_fetch_and_refresh_ref.current?.({
+          forceFull: true,
+          immediate: true,
+          reason: "تحديث بيانات المكتب فور استعادة النسخة الاحتياطية",
+        }).catch((err) => console.warn("Office restore refresh handled:", err));
+      }, 150);
+    };
+
+    window.addEventListener("app:online_restored", handleOnlineRestored);
+    window.addEventListener(
+      "app:office_backup_restored",
+      handleOfficeBackupRestored as EventListener,
+    );
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener(
+        "message",
+        handleServiceWorkerMessage,
+      );
+    }
+    return () => {
+      window.removeEventListener("app:online_restored", handleOnlineRestored);
+      window.removeEventListener(
+        "app:office_backup_restored",
+        handleOfficeBackupRestored as EventListener,
+      );
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener(
+          "message",
+          handleServiceWorkerMessage,
+        );
+      }
+    };
+  }, [user?.id, raw_manual_sync]);
 
   const is_local_empty = React.useMemo(() => {
     return (
@@ -2995,6 +3554,51 @@ export const useSupabaseData = (
     ],
   );
 
+  const rollover_stages = React.useCallback(
+    (requestItems: RolloverStageRequestItem[], targetYear: number) => {
+      const ownerUserId = effective_user_id || user?.id || "";
+      const performedBy = user?.id || "";
+      const performedByName =
+        current_user_profile?.full_name || user?.email || "مدير النظام";
+
+      let result: any = { success: false, error: "فشل تنفيذ التدوير" };
+      set_full_data((prev) => {
+        const res = executeCaseRolloverInAppData({
+          data: prev,
+          items: requestItems,
+          targetYear,
+          permissions: current_user_permissions,
+          profile: current_user_profile,
+          effectiveUserId: effective_user_id,
+          userId: user?.id,
+        });
+        result = res;
+        if (res.success && res.nextData) {
+          if (res.dirtyRolloverIds && res.dirtyRolloverIds.length > 0) {
+            mark_dirty_records("stage_rollovers", res.dirtyRolloverIds);
+          }
+          if (res.dirtyStageIds && res.dirtyStageIds.length > 0) {
+            mark_dirty_records("stages", res.dirtyStageIds);
+          }
+          if (res.dirtySessionIds && res.dirtySessionIds.length > 0) {
+            mark_dirty_records("sessions", res.dirtySessionIds);
+          }
+          return res.nextData;
+        }
+        return prev;
+      });
+      return result;
+    },
+    [
+      set_full_data,
+      mark_dirty_records,
+      effective_user_id,
+      user?.id,
+      current_user_profile,
+      current_user_permissions,
+    ],
+  );
+
   return {
     ...filtered_data,
     admin_tasks: view_filtered_admin_tasks,
@@ -3002,6 +3606,8 @@ export const useSupabaseData = (
     assistant_view_mode,
     set_assistant_view_mode,
     visibility_state,
+    rollover_stages,
+    stage_rollovers: data.stage_rollovers || [],
     fetch_guarded_record: fetch_guarded_record_from_supabase,
     can_access_record: (
       table: "admin_tasks" | "sessions" | "clients" | "cases" | "stages",
@@ -3048,6 +3654,7 @@ export const useSupabaseData = (
     set_location_order: set_location_order,
     current_user_profile: current_user_profile,
     set_full_data: set_full_data,
+    restore_user_backup: restore_user_backup,
     fetch_and_refresh: fetch_and_refresh,
     triggered_alerts: triggered_alerts,
     dismiss_alert: (id: string) =>

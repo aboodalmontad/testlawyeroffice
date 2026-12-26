@@ -49,6 +49,9 @@ export interface Permissions {
 
   // Office Join Approval (موافقة مدير المكتب على انضمام المساعد وإضافته للمكتب)
   office_approved?: boolean;
+
+  // Case Rollover permission
+  can_rollover_cases?: boolean;
 }
 
 export const default_permissions: Permissions = {
@@ -178,6 +181,7 @@ export interface Session {
   case_status?: "active" | "closed" | "on_hold";
   case_subject?: string;
   client_id?: string;
+  case_year?: number | null;
 }
 
 export interface Stage {
@@ -185,6 +189,7 @@ export interface Stage {
   court: string;
   case_number: string;
   stage_year?: number | null;
+  base_year?: number | null;
   previous_stage_id?: string | null;
   first_session_date?: string;
   sessions: Session[];
@@ -194,6 +199,25 @@ export interface Stage {
   decision_notes?: string;
   updated_at?: string;
   user_id?: string;
+  case_id?: string;
+}
+
+export interface StageRolloverRecord {
+  id: string;
+  stage_id: string;
+  old_year: number;
+  new_year: number;
+  old_case_number?: string;
+  new_case_number?: string;
+  user_id?: string;
+  updated_at?: string;
+  rolled_over_at?: string;
+  affected_session_count?: number;
+  affected_session_ids?: string[];
+  performed_by?: string;
+  performed_by_name?: string;
+  notes?: string | null;
+  client_id?: string;
   case_id?: string;
 }
 
@@ -388,6 +412,7 @@ export interface AppData {
   voice_tasks: VoiceTask[];
   voice_task_recipients: VoiceTaskRecipient[];
   standalone_sessions?: Session[];
+  stage_rollovers?: StageRolloverRecord[];
 }
 
 export interface DeletedIds {
@@ -407,6 +432,7 @@ export interface DeletedIds {
   site_finances: string[];
   voice_tasks?: string[];
   voice_task_recipients?: string[];
+  stage_rollovers?: string[];
 }
 
 export interface SyncDeletion {
@@ -434,4 +460,5 @@ export const get_initial_deleted_ids = (): DeletedIds => ({
   site_finances: [],
   voice_tasks: [],
   voice_task_recipients: [],
+  stage_rollovers: [],
 });

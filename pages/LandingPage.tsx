@@ -41,11 +41,6 @@ import {
 } from "../utils/landingConfig";
 import Logo from "../components/Logo";
 import LegalDocumentModal from "../components/LegalDocumentModal";
-import {
-  buildDefaultLegalBundle,
-  fetchLegalDocuments,
-  LegalDocumentsBundle,
-} from "../utils/legalDocuments";
 
 interface LandingPageProps {
   on_open_login: () => void;
@@ -199,7 +194,7 @@ const STEPS = [
     number: "01",
     title: "إنشاء الحساب أو طلب الانضمام كمساعد",
     description:
-      "سجّل حساب المحامي برقم الجوال وفعّل الفترة التجريبية (45 يوماً)، أو سجّل كمساعد بإدخال رقم المحامي الرئيسي للربط بمكتبه.",
+      "سجّل حساب المحامي برقم الجوال وفعّل الفترة التجريبية (لمدة شهرين / 60 يوماً)، أو سجّل كمساعد بإدخال رقم المحامي الرئيسي للربط بمكتبه.",
   },
   {
     number: "02",
@@ -244,7 +239,7 @@ const FAQS = [
   },
   {
     q: "هل يمكن تجربة التطبيق مجاناً وكيف يتم التواصل للاشتراك؟",
-    a: "نعم، عند إنشاء حساب جديد وطلب رمز التفعيل لأول مرة من الإدارة عبر واتساب وإدخاله، يتفعّل حسابك تلقائياً بفترة تجريبية مجانية لمدة 45 يوماً. وللاستفسار عن الباقات أو تجديد الاشتراك والدعم الفني يمكنك التواصل مباشرة عبر زر واتساب.",
+    a: "نعم، عند إنشاء حساب جديد وطلب رمز التفعيل لأول مرة من الإدارة عبر واتساب وإدخاله، يتفعّل حسابك تلقائياً بفترة تجريبية مجانية لمدة شهرين (60 يوماً). وللاستفسار عن الباقات أو تجديد الاشتراك والدعم الفني يمكنك التواصل مباشرة عبر زر واتساب.",
   },
 ];
 
@@ -265,9 +260,6 @@ const LandingPage: React.FC<LandingPageProps> = ({
   const [legalModal, setLegalModal] = React.useState<"privacy" | "terms" | null>(
     null,
   );
-  const [legalBundle, setLegalBundle] = React.useState<LegalDocumentsBundle>(
-    () => buildDefaultLegalBundle(),
-  );
 
   React.useEffect(() => {
     let mounted = true;
@@ -276,10 +268,6 @@ const LandingPage: React.FC<LandingPageProps> = ({
       setPackages(cfg.packages);
       setContact(cfg.contact);
       setScreenshots(cfg.screenshots || []);
-    });
-    fetchLegalDocuments().then((bundle) => {
-      if (!mounted) return;
-      setLegalBundle(bundle);
     });
     return () => {
       mounted = false;
@@ -523,7 +511,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 </div>
 
                 <div className="pt-4 border-t border-white/15 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-slate-300">
-                  <span>تجربة مجانية 45 يوماً</span>
+                  <span>تجربة مجانية لمدة شهرين (60 يوماً)</span>
                   <span className="text-[#C69C43]">·</span>
                   <span>مزامنة الأرشيف مع الحاسوب</span>
                   <span className="text-[#C69C43]">·</span>
@@ -854,7 +842,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 ابدأ بالتجربة المجانية واختر الباقة المناسبة لمكتبك
               </h2>
               <p className="text-slate-600 mt-3 text-base leading-relaxed">
-                التجربة المجانية لمدة 45 يوماً مفعلة فعلياً عند تفعيل الحساب الجديد، وللاستفسار عن تفاصيل الباقات وتجديد الاشتراك يمكنك التواصل المباشر مع الإدارة.
+                التجربة المجانية لمدة شهرين (60 يوماً) مفعلة فعلياً عند تفعيل الحساب الجديد، وللاستفسار عن تفاصيل الباقات وتجديد الاشتراك يمكنك التواصل المباشر مع الإدارة.
               </p>
             </div>
 
@@ -1027,7 +1015,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
               ابدأ بتنظيم مكتبك القانوني اليوم
             </h2>
             <p className="text-base sm:text-lg text-slate-200 max-w-2xl mx-auto leading-relaxed">
-              أنشئ حسابك الآن وفعّل التجربة المجانية لمدة 45 يوماً لإدارة موكليك وقضاياك وأرشيف جهازك وفريق مكتبك من مكان واحد.
+              أنشئ حسابك الآن وفعّل التجربة المجانية لمدة شهرين (60 يوماً) لإدارة موكليك وقضاياك وأرشيف جهازك وفريق مكتبك من مكان واحد.
             </p>
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3 sm:gap-4 pt-2">
               <button
@@ -1164,31 +1152,27 @@ const LandingPage: React.FC<LandingPageProps> = ({
                 )}
               </div>
               <div className="pt-2 flex items-center gap-4 text-xs text-slate-400">
-                {legalBundle.settings.privacy.is_enabled && legalBundle.activePublished.privacy && (
-                  <button
-                    type="button"
-                    onClick={() => setLegalModal("privacy")}
-                    className="hover:text-white underline underline-offset-4"
-                  >
-                    سياسة الخصوصية
-                  </button>
-                )}
-                {legalBundle.settings.terms.is_enabled && legalBundle.activePublished.terms && (
-                  <button
-                    type="button"
-                    onClick={() => setLegalModal("terms")}
-                    className="hover:text-white underline underline-offset-4"
-                  >
-                    شروط الاستخدام
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setLegalModal("privacy")}
+                  className="hover:text-white underline underline-offset-4"
+                >
+                  سياسة الخصوصية وحماية البيانات
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegalModal("terms")}
+                  className="hover:text-white underline underline-offset-4"
+                >
+                  شروط الاستخدام وإخلاء المسؤولية
+                </button>
               </div>
             </div>
           </div>
 
           <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <span>
-              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 22-12-2026)
+              جميع الحقوق محفوظة © {new Date().getFullYear()} مكتب المحامي · شركة الحلول التقنية (الإصدار 26-12-2026)
             </span>
             <span>نظام العمل المحلي أولاً والأرشفة الآمنة</span>
           </div>
@@ -1211,17 +1195,12 @@ const LandingPage: React.FC<LandingPageProps> = ({
       </button>
 
       {/* Live Legal Policy Modal */}
-      <LegalDocumentModal
-        isOpen={Boolean(legalModal)}
-        onClose={() => setLegalModal(null)}
-        document={
-          legalModal === "privacy"
-            ? legalBundle.activePublished.privacy
-            : legalModal === "terms"
-              ? legalBundle.activePublished.terms
-              : null
-        }
-      />
+      {legalModal && (
+        <LegalDocumentModal
+          docType={legalModal === "privacy" ? "privacy_policy" : "terms_of_use"}
+          onClose={() => setLegalModal(null)}
+        />
+      )}
     </div>
   );
 };

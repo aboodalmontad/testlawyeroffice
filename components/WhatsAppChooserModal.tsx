@@ -1,19 +1,28 @@
 import * as React from "react";
-import { MessageSquare, Smartphone, Building2, Laptop, Check, X } from "lucide-react";
+import { MessageSquare, Smartphone, Building2, Laptop, Check, X, WifiOff, Clock } from "lucide-react";
+import { useOnlineStatus } from "../hooks/useOnlineStatus";
+import { enqueueOfflineAction } from "../utils/offlineActionQueue";
 
 interface WhatsAppChooserModalProps {
   text: string;
   phone?: string;
   onClose: () => void;
+  userId?: string;
+  isOnline?: boolean;
 }
 
 export const WhatsAppChooserModal: React.FC<WhatsAppChooserModalProps> = ({
   text,
   phone,
   onClose,
+  userId,
+  isOnline: isOnlineProp,
 }) => {
+  const hookOnline = useOnlineStatus();
+  const isOnline = isOnlineProp !== undefined ? isOnlineProp : hookOnline;
   const [selectedVersion, setSelectedVersion] = React.useState<"app" | "business" | "web">("app");
   const [rememberChoice, setRememberChoice] = React.useState<boolean>(false);
+  const [queuedNotice, setQueuedNotice] = React.useState<boolean>(false);
 
   // Auto-detect if user has a default preference saved
   React.useEffect(() => {
@@ -26,7 +35,21 @@ export const WhatsAppChooserModal: React.FC<WhatsAppChooserModalProps> = ({
     }
   }, []);
 
+  const handleQueueForLater = () => {
+    enqueueOfflineAction({
+      userId: userId || "local",
+      type: "whatsapp_share",
+      label: phone ? `رسالة واتساب إلى ${phone}` : "رسالة واتساب مجدولة",
+      payload: { text, phone: phone || "", version: selectedVersion },
+    });
+    setQueuedNotice(true);
+    setTimeout(() => onClose(), 1100);
+  };
+
   const handleSend = () => {
+    if (!isOnline) {
+      return;
+    }
     const cleanText = encodeURIComponent(text);
     const cleanPhone = phone ? phone.replace(/\D/g, "") : "";
 
@@ -121,6 +144,23 @@ export const WhatsAppChooserModal: React.FC<WhatsAppChooserModalProps> = ({
 
         {/* Content */}
         <div className="p-6 space-y-4">
+          {!isOnline && (
+            <div className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs leading-relaxed">
+              <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <div>
+                <p className="font-bold">الإرسال عبر واتساب يتطلب اتصالاً بالإنترنت</p>
+                <p className="mt-0.5">
+                  لم يتم إرسال الرسالة. يمكنك حفظها في قائمة الانتظار ليتم تذكيرك بإرسالها فور عودة الإنترنت.
+                </p>
+              </div>
+            </div>
+          )}
+          {queuedNotice && (
+            <div className="flex items-center gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-bold">
+              <Clock className="w-4 h-4 shrink-0 text-emerald-600" />
+              <span>تم حفظ الرسالة في قائمة الانتظار (لم تُرسل بعد).</span>
+            </div>
+          )}
           <p className="text-xs text-slate-500 leading-relaxed">
             يرجى اختيار الطريقة المفضلة لإرسال التقرير أو المهمة عبر الواتساب على هذا الجهاز:
           </p>
@@ -225,13 +265,24 @@ export const WhatsAppChooserModal: React.FC<WhatsAppChooserModalProps> = ({
         </div>
 
         {/* Footer Buttons */}
-        <div className="bg-slate-50 px-6 py-4 flex flex-row-reverse gap-3 border-t border-slate-100">
-          <button
-            onClick={handleSend}
-            className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-sm rounded-xl shadow-md shadow-emerald-600/10 transition-colors flex items-center justify-center gap-2"
-          >
-            <span>إرسال ومتابعة</span>
-          </button>
+        <div className="bg-slate-50 px-6 py-4 flex flex-row-reverse flex-wrap gap-3 border-t border-slate-100">
+          {isOnline ? (
+            <button
+              onClick={handleSend}
+              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-sm rounded-xl shadow-md shadow-emerald-600/10 transition-colors flex items-center justify-center gap-2"
+            >
+              <span>إرسال ومتابعة</span>
+            </button>
+          ) : (
+            <button
+              onClick={handleQueueForLater}
+              disabled={queuedNotice}
+              className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold text-sm rounded-xl shadow-md shadow-amber-600/10 transition-colors flex items-center justify-center gap-2"
+            >
+              <Clock className="w-4 h-4" />
+              <span>حفظ في قائمة الانتظار للإرسال عند عودة الإنترنت</span>
+            </button>
+          )}
           <button
             onClick={onClose}
             className="px-4 py-2.5 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:bg-slate-100 font-bold text-sm rounded-xl transition-colors"

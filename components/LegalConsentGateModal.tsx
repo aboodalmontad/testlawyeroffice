@@ -1,211 +1,237 @@
 import * as React from "react";
-import { ShieldCheckIcon, DocumentTextIcon, PowerIcon, ArrowPathIcon } from "./icons";
-import LegalDocumentModal from "./LegalDocumentModal";
+import { ShieldCheck, FileText, LogOut, AlertCircle, Check } from "lucide-react";
 import {
-  formatLegalDate,
-  LEGAL_DOC_LABELS,
-  LegalDocType,
-  LegalDocumentVersion,
-  PendingLegalConsentItem,
+  formatLegalDateShort,
+  getPendingRequiredConsents,
+  LEGAL_DOC_META,
+  LegalDocumentRecord,
+  recordBatchUserConsents,
 } from "../utils/legalDocuments";
+import LegalDocumentModal from "./LegalDocumentModal";
 
 interface LegalConsentGateModalProps {
-  pendingItems: PendingLegalConsentItem[];
-  onAccept: (items: Array<{ doc_type: LegalDocType; version_number: string }>) => Promise<void>;
+  userId: string;
+  userRole?: string | null;
+  userName?: string | null;
+  userMobile?: string | null;
   onLogout: () => void;
 }
 
+/**
+ * Mandatory blocking gate shown to authenticated non-admin users whenever
+ * a new published & active version of Privacy Policy or Terms of Use has not
+ * yet been accepted by the user.
+ */
 const LegalConsentGateModal: React.FC<LegalConsentGateModalProps> = ({
-  pendingItems,
-  onAccept,
+  userId,
+  userRole,
+  userName,
+  userMobile,
   onLogout,
 }) => {
-  const [checkedMap, setCheckedMap] = React.useState<Record<string, boolean>>({});
-  const [readingDoc, setReadingDoc] = React.useState<LegalDocumentVersion | null>(null);
-  const [submitting, setSubmitting] = React.useState(false);
+  const [pendingDocs, setPendingDocs] = React.useState<LegalDocumentRecord[]>(
+    [],
+  );
+  const [checkedIds, setCheckedIds] = React.useState<Record<string, boolean>>(
+    {},
+  );
+  const [readingDoc, setReadingDoc] =
+    React.useState<LegalDocumentRecord | null>(null);
+  const [isChecking, setIsChecking] = React.useState(true);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
-  // Reset checkboxes to UNCHECKED whenever the required document versions change
   React.useEffect(() => {
-    setCheckedMap({});
+    if (!userId || userRole === "admin") {
+      setPendingDocs([]);
+      setIsChecking(false);
+      return;
+    }
+
+    let mounted = true;
+    setIsChecking(true);
+
+    getPendingRequiredConsents(userId)
+      .then(({ pending }) => {
+        if (!mounted) return;
+        setPendingDocs(pending);
+        setCheckedIds({});
+      })
+      .catch((err) => {
+        console.warn("Could not check pending legal consents:", err);
+      })
+      .finally(() => {
+        if (mounted) setIsChecking(false);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [userId, userRole]);
+
+  if (isChecking || pendingDocs.length === 0) {
+    return null;
+  }
+
+  const allChecked = pendingDocs.every((d) => Boolean(checkedIds[d.id]));
+
+  const handleAccept = async () => {
+    if (!allChecked || isSubmitting) return;
     setError(null);
-  }, [pendingItems.map((i) => `${i.doc_type}:${i.document.version_number}`).join("|")]);
-
-  if (!pendingItems || pendingItems.length === 0) return null;
-
-  const allChecked = pendingItems.every((item) => {
-    const key = `${item.doc_type}:${item.document.version_number}`;
-    return Boolean(checkedMap[key]);
-  });
-
-  const handleConfirm = async () => {
-    if (!allChecked || submitting) return;
-    setSubmitting(true);
-    setError(null);
+    setIsSubmitting(true);
     try {
-      await onAccept(
-        pendingItems.map((item) => ({
-          doc_type: item.doc_type,
-          version_number: item.document.version_number,
-        })),
-      );
+      await recordBatchUserConsents(userId, pendingDocs, {
+        userName: userName || undefined,
+        userMobile: userMobile || undefined,
+        userRole: userRole || "user",
+      });
+      setPendingDocs([]);
     } catch (err: any) {
-      setError(
-        err?.message || "تعذر تسجيل موافقتك حالياً. يرجى التحقق من اتصال الإنترنت والمحاولة مجدداً.",
-      );
+      setError(err?.message || "تعذر حفظ موافقتك. يرجى المحاولة مجدداً.");
     } finally {
-      setSubmitting(false);
+      setIsSubmitting(false);
     }
   };
 
   return (
     <>
       <div
-        className="fixed inset-0 z-[90] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
+        className="fixed inset-0 z-[110] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
         dir="rtl"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="legal-consent-gate-title"
       >
         <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200 max-h-[92vh] flex flex-col">
-          <div className="px-5 sm:px-6 py-5 bg-slate-900 text-white">
+          {/* Header */}
+          <div className="px-6 py-5 bg-[#0B192C] text-white border-b-2 border-[#C69C43]">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-400/20 border border-amber-400/30 flex items-center justify-center shrink-0">
-                <ShieldCheckIcon className="w-6 h-6 text-amber-300" />
+              <div className="w-11 h-11 rounded-xl bg-white/10 text-[#DFB968] flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-6 h-6" />
               </div>
               <div>
-                <h2
-                  id="legal-consent-gate-title"
-                  className="text-lg font-bold leading-snug"
-                >
-                  تحديث الوثائق القانونية للمنصة
+                <h2 className="font-display text-lg sm:text-xl font-extrabold">
+                  تحديث السياسات والاتفاقيات القانونية
                 </h2>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  يرجى الاطلاع والموافقة على الإصدار المحدث للمتابعة في استخدام التطبيق
+                <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
+                  يرجى الاطلاع والموافقة على الإصدار المعتمد للمتابعة في استخدام التطبيق.
                 </p>
               </div>
             </div>
           </div>
 
-          <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
+          {/* Body */}
+          <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1">
             <p className="text-sm text-slate-600 leading-relaxed">
-              تم نشر إصدار جديد من الوثائق القانونية التالية. لا يُعد تسجيل الدخول أو عرض الوثيقة موافقة تلقائية؛ يرجى قراءة كل وثيقة وتأكيد موافقتك الصريحة أدناه.
+              قامت إدارة منصة <strong>مكتب المحامي</strong> بنشر إصدار محدّث من الوثائق القانونية أدناه. لا يمكن المتابعة في استخدام خدمات التطبيق إلا بعد قراءتها والموافقة الصريحة عليها.
             </p>
 
-            <div className="space-y-3">
-              {pendingItems.map((item) => {
-                const key = `${item.doc_type}:${item.document.version_number}`;
-                const checked = Boolean(checkedMap[key]);
-                const label = item.document.title || LEGAL_DOC_LABELS[item.doc_type];
+            {error && (
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
 
+            <div className="space-y-3">
+              {pendingDocs.map((doc) => {
+                const meta = LEGAL_DOC_META[doc.doc_type];
+                const isChecked = Boolean(checkedIds[doc.id]);
                 return (
                   <div
-                    key={key}
+                    key={doc.id}
                     className={`rounded-xl border p-4 transition-colors ${
-                      checked
-                        ? "border-blue-300 bg-blue-50/60"
-                        : "border-slate-200 bg-slate-50/70"
+                      isChecked
+                        ? "border-emerald-300 bg-emerald-50/40"
+                        : "border-slate-200 bg-slate-50/60"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3 mb-2.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {item.doc_type === "privacy" ? (
-                          <ShieldCheckIcon className="w-5 h-5 text-blue-600 shrink-0" />
-                        ) : (
-                          <DocumentTextIcon className="w-5 h-5 text-indigo-600 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-slate-900 truncate">
-                            {label}
+                    <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <FileText className="w-4 h-4 text-[#9E7B2F] shrink-0" />
+                          <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+                            {doc.title}
                           </h3>
-                          <p className="text-[11px] text-slate-500">
-                            الإصدار {item.document.version_number} ·{" "}
-                            {formatLegalDate(
-                              item.document.published_at || item.document.updated_at,
-                            )}
-                          </p>
                         </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          الإصدار <strong className="text-slate-700">{doc.version}</strong> · آخر تحديث:{" "}
+                          {formatLegalDateShort(doc.published_at || doc.updated_at)}
+                        </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setReadingDoc(item.document)}
-                        className="px-3 py-1.5 text-xs font-bold text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded-lg shrink-0 transition-colors"
+                        onClick={() => setReadingDoc(doc)}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-[#0B192C] text-[#0B192C] text-xs font-bold transition-colors whitespace-nowrap"
                       >
-                        قراءة النص
+                        قراءة الوثيقة كاملة
                       </button>
                     </div>
 
-                    {item.document.summary && (
-                      <p className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2 mb-3">
-                        <span className="font-bold text-slate-700">ملخص التحديث: </span>
-                        {item.document.summary}
+                    {doc.summary_of_changes && (
+                      <p className="text-xs text-slate-600 mb-3 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                        <strong className="text-slate-800">أبرز التحديثات: </strong>
+                        {doc.summary_of_changes}
                       </p>
                     )}
 
                     <label className="flex items-start gap-2.5 cursor-pointer select-none">
                       <input
                         type="checkbox"
-                        checked={checked}
+                        checked={isChecked}
                         onChange={(e) =>
-                          setCheckedMap((prev) => ({
+                          setCheckedIds((prev) => ({
                             ...prev,
-                            [key]: e.target.checked,
+                            [doc.id]: e.target.checked,
                           }))
                         }
-                        className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0"
+                        className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                       />
-                      <span className="text-xs sm:text-sm font-semibold text-slate-800">
-                        {item.doc_type === "privacy"
-                          ? `أوافق على سياسة الخصوصية وحماية البيانات (الإصدار ${item.document.version_number}).`
-                          : `أوافق على شروط الاستخدام وإخلاء المسؤولية القانونية (الإصدار ${item.document.version_number}).`}
+                      <span className="text-sm font-semibold text-slate-800 leading-snug">
+                        {meta.checkboxLabel}
                       </span>
                     </label>
                   </div>
                 );
               })}
             </div>
-
-            {error && (
-              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs sm:text-sm text-red-700">
-                {error}
-              </div>
-            )}
           </div>
 
-          <div className="px-5 sm:px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+          {/* Footer */}
+          <div className="px-5 sm:px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
             <button
               type="button"
               onClick={onLogout}
-              disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-red-600 hover:bg-red-50 rounded-lg border border-red-200 transition-colors disabled:opacity-50"
+              disabled={isSubmitting}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-sm font-bold transition-colors"
             >
-              <PowerIcon className="w-4 h-4" />
-              تسجيل الخروج
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
             </button>
+
             <button
               type="button"
-              onClick={handleConfirm}
-              disabled={!allChecked || submitting}
-              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              onClick={handleAccept}
+              disabled={!allChecked || isSubmitting}
+              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-[#0B192C] hover:bg-[#132642] text-white text-sm font-bold transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              {submitting ? (
-                <>
-                  <ArrowPathIcon className="w-4 h-4 animate-spin" />
-                  جاري تسجيل الموافقة...
-                </>
+              {isSubmitting ? (
+                <span>جاري تسجيل الموافقة...</span>
               ) : (
-                "أوافق وأتابع إلى التطبيق"
+                <>
+                  <Check className="w-4 h-4 text-[#DFB968]" />
+                  <span>الموافقة والمتابعة</span>
+                </>
               )}
             </button>
           </div>
         </div>
       </div>
 
-      <LegalDocumentModal
-        isOpen={Boolean(readingDoc)}
-        onClose={() => setReadingDoc(null)}
-        document={readingDoc}
-      />
+      {readingDoc && (
+        <LegalDocumentModal
+          docType={readingDoc.doc_type}
+          document={readingDoc}
+          onClose={() => setReadingDoc(null)}
+        />
+      )}
     </>
   );
 };

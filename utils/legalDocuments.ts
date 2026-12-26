@@ -1,402 +1,183 @@
-import { get_service_supabase_client, get_supabase_client } from "../supabaseClient";
-import { Profile } from "../types";
+import { logActivity } from "./auditLogger";
+import {
+  DEFAULT_PRIVACY_POLICY_CONTENT,
+  DEFAULT_PRIVACY_POLICY_SUMMARY,
+  DEFAULT_PRIVACY_POLICY_TITLE,
+  DEFAULT_PRIVACY_POLICY_VERSION,
+  DEFAULT_TERMS_OF_USE_CONTENT,
+  DEFAULT_TERMS_OF_USE_SUMMARY,
+  DEFAULT_TERMS_OF_USE_TITLE,
+  DEFAULT_TERMS_OF_USE_VERSION,
+} from "./defaultLegalContent";
 
-export type LegalDocType = "privacy" | "terms";
-export type LegalVersionStatus = "draft" | "published" | "archived";
-export type LegalConsentSource = "signup" | "login_gate" | "reconsent" | "settings";
+export type LegalDocType = "privacy_policy" | "terms_of_use";
+export type LegalDocStatus = "draft" | "published" | "archived";
 
-export interface LegalDocumentVersion {
+export interface LegalDocumentRecord {
   id: string;
   doc_type: LegalDocType;
-  version_number: string;
+  version: string;
   title: string;
   content: string;
-  summary: string;
-  status: LegalVersionStatus;
+  summary_of_changes: string;
+  status: LegalDocStatus;
   is_active: boolean;
-  created_at: string;
-  created_by: string;
-  created_by_name: string;
-  updated_at: string;
   published_at: string | null;
-  published_by: string | null;
-  published_by_name: string;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
-export interface LegalDocumentSettings {
-  doc_type: LegalDocType;
-  title: string;
-  is_enabled: boolean;
-  active_version: string | null;
-  last_updated_at: string;
-  updated_by?: string | null;
-}
-
-export interface UserLegalConsent {
+export interface LegalConsentRecord {
   id: string;
   user_id: string;
-  user_name: string;
   doc_type: LegalDocType;
-  version_number: string;
+  document_id: string;
+  version: string;
   status: "accepted";
-  source: LegalConsentSource | string;
-  consented_at: string;
+  accepted_at: string;
+  user_agent: string | null;
+  user_name?: string;
+  user_mobile?: string;
+  user_role?: string;
 }
 
-export interface LegalDocumentsBundle {
-  settings: Record<LegalDocType, LegalDocumentSettings>;
-  versions: Record<LegalDocType, LegalDocumentVersion[]>;
-  activePublished: Record<LegalDocType, LegalDocumentVersion | null>;
-  loadedFromServer: boolean;
-  storageMode: "dedicated_tables" | "system_settings_fallback" | "default";
+export interface LegalConsentWithProfile extends LegalConsentRecord {
+  user_name: string;
+  user_mobile: string;
+  user_role: string;
 }
 
-export interface PendingLegalConsentItem {
-  doc_type: LegalDocType;
-  document: LegalDocumentVersion;
+export interface ActiveLegalDocumentsBundle {
+  privacy_policy: LegalDocumentRecord | null;
+  terms_of_use: LegalDocumentRecord | null;
+  migrationMissing: boolean;
+  error?: string;
 }
 
-export const LEGAL_POLICY_AUDIT_ENTITY = "legal_policy";
-export const LEGAL_CONSENT_AUDIT_ENTITY = "legal_consent";
-export const LEGAL_CONSENT_AUDIT_ACTION = "LEGAL_CONSENT_ACCEPTED";
-
-const SETTINGS_KEY_PRIVACY_VERSIONS = "legal_doc_privacy_versions";
-const SETTINGS_KEY_TERMS_VERSIONS = "legal_doc_terms_versions";
-const SETTINGS_KEY_DOC_SETTINGS = "legal_doc_settings";
-
-const LOCAL_DOCS_CACHE_KEY = "lawyerAppLegalDocsCache_v1";
-const LOCAL_CONSENTS_CACHE_PREFIX = "lawyerAppLegalConsentsCache_v1_";
-
-export const LEGAL_DOC_LABELS: Record<LegalDocType, string> = {
-  privacy: "سياسة الخصوصية وحماية البيانات",
-  terms: "شروط الاستخدام وإخلاء المسؤولية القانونية",
+export const LEGAL_DOC_META: Record<
+  LegalDocType,
+  {
+    label: string;
+    shortLabel: string;
+    defaultTitle: string;
+    checkboxLabel: string;
+    description: string;
+  }
+> = {
+  privacy_policy: {
+    label: "سياسة الخصوصية وحماية البيانات",
+    shortLabel: "سياسة الخصوصية",
+    defaultTitle: "سياسة الخصوصية وحماية البيانات",
+    checkboxLabel: "أوافق على سياسة الخصوصية وحماية البيانات.",
+    description:
+      "توضح كيف يتم حفظ ومعالجة بيانات المكاتب والموكلين والقضايا وحمايتها ومزامنتها.",
+  },
+  terms_of_use: {
+    label: "شروط الاستخدام وإخلاء المسؤولية القانونية",
+    shortLabel: "شروط الاستخدام",
+    defaultTitle: "شروط الاستخدام وإخلاء المسؤولية القانونية",
+    checkboxLabel: "أوافق على شروط الاستخدام وإخلاء المسؤولية القانونية.",
+    description:
+      "تنظم حقوق والتزامات مستخدمي المنصة، وصلاحيات المكاتب، وإخلاء المسؤولية القانونية.",
+  },
 };
 
-export const DEFAULT_PRIVACY_POLICY_CONTENT = `## 1. مقدمة والتزامنا بالخصوصية
-يحترم تطبيق **مكتب المحامي** خصوصية بيانات المحامين ومساعدي المكاتب والموكلين، ويلتزم بحمايتها وعدم مشاركتها أو بيعها لأي طرف ثالث خارج نطاق تشغيل الخدمة ومزامنتها للمكتب نفسه.
+export const LEGAL_DOC_TYPES: LegalDocType[] = [
+  "privacy_policy",
+  "terms_of_use",
+];
 
-## 2. البيانات التي يحفظها التطبيق
-يخزّن التطبيق البيانات التشغيلية التي يُدخلها المستخدم داخل مكتبه، وتشمل:
-- بيانات الموكلين والقضايا والمراحل القضائية والجلسات والمواعيد.
-- المهام الإدارية والمحاسبة المالية والفواتير وقوائم المساعدين.
-- الوثائق والمرفقات المرتبطة بالقضايا.
-- بيانات الحساب الأساسية (الاسم الكامل، رقم الجوال، الدور والصلاحيات) وسجل النشاطات وموافقات السياسات القانونية.
+const LEGAL_DOCS_STORAGE_KEY = "lawyer_office_legal_documents_v1";
+const LEGAL_CONSENTS_STORAGE_KEY = "lawyer_office_legal_consents_v1";
+const BUILTIN_PUBLISHED_AT = "2026-12-25T00:00:00.000Z";
 
-## 3. آلية الحفظ المحلي والمزامنة السحابية
-- يعمل التطبيق وفق منهجية «العمل المحلي أولاً» باستخدام التخزين المحلي الآمن داخل المتصفح (IndexedDB) لتمكينك من العمل حتى عند انقطاع الإنترنت.
-- عند توفر الاتصال بالإنترنت، تُزامن البيانات سحابياً عبر قاعدة بيانات مشفرة لربط أجهزة المكتب الواحد والمستخدمين المخولين فقط.
-- تبقى الوثائق المحلية محفوظة على الجهاز ولا تُحذف تلقائياً، ولا يُحذف أي سجل أو وثيقة محلياً إلا بطلب حذف يدوي من مستخدم مخول بذلك.
-- تُحفظ نسخ الوثائق في التخزين السحابي لمدة 30 يوماً، أو تُزال النسخة السحابية فور تأكيد تسليمها إلى جميع مستخدمي المكتب المخولين، مع بقاء النسخ المحلية محفوظة لدى المستخدمين.
-
-## 4. مزامنة الأرشيف المحلي
-تعمل ميزة «مزامنة الأرشيف المحلي» حصراً بين نسخة التطبيق على جهازك والمجلد الذي تحدده بنفسك على الحاسوب، ولا تُرسل محتويات ذلك المجلد إلى أي جهة خارجية.
-
-## 5. عزل بيانات المكاتب والصلاحيات
-- تُعزل بيانات كل مكتب قانوني عن المكاتب الأخرى بشكل كامل.
-- يخضع دخول المساعدين لموافقة إدارة المنصة ثم قبول المحامي المدير وتحديد صلاحياتهم الدقيقة.
-- لا يطّلع أي مستخدم على سجلات موافقات المستخدمين الآخرين باستثناء إدارة المنصة المخولة.
-
-## 6. حقوق المستخدم وتحديث السياسة
-يحق للمستخدم الاطلاع على بيانات حسابه وطلب تصحيحها أو تحديثها، والاطلاع على سجل موافقاته القانونية وتصدير نسخة احتياطية من بيانات مكتبه في أي وقت. وعند إصدار نسخة محدثة من هذه السياسة، يُطلب من المستخدم الاطلاع عليها والموافقة الصريحة قبل متابعة استخدام الخدمات.`;
-
-export const DEFAULT_TERMS_OF_USE_CONTENT = `## 1. قبول الشروط
-باستخدامك لتطبيق **مكتب المحامي** أو إنشاء حساب جديد فيه، فإنك تقر باطلاعك الكامل وموافقتك الصريحة على هذه الشروط وإخلاء المسؤولية القانونية، ولا يُعتد بمجرد التصفح أو تسجيل الدخول كموافقة على أي إصدار جديد دون تأكيد صريح.
-
-## 2. الحسابات والتفعيل والاشتراك
-- يتيح التسجيل الجديد فترة تجريبية مجانية وفق الشروط المعتمدة من إدارة المنصة تبدأ بعد تفعيل الحساب عبر رمز التفعيل الرسمي.
-- يستلزم استمرار الوصول إلى الخدمات بعد انتهاء الفترة التجريبية تجديد الاشتراك بالتنسيق مع إدارة المنصة.
-- يلتزم المستخدم بتقديم بيانات صحيحة والحفاظ على سرية كلمة المرور وبيانات الدخول.
-
-## 3. مسؤولية المحامي المدير وإدارة الفريق
-- يتحمل المحامي المدير كامل المسؤولية عن قبول أو إيقاف حسابات المساعدين المرتبطين بمكتبه، وتحديد صلاحياتهم وإلغائها عند الحاجة.
-- يتحمل المستخدم مسؤولية صحة ودقة البيانات القانونية والمالية والمواعيد والجلسات المُدخلة في التطبيق، ومسؤولية الاحتفاظ بنسخ احتياطية دورية من بيانات مكتبه.
-
-## 4. الاستخدام المسموح به والقيود
-- يُحظر استخدام المنصة لأي غرض غير مشروع أو محاولة الوصول غير المصرح به إلى بيانات مكاتب أو مستخدمين آخرين.
-- يُحظر على المستخدمين العاديين تعديل أو التلاعب بالسياسات العامة أو سجلات الموافقات القانونية.
-
-## 5. إخلاء المسؤولية القانونية
-- يقدم تطبيق **مكتب المحامي** أداة تقنية لتنظيم أعمال المكتب القانوني والمواعيد والأرشفة، ولا يُعد بديلاً عن التقدير المهني للمحامي أو التحقق الرسمي من سجلات المحاكم والمدد القانونية للطعون والإجراءات.
-- لا تتحمل إدارة المنصة أي مسؤولية عن أضرار ناتجة عن إدخال بيانات خاطئة، أو إهمال مراجعة المواعيد والتنبيهات، أو منح صلاحيات غير مناسبة للمساعدين، أو انقطاع خدمات الإنترنت والأجهزة الخاصة بالمستخدم.
-
-## 6. تحديث الشروط والإصدارات
-تحتفظ إدارة المنصة بحق تحديث هذه الشروط عند الحاجة مع الاحتفاظ الكامل بجميع الإصدارات السابقة وسجل الموافقات المرتبط بكل إصدار. وعند نشر إصدار جديد، سيُطلب من المستخدمين الموافقة عليه قبل الاستمرار في استخدام التطبيق.`;
-
-export function buildDefaultLegalBundle(): LegalDocumentsBundle {
-  const defaultDate = "2026-12-22T00:00:00.000Z";
-  const privacyV1: LegalDocumentVersion = {
-    id: "privacy-v1.0",
-    doc_type: "privacy",
-    version_number: "1.0",
-    title: LEGAL_DOC_LABELS.privacy,
-    content: DEFAULT_PRIVACY_POLICY_CONTENT,
-    summary: "الإصدار الأساسي لسياسة الخصوصية وحماية البيانات.",
-    status: "published",
-    is_active: true,
-    created_at: defaultDate,
-    created_by: "system",
-    created_by_name: "إدارة المنصة",
-    updated_at: defaultDate,
-    published_at: defaultDate,
-    published_by: "system",
-    published_by_name: "إدارة المنصة",
-  };
-  const termsV1: LegalDocumentVersion = {
-    id: "terms-v1.0",
-    doc_type: "terms",
-    version_number: "1.0",
-    title: LEGAL_DOC_LABELS.terms,
-    content: DEFAULT_TERMS_OF_USE_CONTENT,
-    summary: "الإصدار الأساسي لشروط الاستخدام وإخلاء المسؤولية القانونية.",
-    status: "published",
-    is_active: true,
-    created_at: defaultDate,
-    created_by: "system",
-    created_by_name: "إدارة المنصة",
-    updated_at: defaultDate,
-    published_at: defaultDate,
-    published_by: "system",
-    published_by_name: "إدارة المنصة",
-  };
-
-  return {
-    settings: {
-      privacy: {
-        doc_type: "privacy",
-        title: LEGAL_DOC_LABELS.privacy,
-        is_enabled: true,
-        active_version: "1.0",
-        last_updated_at: defaultDate,
-      },
-      terms: {
-        doc_type: "terms",
-        title: LEGAL_DOC_LABELS.terms,
-        is_enabled: true,
-        active_version: "1.0",
-        last_updated_at: defaultDate,
-      },
-    },
-    versions: {
-      privacy: [privacyV1],
-      terms: [termsV1],
-    },
-    activePublished: {
-      privacy: privacyV1,
-      terms: termsV1,
-    },
-    loadedFromServer: false,
-    storageMode: "default",
-  };
-}
-
-export function isPlatformAdminProfile(
-  profile: Partial<Profile> | null | undefined,
-): boolean {
-  return Boolean(
-    profile &&
-      profile.role === "admin" &&
-      !profile.lawyer_id &&
-      profile.is_active !== false,
-  );
-}
-
-export function assertPlatformAdmin(
-  profile: Partial<Profile> | null | undefined,
-): void {
-  if (!isPlatformAdminProfile(profile)) {
-    throw new Error(
-      "غير مصرح لك بإدارة السياسات القانونية أو الاطلاع على موافقات المستخدمين. هذه الصلاحية محصورة بإدارة المنصة العليا.",
-    );
-  }
-}
-
-export function normalizeVersionNumber(raw: string): string {
-  return raw.trim().replace(/[^\d.]/g, "");
-}
-
-export function isValidVersionNumber(raw: string): boolean {
-  const clean = raw.trim();
-  return /^\d+(\.\d+){1,2}$/.test(clean);
-}
-
-export function compareVersionNumbers(a: string, b: string): number {
-  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const av = pa[i] || 0;
-    const bv = pb[i] || 0;
-    if (av !== bv) return av - bv;
-  }
-  return 0;
-}
-
-export function suggestNextVersion(
-  versions: LegalDocumentVersion[],
-  bump: "minor" | "major" = "minor",
-): string {
-  if (!versions || versions.length === 0) return "1.0";
-  const sorted = [...versions].sort((a, b) =>
-    compareVersionNumbers(b.version_number, a.version_number),
-  );
-  const latest = sorted[0].version_number;
-  const parts = latest.split(".").map((n) => parseInt(n, 10) || 0);
-  const major = parts[0] ?? 1;
-  const minor = parts[1] ?? 0;
-  return bump === "major" ? `${major + 1}.0` : `${major}.${minor + 1}`;
-}
-
-export interface LegalTextBlock {
-  type: "heading" | "paragraph" | "list_item";
-  text: string;
-}
-
-export function parseLegalTextBlocks(content: string): LegalTextBlock[] {
-  const lines = (content || "").replace(/\r\n/g, "\n").split("\n");
-  const blocks: LegalTextBlock[] = [];
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith("### ") || line.startsWith("## ") || line.startsWith("# ")) {
-      blocks.push({
-        type: "heading",
-        text: line.replace(/^#{1,3}\s+/, "").trim(),
-      });
-    } else if (line.startsWith("- ") || line.startsWith("* ") || line.startsWith("• ")) {
-      blocks.push({
-        type: "list_item",
-        text: line.replace(/^[-*•]\s+/, "").trim(),
-      });
-    } else {
-      blocks.push({
-        type: "paragraph",
-        text: line,
-      });
-    }
-  }
-  return blocks;
-}
-
-export function sortVersionsDesc(versions: LegalDocumentVersion[]): LegalDocumentVersion[] {
-  return [...versions].sort((a, b) => {
-    const cmp = compareVersionNumbers(b.version_number, a.version_number);
-    if (cmp !== 0) return cmp;
-    return String(b.created_at || "").localeCompare(String(a.created_at || ""));
-  });
-}
-
-function getClient(override?: any) {
-  return override || get_service_supabase_client() || get_supabase_client();
-}
-
-function isMissingTableError(error: any): boolean {
-  if (!error) return false;
-  const code = String(error.code || "");
-  const msg = String(error.message || "").toLowerCase();
-  return (
-    code === "42P01" ||
-    code === "PGRST205" ||
-    msg.includes("does not exist") ||
-    msg.includes("could not find the table") ||
-    msg.includes("schema cache")
-  );
-}
-
-let dedicatedTablesAvailable: boolean | null = null;
-
-export function resetLegalStorageCapabilityCache() {
-  dedicatedTablesAvailable = null;
-}
-
-async function hasDedicatedLegalTables(client: any): Promise<boolean> {
-  if (dedicatedTablesAvailable !== null) return dedicatedTablesAvailable;
+function generateLocalId(prefix: string): string {
   try {
-    const { error } = await client
-      .from("legal_documents")
-      .select("doc_type")
-      .limit(1);
-    if (error && isMissingTableError(error)) {
-      dedicatedTablesAvailable = false;
-      return false;
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `${prefix}_${crypto.randomUUID()}`;
     }
-    if (!error) {
-      dedicatedTablesAvailable = true;
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function buildActivePublishedMap(
-  settings: Record<LegalDocType, LegalDocumentSettings>,
-  versions: Record<LegalDocType, LegalDocumentVersion[]>,
-): Record<LegalDocType, LegalDocumentVersion | null> {
-  const resolve = (docType: LegalDocType): LegalDocumentVersion | null => {
-    const list = versions[docType] || [];
-    const targetVer = settings[docType]?.active_version;
-    if (targetVer) {
-      const exact = list.find(
-        (v) => v.version_number === targetVer && v.status === "published",
-      );
-      if (exact) return exact;
-    }
-    const active = sortVersionsDesc(list).find(
-      (v) => v.status === "published" && v.is_active,
-    );
-    if (active) return active;
-    return sortVersionsDesc(list).find((v) => v.status === "published") || null;
-  };
-  return {
-    privacy: resolve("privacy"),
-    terms: resolve("terms"),
-  };
-}
-
-function saveDocsCache(bundle: LegalDocumentsBundle) {
-  try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(LOCAL_DOCS_CACHE_KEY, JSON.stringify(bundle));
-  } catch {
-    // ignore storage quota issues
-  }
-}
-
-export function loadCachedLegalDocuments(): LegalDocumentsBundle | null {
-  try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(LOCAL_DOCS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed?.settings && parsed?.versions) {
-      return {
-        ...parsed,
-        activePublished: buildActivePublishedMap(parsed.settings, parsed.versions),
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function saveUserConsentsCache(userId: string, consents: UserLegalConsent[]) {
-  try {
-    if (typeof localStorage === "undefined" || !userId) return;
-    localStorage.setItem(
-      `${LOCAL_CONSENTS_CACHE_PREFIX}${userId}`,
-      JSON.stringify(consents),
-    );
   } catch {
     // ignore
   }
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function loadCachedUserLegalConsents(userId: string): UserLegalConsent[] {
+function getDefaultSeedDocuments(): LegalDocumentRecord[] {
+  return [
+    {
+      id: "builtin_privacy_policy_v1_0",
+      doc_type: "privacy_policy",
+      version: DEFAULT_PRIVACY_POLICY_VERSION,
+      title: DEFAULT_PRIVACY_POLICY_TITLE,
+      content: DEFAULT_PRIVACY_POLICY_CONTENT,
+      summary_of_changes: DEFAULT_PRIVACY_POLICY_SUMMARY,
+      status: "published",
+      is_active: true,
+      published_at: BUILTIN_PUBLISHED_AT,
+      created_by: "system",
+      created_at: BUILTIN_PUBLISHED_AT,
+      updated_at: BUILTIN_PUBLISHED_AT,
+    },
+    {
+      id: "builtin_terms_of_use_v1_0",
+      doc_type: "terms_of_use",
+      version: DEFAULT_TERMS_OF_USE_VERSION,
+      title: DEFAULT_TERMS_OF_USE_TITLE,
+      content: DEFAULT_TERMS_OF_USE_CONTENT,
+      summary_of_changes: DEFAULT_TERMS_OF_USE_SUMMARY,
+      status: "published",
+      is_active: true,
+      published_at: BUILTIN_PUBLISHED_AT,
+      created_by: "system",
+      created_at: BUILTIN_PUBLISHED_AT,
+      updated_at: BUILTIN_PUBLISHED_AT,
+    },
+  ];
+}
+
+function readStoredDocuments(): LegalDocumentRecord[] {
+  const defaults = getDefaultSeedDocuments();
+  if (typeof localStorage === "undefined") return defaults;
+
   try {
-    if (typeof localStorage === "undefined" || !userId) return [];
-    const raw = localStorage.getItem(`${LOCAL_CONSENTS_CACHE_PREFIX}${userId}`);
+    const raw = localStorage.getItem(LEGAL_DOCS_STORAGE_KEY);
+    if (!raw) {
+      localStorage.setItem(LEGAL_DOCS_STORAGE_KEY, JSON.stringify(defaults));
+      return defaults;
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      localStorage.setItem(LEGAL_DOCS_STORAGE_KEY, JSON.stringify(defaults));
+      return defaults;
+    }
+
+    // Ensure both document types always have at least their built-in default if missing
+    const result: LegalDocumentRecord[] = [...parsed];
+    for (const defDoc of defaults) {
+      if (!result.some((d) => d.doc_type === defDoc.doc_type)) {
+        result.push(defDoc);
+      }
+    }
+    return result;
+  } catch {
+    return defaults;
+  }
+}
+
+function writeStoredDocuments(docs: LegalDocumentRecord[]): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(LEGAL_DOCS_STORAGE_KEY, JSON.stringify(docs));
+  } catch (err) {
+    console.warn("Could not save legal documents locally:", err);
+  }
+}
+
+function readStoredConsents(): LegalConsentRecord[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(LEGAL_CONSENTS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -405,864 +186,81 @@ export function loadCachedUserLegalConsents(userId: string): UserLegalConsent[] 
   }
 }
 
-export async function logLegalAdminAction(params: {
-  actorProfile: Partial<Profile> | null | undefined;
-  action: string;
-  entityId: string;
-  details: string;
-  supabaseClient?: any;
-}): Promise<void> {
-  const { actorProfile, action, entityId, details, supabaseClient } = params;
-  const userId = actorProfile?.id || "admin";
-  const userName = actorProfile?.full_name || "إدارة المنصة";
-  const createdAt = new Date().toISOString();
+function writeStoredConsents(consents: LegalConsentRecord[]): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(LEGAL_CONSENTS_STORAGE_KEY, JSON.stringify(consents));
+  } catch (err) {
+    console.warn("Could not save legal consents locally:", err);
+  }
+}
 
-  // Save locally so admin log stays resilient
+function getCurrentActor(): { id: string; name: string } {
   try {
     if (typeof localStorage !== "undefined") {
-      const localKey = "local_audit_logs";
-      const existing = JSON.parse(localStorage.getItem(localKey) || "[]");
-      const entry = {
-        id: `legal_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        office_id: userId,
-        user_id: userId,
-        user_name: userName,
-        action,
-        entity_type: LEGAL_POLICY_AUDIT_ENTITY,
-        entity_id: entityId,
-        details,
-        created_at: createdAt,
-      };
-      localStorage.setItem(
-        localKey,
-        JSON.stringify([entry, ...(Array.isArray(existing) ? existing : [])].slice(0, 500)),
-      );
+      const raw = localStorage.getItem("lawyerAppLastUser");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          id: String(parsed?.id || "admin"),
+          name: String(
+            parsed?.user_metadata?.full_name ||
+              parsed?.email ||
+              "مدير المنصة",
+          ),
+        };
+      }
     }
   } catch {
     // ignore
   }
-
-  const client = getClient(supabaseClient);
-  if (!client) return;
-  try {
-    await client.from("audit_logs").insert([
-      {
-        office_id: userId,
-        user_id: userId,
-        user_name: userName,
-        action,
-        entity_type: LEGAL_POLICY_AUDIT_ENTITY,
-        entity_id: entityId,
-        details,
-      },
-    ]);
-  } catch {
-    // Non-fatal
-  }
+  return { id: "admin", name: "مدير المنصة" };
 }
 
-export async function fetchLegalDocuments(
-  options?: { supabaseClient?: any; includeDrafts?: boolean },
-): Promise<LegalDocumentsBundle> {
-  const defaults = buildDefaultLegalBundle();
-  const client = getClient(options?.supabaseClient);
-  if (!client) {
-    return loadCachedLegalDocuments() || defaults;
-  }
-
-  try {
-    const useDedicated = await hasDedicatedLegalTables(client);
-    if (useDedicated) {
-      const [{ data: docsRows, error: docsErr }, { data: verRows, error: verErr }] =
-        await Promise.all([
-          client.from("legal_documents").select("*"),
-          client.from("legal_document_versions").select("*"),
-        ]);
-
-      if (!docsErr && !verErr && Array.isArray(docsRows) && Array.isArray(verRows)) {
-        const settings: Record<LegalDocType, LegalDocumentSettings> = {
-          privacy: { ...defaults.settings.privacy },
-          terms: { ...defaults.settings.terms },
-        };
-        const versions: Record<LegalDocType, LegalDocumentVersion[]> = {
-          privacy: [],
-          terms: [],
-        };
-
-        for (const row of docsRows) {
-          if (row?.doc_type === "privacy" || row?.doc_type === "terms") {
-            settings[row.doc_type] = {
-              doc_type: row.doc_type,
-              title: row.title || LEGAL_DOC_LABELS[row.doc_type],
-              is_enabled: row.is_enabled !== false,
-              active_version: row.active_version || null,
-              last_updated_at: row.last_updated_at || new Date().toISOString(),
-              updated_by: row.updated_by || null,
-            };
-          }
-        }
-
-        for (const row of verRows) {
-          if (row?.doc_type === "privacy" || row?.doc_type === "terms") {
-            if (!options?.includeDrafts && row.status !== "published" && row.status !== "archived") {
-              continue;
-            }
-            versions[row.doc_type].push({
-              id: String(row.id),
-              doc_type: row.doc_type,
-              version_number: String(row.version_number),
-              title: String(row.title || LEGAL_DOC_LABELS[row.doc_type]),
-              content: String(row.content || ""),
-              summary: String(row.summary || ""),
-              status: row.status,
-              is_active: Boolean(row.is_active),
-              created_at: row.created_at || new Date().toISOString(),
-              created_by: row.created_by || "system",
-              created_by_name: row.created_by_name || "",
-              updated_at: row.updated_at || row.created_at || new Date().toISOString(),
-              published_at: row.published_at || null,
-              published_by: row.published_by || null,
-              published_by_name: row.published_by_name || "",
-            });
-          }
-        }
-
-        if (versions.privacy.length === 0) versions.privacy = defaults.versions.privacy;
-        if (versions.terms.length === 0) versions.terms = defaults.versions.terms;
-        versions.privacy = sortVersionsDesc(versions.privacy);
-        versions.terms = sortVersionsDesc(versions.terms);
-
-        const bundle: LegalDocumentsBundle = {
-          settings,
-          versions,
-          activePublished: buildActivePublishedMap(settings, versions),
-          loadedFromServer: true,
-          storageMode: "dedicated_tables",
-        };
-        saveDocsCache(bundle);
-        return bundle;
-      }
-    }
-
-    // Fallback: existing `system_settings` table (works immediately without SQL migration)
-    const { data, error } = await client
-      .from("system_settings")
-      .select("key, value, updated_at")
-      .in("key", [
-        SETTINGS_KEY_PRIVACY_VERSIONS,
-        SETTINGS_KEY_TERMS_VERSIONS,
-        SETTINGS_KEY_DOC_SETTINGS,
-      ]);
-
-    if (error) {
-      return loadCachedLegalDocuments() || defaults;
-    }
-
-    const settings: Record<LegalDocType, LegalDocumentSettings> = {
-      privacy: { ...defaults.settings.privacy },
-      terms: { ...defaults.settings.terms },
-    };
-    const versions: Record<LegalDocType, LegalDocumentVersion[]> = {
-      privacy: [...defaults.versions.privacy],
-      terms: [...defaults.versions.terms],
-    };
-
-    for (const row of data || []) {
-      if (!row?.value) continue;
-      try {
-        const parsed = JSON.parse(row.value);
-        if (row.key === SETTINGS_KEY_PRIVACY_VERSIONS && Array.isArray(parsed) && parsed.length > 0) {
-          versions.privacy = sortVersionsDesc(parsed);
-        }
-        if (row.key === SETTINGS_KEY_TERMS_VERSIONS && Array.isArray(parsed) && parsed.length > 0) {
-          versions.terms = sortVersionsDesc(parsed);
-        }
-        if (row.key === SETTINGS_KEY_DOC_SETTINGS && parsed && typeof parsed === "object") {
-          if (parsed.privacy) {
-            settings.privacy = { ...settings.privacy, ...parsed.privacy, doc_type: "privacy" };
-          }
-          if (parsed.terms) {
-            settings.terms = { ...settings.terms, ...parsed.terms, doc_type: "terms" };
-          }
-        }
-      } catch {
-        // Keep defaults for corrupted row
-      }
-    }
-
-    const bundle: LegalDocumentsBundle = {
-      settings,
-      versions,
-      activePublished: buildActivePublishedMap(settings, versions),
-      loadedFromServer: true,
-      storageMode: "system_settings_fallback",
-    };
-    saveDocsCache(bundle);
-    return bundle;
-  } catch {
-    return loadCachedLegalDocuments() || defaults;
-  }
-}
-
-async function persistSystemSettingsBundle(
-  client: any,
-  settings: Record<LegalDocType, LegalDocumentSettings>,
-  versions: Record<LegalDocType, LegalDocumentVersion[]>,
-) {
-  const now = new Date().toISOString();
-  const rows = [
-    {
-      key: SETTINGS_KEY_DOC_SETTINGS,
-      value: JSON.stringify(settings),
-      updated_at: now,
-    },
-    {
-      key: SETTINGS_KEY_PRIVACY_VERSIONS,
-      value: JSON.stringify(sortVersionsDesc(versions.privacy)),
-      updated_at: now,
-    },
-    {
-      key: SETTINGS_KEY_TERMS_VERSIONS,
-      value: JSON.stringify(sortVersionsDesc(versions.terms)),
-      updated_at: now,
-    },
-  ];
-  const { error } = await client
-    .from("system_settings")
-    .upsert(rows, { onConflict: "key" });
-  if (error) throw new Error(error.message);
-}
-
-export async function saveLegalVersionDraft(params: {
-  actorProfile: Partial<Profile> | null | undefined;
-  docType: LegalDocType;
-  versionNumber: string;
+/** Built-in default text getter for admin reset button. */
+export function getBuiltInDefaultContent(docType: LegalDocType): {
   title: string;
   content: string;
   summary: string;
-  editingVersionId?: string | null;
-  supabaseClient?: any;
-}): Promise<{ bundle: LegalDocumentsBundle; version: LegalDocumentVersion }> {
-  assertPlatformAdmin(params.actorProfile);
-  const client = getClient(params.supabaseClient);
-  if (!client) throw new Error("تعذر الاتصال بقاعدة البيانات.");
-
-  const cleanVersion = normalizeVersionNumber(params.versionNumber);
-  if (!isValidVersionNumber(cleanVersion)) {
-    throw new Error("صيغة رقم الإصدار غير صالحة. استخدم مثل: 1.0 أو 1.1 أو 2.0");
-  }
-  const cleanContent = params.content.trim();
-  if (cleanContent.length < 20) {
-    throw new Error("يرجى إدخال نص قانوني واضح ومكتمل قبل الحفظ.");
-  }
-  const cleanTitle = params.title.trim() || LEGAL_DOC_LABELS[params.docType];
-  const cleanSummary = params.summary.trim();
-
-  const currentBundle = await fetchLegalDocuments({
-    supabaseClient: client,
-    includeDrafts: true,
-  });
-  const list = [...(currentBundle.versions[params.docType] || [])];
-  const now = new Date().toISOString();
-  const actorId = params.actorProfile?.id || "admin";
-  const actorName = params.actorProfile?.full_name || "إدارة المنصة";
-
-  let savedVersion: LegalDocumentVersion;
-  let actionType: string;
-
-  if (params.editingVersionId) {
-    const idx = list.findIndex((v) => v.id === params.editingVersionId);
-    if (idx === -1) throw new Error("الإصدار المحدد غير موجود.");
-    const existing = list[idx];
-    if (existing.status !== "draft") {
-      throw new Error(
-        "لا يمكن تعديل إصدار منشور أو سابق مباشرةً لحفظ سجل الموافقات. يرجى إنشاء إصدار جديد.",
-      );
-    }
-    const conflict = list.find(
-      (v) => v.id !== existing.id && v.version_number === cleanVersion,
-    );
-    if (conflict) {
-      throw new Error(`رقم الإصدار ${cleanVersion} مستخدم مسبقاً لهذه الوثيقة.`);
-    }
-    savedVersion = {
-      ...existing,
-      version_number: cleanVersion,
-      title: cleanTitle,
-      content: cleanContent,
-      summary: cleanSummary,
-      updated_at: now,
-    };
-    list[idx] = savedVersion;
-    actionType = "UPDATE_LEGAL_VERSION";
-  } else {
-    const conflict = list.find((v) => v.version_number === cleanVersion);
-    if (conflict) {
-      throw new Error(
-        `رقم الإصدار ${cleanVersion} موجود مسبقاً. يرجى اختيار رقم إصدار جديد.`,
-      );
-    }
-    savedVersion = {
-      id: `${params.docType}-v${cleanVersion}-${Date.now()}`,
-      doc_type: params.docType,
-      version_number: cleanVersion,
-      title: cleanTitle,
-      content: cleanContent,
-      summary: cleanSummary,
-      status: "draft",
-      is_active: false,
-      created_at: now,
-      created_by: actorId,
-      created_by_name: actorName,
-      updated_at: now,
-      published_at: null,
-      published_by: null,
-      published_by_name: "",
-    };
-    list.unshift(savedVersion);
-    actionType = "CREATE_LEGAL_VERSION";
-  }
-
-  const nextSettings = {
-    ...currentBundle.settings,
-    [params.docType]: {
-      ...currentBundle.settings[params.docType],
-      last_updated_at: now,
-      updated_by: actorId,
-    },
-  };
-  const nextVersions = {
-    ...currentBundle.versions,
-    [params.docType]: sortVersionsDesc(list),
-  };
-
-  if (currentBundle.storageMode === "dedicated_tables") {
-    const { error } = await client.from("legal_document_versions").upsert(
-      [
-        {
-          id: savedVersion.id,
-          doc_type: savedVersion.doc_type,
-          version_number: savedVersion.version_number,
-          title: savedVersion.title,
-          content: savedVersion.content,
-          summary: savedVersion.summary,
-          status: savedVersion.status,
-          is_active: savedVersion.is_active,
-          created_at: savedVersion.created_at,
-          created_by: savedVersion.created_by === "system" ? null : savedVersion.created_by,
-          created_by_name: savedVersion.created_by_name,
-          updated_at: savedVersion.updated_at,
-        },
-      ],
-      { onConflict: "id" },
-    );
-    if (error) throw new Error(error.message);
-  } else {
-    await persistSystemSettingsBundle(client, nextSettings, nextVersions);
-  }
-
-  const updatedBundle: LegalDocumentsBundle = {
-    ...currentBundle,
-    settings: nextSettings,
-    versions: nextVersions,
-    activePublished: buildActivePublishedMap(nextSettings, nextVersions),
-  };
-  saveDocsCache(updatedBundle);
-
-  await logLegalAdminAction({
-    actorProfile: params.actorProfile,
-    action: actionType,
-    entityId: `${params.docType}:${savedVersion.version_number}`,
-    details: `${actionType === "CREATE_LEGAL_VERSION" ? "إنشاء مسودة إصدار جديد" : "تعديل مسودة إصدار"} من ${LEGAL_DOC_LABELS[params.docType]} (الإصدار ${savedVersion.version_number})`,
-    supabaseClient: client,
-  });
-
-  return { bundle: updatedBundle, version: savedVersion };
-}
-
-export async function publishLegalVersion(params: {
-  actorProfile: Partial<Profile> | null | undefined;
-  docType: LegalDocType;
-  versionId?: string | null;
-  versionNumber?: string;
-  title?: string;
-  content?: string;
-  summary?: string;
-  supabaseClient?: any;
-}): Promise<{ bundle: LegalDocumentsBundle; version: LegalDocumentVersion }> {
-  assertPlatformAdmin(params.actorProfile);
-  const client = getClient(params.supabaseClient);
-  if (!client) throw new Error("تعذر الاتصال بقاعدة البيانات.");
-
-  let workingBundle = await fetchLegalDocuments({
-    supabaseClient: client,
-    includeDrafts: true,
-  });
-  let targetVersionId = params.versionId || null;
-
-  // If caller passed content directly without a draft id, save a new draft first
-  if (!targetVersionId) {
-    if (!params.versionNumber || !params.content) {
-      throw new Error("يرجى تحديد رقم الإصدار ونص الوثيقة قبل النشر.");
-    }
-    const created = await saveLegalVersionDraft({
-      actorProfile: params.actorProfile,
-      docType: params.docType,
-      versionNumber: params.versionNumber,
-      title: params.title || LEGAL_DOC_LABELS[params.docType],
-      content: params.content,
-      summary: params.summary || "",
-      supabaseClient: client,
-    });
-    workingBundle = created.bundle;
-    targetVersionId = created.version.id;
-  }
-
-  const list = [...(workingBundle.versions[params.docType] || [])];
-  const idx = list.findIndex((v) => v.id === targetVersionId);
-  if (idx === -1) throw new Error("تعذر العثور على الإصدار المراد نشره.");
-
-  const now = new Date().toISOString();
-  const actorId = params.actorProfile?.id || "admin";
-  const actorName = params.actorProfile?.full_name || "إدارة المنصة";
-
-  const nextList = list.map((v) => {
-    if (v.id === targetVersionId) {
-      return {
-        ...v,
-        status: "published" as const,
-        is_active: true,
-        updated_at: now,
-        published_at: now,
-        published_by: actorId,
-        published_by_name: actorName,
-      };
-    }
-    if (v.status === "published" || v.is_active) {
-      // Preserve previous published version as archived (NEVER delete it)
-      return {
-        ...v,
-        status: "archived" as const,
-        is_active: false,
-      };
-    }
-    return v;
-  });
-
-  const publishedVersion = nextList.find((v) => v.id === targetVersionId)!;
-  const nextSettings = {
-    ...workingBundle.settings,
-    [params.docType]: {
-      ...workingBundle.settings[params.docType],
-      title: publishedVersion.title,
-      active_version: publishedVersion.version_number,
-      last_updated_at: now,
-      updated_by: actorId,
-    },
-  };
-  const nextVersions = {
-    ...workingBundle.versions,
-    [params.docType]: sortVersionsDesc(nextList),
-  };
-
-  if (workingBundle.storageMode === "dedicated_tables") {
-    // Archive previously published versions first
-    await client
-      .from("legal_document_versions")
-      .update({ status: "archived", is_active: false })
-      .eq("doc_type", params.docType)
-      .neq("id", publishedVersion.id)
-      .eq("status", "published");
-
-    const { error: pubErr } = await client
-      .from("legal_document_versions")
-      .update({
-        status: "published",
-        is_active: true,
-        updated_at: now,
-        published_at: now,
-        published_by: actorId === "system" ? null : actorId,
-        published_by_name: actorName,
-      })
-      .eq("id", publishedVersion.id);
-    if (pubErr) throw new Error(pubErr.message);
-
-    const { error: docErr } = await client.from("legal_documents").upsert(
-      [
-        {
-          doc_type: params.docType,
-          title: publishedVersion.title,
-          is_enabled: nextSettings[params.docType].is_enabled,
-          active_version: publishedVersion.version_number,
-          last_updated_at: now,
-          updated_by: actorId === "system" ? null : actorId,
-        },
-      ],
-      { onConflict: "doc_type" },
-    );
-    if (docErr) throw new Error(docErr.message);
-  } else {
-    await persistSystemSettingsBundle(client, nextSettings, nextVersions);
-  }
-
-  const updatedBundle: LegalDocumentsBundle = {
-    ...workingBundle,
-    settings: nextSettings,
-    versions: nextVersions,
-    activePublished: buildActivePublishedMap(nextSettings, nextVersions),
-  };
-  saveDocsCache(updatedBundle);
-
-  await logLegalAdminAction({
-    actorProfile: params.actorProfile,
-    action: "PUBLISH_LEGAL_VERSION",
-    entityId: `${params.docType}:${publishedVersion.version_number}`,
-    details: `نشر الإصدار ${publishedVersion.version_number} من ${LEGAL_DOC_LABELS[params.docType]}${publishedVersion.summary ? ` — ${publishedVersion.summary}` : ""}`,
-    supabaseClient: client,
-  });
-
-  return { bundle: updatedBundle, version: publishedVersion };
-}
-
-export async function toggleLegalDocumentEnabled(params: {
-  actorProfile: Partial<Profile> | null | undefined;
-  docType: LegalDocType;
-  isEnabled: boolean;
-  supabaseClient?: any;
-}): Promise<LegalDocumentsBundle> {
-  assertPlatformAdmin(params.actorProfile);
-  const client = getClient(params.supabaseClient);
-  if (!client) throw new Error("تعذر الاتصال بقاعدة البيانات.");
-
-  const currentBundle = await fetchLegalDocuments({
-    supabaseClient: client,
-    includeDrafts: true,
-  });
-  const now = new Date().toISOString();
-  const actorId = params.actorProfile?.id || "admin";
-
-  const nextSettings = {
-    ...currentBundle.settings,
-    [params.docType]: {
-      ...currentBundle.settings[params.docType],
-      is_enabled: params.isEnabled,
-      last_updated_at: now,
-      updated_by: actorId,
-    },
-  };
-
-  if (currentBundle.storageMode === "dedicated_tables") {
-    const { error } = await client.from("legal_documents").upsert(
-      [
-        {
-          doc_type: params.docType,
-          title: nextSettings[params.docType].title,
-          is_enabled: params.isEnabled,
-          active_version: nextSettings[params.docType].active_version,
-          last_updated_at: now,
-          updated_by: actorId === "system" ? null : actorId,
-        },
-      ],
-      { onConflict: "doc_type" },
-    );
-    if (error) throw new Error(error.message);
-  } else {
-    await persistSystemSettingsBundle(client, nextSettings, currentBundle.versions);
-  }
-
-  const updatedBundle: LegalDocumentsBundle = {
-    ...currentBundle,
-    settings: nextSettings,
-    activePublished: buildActivePublishedMap(nextSettings, currentBundle.versions),
-  };
-  saveDocsCache(updatedBundle);
-
-  await logLegalAdminAction({
-    actorProfile: params.actorProfile,
-    action: params.isEnabled ? "ACTIVATE_LEGAL_POLICY" : "DEACTIVATE_LEGAL_POLICY",
-    entityId: params.docType,
-    details: `${params.isEnabled ? "تفعيل عرض" : "إيقاف عرض"} ${LEGAL_DOC_LABELS[params.docType]}`,
-    supabaseClient: client,
-  });
-
-  return updatedBundle;
-}
-
-function parseConsentFromAuditRow(row: any): UserLegalConsent | null {
-  if (!row || row.entity_type !== LEGAL_CONSENT_AUDIT_ENTITY) return null;
-  try {
-    const parsed =
-      typeof row.details === "string" ? JSON.parse(row.details) : row.details;
-    const docType = parsed?.doc_type;
-    const versionNumber = parsed?.version_number;
-    if (
-      (docType !== "privacy" && docType !== "terms") ||
-      typeof versionNumber !== "string" ||
-      !versionNumber.trim()
-    ) {
-      return null;
-    }
+} {
+  if (docType === "privacy_policy") {
     return {
-      id: String(row.id || `${row.user_id}:${docType}:${versionNumber}`),
-      user_id: String(row.user_id || ""),
-      user_name: String(row.user_name || parsed?.user_name || ""),
-      doc_type: docType,
-      version_number: versionNumber,
-      status: "accepted",
-      source: String(parsed?.source || "signup"),
-      consented_at: String(parsed?.consented_at || row.created_at || new Date().toISOString()),
+      title: DEFAULT_PRIVACY_POLICY_TITLE,
+      content: DEFAULT_PRIVACY_POLICY_CONTENT,
+      summary: DEFAULT_PRIVACY_POLICY_SUMMARY,
     };
-  } catch {
-    return null;
   }
+  return {
+    title: DEFAULT_TERMS_OF_USE_TITLE,
+    content: DEFAULT_TERMS_OF_USE_CONTENT,
+    summary: DEFAULT_TERMS_OF_USE_SUMMARY,
+  };
 }
 
-export async function fetchUserLegalConsents(
-  userId: string,
-  options?: { supabaseClient?: any },
-): Promise<UserLegalConsent[]> {
-  if (!userId) return [];
-  const client = getClient(options?.supabaseClient);
-  if (!client) return loadCachedUserLegalConsents(userId);
+/** Suggests next semantic minor version (e.g., "1.0" -> "1.1", "2" -> "2.1"). */
+export function suggestNextVersion(existingVersions: string[]): string {
+  if (!existingVersions || existingVersions.length === 0) return "1.0";
+  let bestMajor = 1;
+  let bestMinor = -1;
 
-  try {
-    const useDedicated = await hasDedicatedLegalTables(client);
-    if (useDedicated) {
-      const { data, error } = await client
-        .from("user_legal_consents")
-        .select("*")
-        .eq("user_id", userId)
-        .order("consented_at", { ascending: false });
-      if (!error && Array.isArray(data)) {
-        const consents: UserLegalConsent[] = data.map((r: any) => ({
-          id: String(r.id),
-          user_id: String(r.user_id),
-          user_name: String(r.user_name || ""),
-          doc_type: r.doc_type,
-          version_number: String(r.version_number),
-          status: "accepted",
-          source: String(r.source || "signup"),
-          consented_at: String(r.consented_at),
-        }));
-        saveUserConsentsCache(userId, consents);
-        return consents;
-      }
-    }
-
-    const { data, error } = await client
-      .from("audit_logs")
-      .select("id, user_id, user_name, action, entity_type, entity_id, details, created_at")
-      .eq("entity_type", LEGAL_CONSENT_AUDIT_ENTITY)
-      .eq("user_id", userId)
-      .order("created_at", { ascending: false });
-
-    if (error || !Array.isArray(data)) {
-      return loadCachedUserLegalConsents(userId);
-    }
-
-    const parsed = data
-      .map(parseConsentFromAuditRow)
-      .filter((c): c is UserLegalConsent => Boolean(c));
-    saveUserConsentsCache(userId, parsed);
-    return parsed;
-  } catch {
-    return loadCachedUserLegalConsents(userId);
-  }
-}
-
-export async function recordUserLegalConsents(params: {
-  userId: string;
-  userName?: string;
-  items: Array<{ doc_type: LegalDocType; version_number: string }>;
-  source: LegalConsentSource;
-  supabaseClient?: any;
-}): Promise<UserLegalConsent[]> {
-  const { userId, userName = "", items, source, supabaseClient } = params;
-  if (!userId || !items || items.length === 0) return [];
-  const client = getClient(supabaseClient);
-  if (!client) throw new Error("تعذر الاتصال بقاعدة البيانات لتسجيل الموافقة.");
-
-  const existing = await fetchUserLegalConsents(userId, { supabaseClient: client });
-  const existingKeys = new Set(
-    existing.map((c) => `${c.doc_type}:${c.version_number}`),
-  );
-  const uniqueToInsert = items.filter((item) => {
-    const key = `${item.doc_type}:${item.version_number}`;
-    if (existingKeys.has(key)) return false;
-    existingKeys.add(key);
-    return true;
-  });
-
-  if (uniqueToInsert.length === 0) return existing;
-
-  const now = new Date().toISOString();
-  const useDedicated = await hasDedicatedLegalTables(client);
-  const recorded: UserLegalConsent[] = [];
-
-  if (useDedicated) {
-    const rows = uniqueToInsert.map((item) => ({
-      user_id: userId,
-      user_name: userName,
-      doc_type: item.doc_type,
-      version_number: item.version_number,
-      status: "accepted" as const,
-      source,
-      consented_at: now,
-    }));
-    const { data, error } = await client
-      .from("user_legal_consents")
-      .upsert(rows, { onConflict: "user_id,doc_type,version_number", ignoreDuplicates: true })
-      .select("*");
-    if (error) throw new Error(error.message);
-    for (const r of data || rows) {
-      recorded.push({
-        id: String(r.id || `${userId}:${r.doc_type}:${r.version_number}`),
-        user_id: userId,
-        user_name: String(r.user_name || userName),
-        doc_type: r.doc_type,
-        version_number: String(r.version_number),
-        status: "accepted",
-        source: String(r.source || source),
-        consented_at: String(r.consented_at || now),
-      });
-    }
-  } else {
-    const auditRows = uniqueToInsert.map((item) => ({
-      office_id: userId,
-      user_id: userId,
-      user_name: userName,
-      action: LEGAL_CONSENT_AUDIT_ACTION,
-      entity_type: LEGAL_CONSENT_AUDIT_ENTITY,
-      entity_id: `${item.doc_type}:${item.version_number}`,
-      details: JSON.stringify({
-        doc_type: item.doc_type,
-        version_number: item.version_number,
-        status: "accepted",
-        source,
-        user_name: userName,
-        consented_at: now,
-      }),
-    }));
-    const { error } = await client.from("audit_logs").insert(auditRows);
-    if (error) throw new Error(error.message);
-    for (const item of uniqueToInsert) {
-      recorded.push({
-        id: `${userId}:${item.doc_type}:${item.version_number}`,
-        user_id: userId,
-        user_name: userName,
-        doc_type: item.doc_type,
-        version_number: item.version_number,
-        status: "accepted",
-        source,
-        consented_at: now,
-      });
+  for (const raw of existingVersions) {
+    const cleaned = String(raw || "").trim().replace(/^v/i, "");
+    const match = cleaned.match(/^(\d+)(?:\.(\d+))?/);
+    if (!match) continue;
+    const major = parseInt(match[1], 10);
+    const minor = match[2] !== undefined ? parseInt(match[2], 10) : 0;
+    if (major > bestMajor || (major === bestMajor && minor > bestMinor)) {
+      bestMajor = major;
+      bestMinor = minor;
     }
   }
 
-  const merged = [...recorded, ...existing];
-  saveUserConsentsCache(userId, merged);
-  return merged;
-}
-
-export function getPendingLegalConsents(
-  bundle: LegalDocumentsBundle | null | undefined,
-  userConsents: UserLegalConsent[] | null | undefined,
-): PendingLegalConsentItem[] {
-  if (!bundle) return [];
-  const acceptedSet = new Set(
-    (userConsents || [])
-      .filter((c) => c.status === "accepted")
-      .map((c) => `${c.doc_type}:${c.version_number}`),
-  );
-  const pending: PendingLegalConsentItem[] = [];
-  for (const docType of ["privacy", "terms"] as LegalDocType[]) {
-    if (!bundle.settings[docType]?.is_enabled) continue;
-    const activeDoc = bundle.activePublished[docType];
-    if (!activeDoc) continue;
-    if (!acceptedSet.has(`${docType}:${activeDoc.version_number}`)) {
-      pending.push({ doc_type: docType, document: activeDoc });
-    }
-  }
-  return pending;
-}
-
-export async function fetchAllLegalConsentsForAdmin(params: {
-  actorProfile: Partial<Profile> | null | undefined;
-  supabaseClient?: any;
-}): Promise<UserLegalConsent[]> {
-  assertPlatformAdmin(params.actorProfile);
-  const client = getClient(params.supabaseClient);
-  if (!client) return [];
-
-  const useDedicated = await hasDedicatedLegalTables(client);
-  let rawConsents: UserLegalConsent[] = [];
-
-  if (useDedicated) {
-    const { data, error } = await client
-      .from("user_legal_consents")
-      .select("*")
-      .order("consented_at", { ascending: false })
-      .limit(5000);
-    if (!error && Array.isArray(data)) {
-      rawConsents = data.map((r: any) => ({
-        id: String(r.id),
-        user_id: String(r.user_id),
-        user_name: String(r.user_name || ""),
-        doc_type: r.doc_type,
-        version_number: String(r.version_number),
-        status: "accepted" as const,
-        source: String(r.source || "signup"),
-        consented_at: String(r.consented_at),
-      }));
-    }
-  } else {
-    const { data, error } = await client
-      .from("audit_logs")
-      .select("id, user_id, user_name, action, entity_type, entity_id, details, created_at")
-      .eq("entity_type", LEGAL_CONSENT_AUDIT_ENTITY)
-      .order("created_at", { ascending: false })
-      .limit(5000);
-    if (!error && Array.isArray(data)) {
-      rawConsents = data
-        .map(parseConsentFromAuditRow)
-        .filter((c): c is UserLegalConsent => Boolean(c));
-    }
-  }
-
-  // Deduplicate by (user_id, doc_type, version_number) keeping earliest accepted record
-  const byKey = new Map<string, UserLegalConsent>();
-  for (const consent of rawConsents) {
-    if (!consent.user_id) continue;
-    const key = `${consent.user_id}:${consent.doc_type}:${consent.version_number}`;
-    if (!byKey.has(key)) {
-      byKey.set(key, consent);
-    }
-  }
-  return Array.from(byKey.values()).sort((a, b) =>
-    String(b.consented_at).localeCompare(String(a.consented_at)),
-  );
-}
-
-export function buildConsentCountsByVersion(
-  consents: UserLegalConsent[],
-): Record<string, number> {
-  const uniqueUsersByVersion = new Map<string, Set<string>>();
-  for (const c of consents || []) {
-    if (c.status !== "accepted" || !c.user_id) continue;
-    const verKey = `${c.doc_type}:${c.version_number}`;
-    const set = uniqueUsersByVersion.get(verKey) || new Set<string>();
-    set.add(c.user_id);
-    uniqueUsersByVersion.set(verKey, set);
-  }
-  const counts: Record<string, number> = {};
-  uniqueUsersByVersion.forEach((set, key) => {
-    counts[key] = set.size;
-  });
-  return counts;
+  if (bestMinor < 0) return "1.0";
+  return `${bestMajor}.${bestMinor + 1}`;
 }
 
 export function formatLegalDate(dateStr?: string | null): string {
-  if (!dateStr) return "—";
+  if (!dateStr) return "غير محدد";
   try {
     const d = new Date(dateStr);
     if (Number.isNaN(d.getTime())) return dateStr;
@@ -1275,5 +273,498 @@ export function formatLegalDate(dateStr?: string | null): string {
     }).format(d);
   } catch {
     return dateStr;
+  }
+}
+
+export function formatLegalDateShort(dateStr?: string | null): string {
+  if (!dateStr) return "غير محدد";
+  try {
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return dateStr;
+    return new Intl.DateTimeFormat("ar-SY", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    }).format(d);
+  } catch {
+    return dateStr;
+  }
+}
+
+/**
+ * Safely parses plain-text policy content into structured blocks for React rendering.
+ * Never outputs raw HTML or allows script injection.
+ */
+export type LegalContentBlock =
+  | { type: "h1"; text: string }
+  | { type: "h2"; text: string }
+  | { type: "bullet"; text: string }
+  | { type: "numbered"; marker: string; text: string }
+  | { type: "paragraph"; text: string };
+
+export function parseLegalContentBlocks(content: string): LegalContentBlock[] {
+  const lines = String(content || "").split(/\r?\n/);
+  const blocks: LegalContentBlock[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line.startsWith("## ")) {
+      blocks.push({ type: "h2", text: line.slice(3).trim() });
+    } else if (line.startsWith("# ")) {
+      blocks.push({ type: "h1", text: line.slice(2).trim() });
+    } else if (
+      line.startsWith("- ") ||
+      line.startsWith("• ") ||
+      line.startsWith("* ")
+    ) {
+      blocks.push({ type: "bullet", text: line.slice(2).trim() });
+    } else {
+      const numberedMatch = line.match(/^(\d+[).\-])\s+(.+)$/);
+      if (numberedMatch) {
+        blocks.push({
+          type: "numbered",
+          marker: numberedMatch[1],
+          text: numberedMatch[2].trim(),
+        });
+      } else {
+        blocks.push({ type: "paragraph", text: line });
+      }
+    }
+  }
+
+  return blocks;
+}
+
+/**
+ * Returns the currently active & published version for each policy type.
+ * Stored locally in the app (no database tables required).
+ */
+export async function fetchActiveLegalDocuments(): Promise<ActiveLegalDocumentsBundle> {
+  const rows = readStoredDocuments()
+    .filter((r) => r.status === "published" && r.is_active)
+    .sort((a, b) => {
+      const timeA = new Date(a.published_at || a.created_at).getTime();
+      const timeB = new Date(b.published_at || b.created_at).getTime();
+      return timeB - timeA;
+    });
+
+  return {
+    privacy_policy:
+      rows.find((r) => r.doc_type === "privacy_policy") || null,
+    terms_of_use: rows.find((r) => r.doc_type === "terms_of_use") || null,
+    migrationMissing: false,
+  };
+}
+
+/**
+ * Admin: returns all versions (draft, published, archived, disabled).
+ */
+export async function fetchAllLegalDocumentVersions(
+  docType?: LegalDocType,
+): Promise<{
+  documents: LegalDocumentRecord[];
+  migrationMissing: boolean;
+}> {
+  const docs = readStoredDocuments()
+    .filter((d) => (!docType ? true : d.doc_type === docType))
+    .sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+    );
+
+  return { documents: docs, migrationMissing: false };
+}
+
+/**
+ * Admin: creates a brand new version without deleting or overwriting previous versions.
+ */
+export async function createLegalDocumentVersion(input: {
+  doc_type: LegalDocType;
+  version: string;
+  title: string;
+  content: string;
+  summary_of_changes?: string;
+  publishNow: boolean;
+  is_active?: boolean;
+}): Promise<LegalDocumentRecord> {
+  const version = input.version.trim();
+  const title = input.title.trim();
+  const content = input.content.trim();
+  const summary = String(input.summary_of_changes || "").trim();
+
+  if (!version) throw new Error("يرجى تحديد رقم الإصدار.");
+  if (!title) throw new Error("يرجى إدخال عنوان الوثيقة.");
+  if (!content) throw new Error("يرجى إدخال نص الوثيقة القانونية.");
+
+  const docs = readStoredDocuments();
+  const duplicate = docs.find(
+    (d) => d.doc_type === input.doc_type && d.version.trim() === version,
+  );
+  if (duplicate) {
+    throw new Error(
+      `رقم الإصدار (${version}) مستخدم مسبقاً لهذه الوثيقة. يرجى اختيار رقم إصدار جديد للحفاظ على سجل الإصدارات السابقة.`,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const actor = getCurrentActor();
+  const isActive = input.is_active !== undefined ? input.is_active : true;
+
+  const createdDoc: LegalDocumentRecord = {
+    id: generateLocalId("legal"),
+    doc_type: input.doc_type,
+    version,
+    title,
+    content,
+    summary_of_changes: summary,
+    status: input.publishNow ? "published" : "draft",
+    is_active: isActive,
+    published_at: input.publishNow ? nowIso : null,
+    created_by: actor.id,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const nextDocs = docs.map((d) => {
+    if (
+      input.publishNow &&
+      d.doc_type === input.doc_type &&
+      d.status === "published"
+    ) {
+      return { ...d, status: "archived" as const, updated_at: nowIso };
+    }
+    return d;
+  });
+
+  nextDocs.unshift(createdDoc);
+  writeStoredDocuments(nextDocs);
+
+  await logActivity(
+    actor.id,
+    input.publishNow ? "LEGAL_POLICY_PUBLISH" : "LEGAL_POLICY_CREATE",
+    "legal_policy",
+    createdDoc.id,
+    `${input.publishNow ? "نشر" : "إنشاء مسودة"} ${LEGAL_DOC_META[input.doc_type].shortLabel} - الإصدار ${version} (${title})`,
+    actor.name,
+    actor.id,
+  );
+
+  return createdDoc;
+}
+
+/**
+ * Admin: edits an existing DRAFT version. Published/archived versions remain immutable.
+ */
+export async function updateDraftLegalDocument(input: {
+  id: string;
+  version: string;
+  title: string;
+  content: string;
+  summary_of_changes?: string;
+  is_active?: boolean;
+}): Promise<LegalDocumentRecord> {
+  const docs = readStoredDocuments();
+  const existing = docs.find((d) => d.id === input.id);
+
+  if (!existing) {
+    throw new Error("تعذر العثور على المسودة المطلوبة.");
+  }
+  if (existing.status !== "draft") {
+    throw new Error(
+      "لا يمكن تعديل إصدار منشور أو مؤرشف مباشرة حفاظاً على سجل الموافقات. يرجى إنشاء إصدار جديد.",
+    );
+  }
+
+  const version = input.version.trim();
+  const title = input.title.trim();
+  const content = input.content.trim();
+  const summary = String(input.summary_of_changes || "").trim();
+
+  if (!version) throw new Error("يرجى تحديد رقم الإصدار.");
+  if (!title) throw new Error("يرجى إدخال عنوان الوثيقة.");
+  if (!content) throw new Error("يرجى إدخال نص الوثيقة القانونية.");
+
+  const duplicate = docs.find(
+    (d) =>
+      d.id !== input.id &&
+      d.doc_type === existing.doc_type &&
+      d.version.trim() === version,
+  );
+  if (duplicate) {
+    throw new Error(`رقم الإصدار (${version}) مستخدم مسبقاً لهذه الوثيقة.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedDoc: LegalDocumentRecord = {
+    ...existing,
+    version,
+    title,
+    content,
+    summary_of_changes: summary,
+    is_active:
+      input.is_active !== undefined ? input.is_active : existing.is_active,
+    updated_at: nowIso,
+  };
+
+  writeStoredDocuments(docs.map((d) => (d.id === input.id ? updatedDoc : d)));
+
+  const actor = getCurrentActor();
+  await logActivity(
+    actor.id,
+    "LEGAL_POLICY_UPDATE",
+    "legal_policy",
+    updatedDoc.id,
+    `تعديل مسودة ${LEGAL_DOC_META[updatedDoc.doc_type].shortLabel} - الإصدار ${updatedDoc.version}`,
+    actor.name,
+    actor.id,
+  );
+
+  return updatedDoc;
+}
+
+/**
+ * Admin: publishes an existing draft or archived version as the current active published policy.
+ */
+export async function publishLegalDocumentVersion(
+  documentId: string,
+): Promise<LegalDocumentRecord> {
+  const docs = readStoredDocuments();
+  const target = docs.find((d) => d.id === documentId);
+
+  if (!target) {
+    throw new Error("تعذر العثور على الإصدار المطلوب نشره.");
+  }
+
+  const nowIso = new Date().toISOString();
+  let publishedDoc: LegalDocumentRecord = {
+    ...target,
+    status: "published",
+    is_active: true,
+    published_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  const nextDocs = docs.map((d) => {
+    if (d.id === documentId) return publishedDoc;
+    if (d.doc_type === target.doc_type && d.status === "published") {
+      return { ...d, status: "archived" as const, updated_at: nowIso };
+    }
+    return d;
+  });
+
+  writeStoredDocuments(nextDocs);
+
+  const actor = getCurrentActor();
+  await logActivity(
+    actor.id,
+    "LEGAL_POLICY_PUBLISH",
+    "legal_policy",
+    publishedDoc.id,
+    `نشر وتفعيل ${LEGAL_DOC_META[publishedDoc.doc_type].shortLabel} - الإصدار ${publishedDoc.version}`,
+    actor.name,
+    actor.id,
+  );
+
+  return publishedDoc;
+}
+
+/**
+ * Admin: enables or disables displaying a legal document to users.
+ */
+export async function toggleLegalDocumentActive(
+  documentId: string,
+  isActive: boolean,
+): Promise<LegalDocumentRecord> {
+  const docs = readStoredDocuments();
+  const target = docs.find((d) => d.id === documentId);
+
+  if (!target) {
+    throw new Error("تعذر العثور على الإصدار المطلوب.");
+  }
+
+  const updatedDoc: LegalDocumentRecord = {
+    ...target,
+    is_active: isActive,
+    updated_at: new Date().toISOString(),
+  };
+
+  writeStoredDocuments(
+    docs.map((d) => (d.id === documentId ? updatedDoc : d)),
+  );
+
+  const actor = getCurrentActor();
+  await logActivity(
+    actor.id,
+    "LEGAL_POLICY_TOGGLE",
+    "legal_policy",
+    updatedDoc.id,
+    `${isActive ? "تفعيل عرض" : "إيقاف عرض"} ${LEGAL_DOC_META[updatedDoc.doc_type].shortLabel} - الإصدار ${updatedDoc.version}`,
+    actor.name,
+    actor.id,
+  );
+
+  return updatedDoc;
+}
+
+/**
+ * Admin: returns consent count grouped by document_id.
+ */
+export async function fetchConsentCountsByDocument(): Promise<
+  Record<string, number>
+> {
+  const counts: Record<string, number> = {};
+  for (const row of readStoredConsents()) {
+    if (!row.document_id) continue;
+    counts[row.document_id] = (counts[row.document_id] || 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * Admin: returns detailed user consent log for a specific document version.
+ */
+export async function fetchConsentsForDocument(
+  documentId: string,
+): Promise<LegalConsentWithProfile[]> {
+  return readStoredConsents()
+    .filter((r) => r.document_id === documentId)
+    .sort(
+      (a, b) =>
+        new Date(b.accepted_at).getTime() - new Date(a.accepted_at).getTime(),
+    )
+    .map((row) => ({
+      ...row,
+      user_name: String(row.user_name || "مستخدم"),
+      user_mobile: String(row.user_mobile || "غير مسجل"),
+      user_role: String(row.user_role || "user"),
+    }));
+}
+
+/**
+ * Reads the authenticated user's own consent records from local storage.
+ */
+export async function fetchUserConsents(userId: string): Promise<{
+  consents: LegalConsentRecord[];
+  migrationMissing: boolean;
+}> {
+  if (!userId) return { consents: [], migrationMissing: false };
+  const consents = readStoredConsents()
+    .filter((c) => c.user_id === userId)
+    .sort(
+      (a, b) =>
+        new Date(b.accepted_at).getTime() - new Date(a.accepted_at).getTime(),
+    );
+  return { consents, migrationMissing: false };
+}
+
+/**
+ * Returns active published legal documents that the user has NOT yet accepted at the current version.
+ */
+export async function getPendingRequiredConsents(userId: string): Promise<{
+  pending: LegalDocumentRecord[];
+  active: ActiveLegalDocumentsBundle;
+  userConsents: LegalConsentRecord[];
+}> {
+  const active = await fetchActiveLegalDocuments();
+  const { consents } = await fetchUserConsents(userId);
+
+  const acceptedKeys = new Set(
+    consents
+      .filter((c) => c.status === "accepted")
+      .map((c) => `${c.doc_type}::${c.version}`),
+  );
+
+  const pending: LegalDocumentRecord[] = [];
+  for (const docType of LEGAL_DOC_TYPES) {
+    const doc = active[docType];
+    if (doc && doc.status === "published" && doc.is_active) {
+      if (!acceptedKeys.has(`${doc.doc_type}::${doc.version}`)) {
+        pending.push(doc);
+      }
+    }
+  }
+
+  return { pending, active, userConsents: consents };
+}
+
+/**
+ * Records an immutable user acceptance locally (no database table required).
+ */
+export async function recordUserConsent(input: {
+  userId: string;
+  document: LegalDocumentRecord;
+  userName?: string;
+  userMobile?: string;
+  userRole?: string;
+}): Promise<void> {
+  if (!input.userId) throw new Error("معرف المستخدم غير متوفر.");
+  if (!input.document?.id) throw new Error("الوثيقة القانونية غير صالحة.");
+
+  const consents = readStoredConsents();
+  const exists = consents.some(
+    (c) =>
+      c.user_id === input.userId &&
+      c.doc_type === input.document.doc_type &&
+      c.version === input.document.version,
+  );
+  if (exists) return;
+
+  let resolvedName = input.userName;
+  let resolvedMobile = input.userMobile;
+  let resolvedRole = input.userRole;
+
+  try {
+    if ((!resolvedName || !resolvedMobile) && typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem("lawyerAppLastUser");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.id === input.userId) {
+          resolvedName =
+            resolvedName || parsed?.user_metadata?.full_name || parsed?.email;
+          resolvedMobile =
+            resolvedMobile || parsed?.user_metadata?.mobile_number;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const record: LegalConsentRecord = {
+    id: generateLocalId("consent"),
+    user_id: input.userId,
+    doc_type: input.document.doc_type,
+    document_id: input.document.id,
+    version: input.document.version,
+    status: "accepted",
+    accepted_at: new Date().toISOString(),
+    user_agent:
+      typeof navigator !== "undefined"
+        ? navigator.userAgent.slice(0, 300)
+        : null,
+    user_name: resolvedName || "مستخدم",
+    user_mobile: resolvedMobile || "غير مسجل",
+    user_role: resolvedRole || "user",
+  };
+
+  consents.unshift(record);
+  writeStoredConsents(consents);
+}
+
+export async function recordBatchUserConsents(
+  userId: string,
+  documents: LegalDocumentRecord[],
+  meta?: { userName?: string; userMobile?: string; userRole?: string },
+): Promise<void> {
+  for (const doc of documents) {
+    await recordUserConsent({
+      userId,
+      document: doc,
+      userName: meta?.userName,
+      userMobile: meta?.userMobile,
+      userRole: meta?.userRole,
+    });
   }
 }

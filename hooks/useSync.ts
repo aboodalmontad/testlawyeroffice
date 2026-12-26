@@ -55,7 +55,6 @@ import {
   DOC_DELIVERY_AUDIT_ENTITY,
   isDocumentDeliveredToAllUsers,
   isDocumentExpiredForCloud,
-  isDocumentPendingCloudUpload,
   isLocalRecordDirtyAgainstLedger,
   loadSyncCursor,
   recordDocumentDeliveryReceipt,
@@ -103,6 +102,7 @@ export interface PullSyncOptions {
   recordIdsByTable?: Record<string, string[]>;
   deletionHints?: SyncDeletion[];
   immediate?: boolean;
+  forceFull?: boolean;
   reason?: string;
 }
 
@@ -587,7 +587,7 @@ export const cleanup_expired_cloud_documents = async (
   supabase: any,
   officeOwnerId: string,
   log?: SmartSyncEngineDeps["log"],
-  options?: { targetDocIds?: string[]; excludeDocIds?: Set<string> },
+  options?: { targetDocIds?: string[] },
 ): Promise<any[]> => {
   if (!supabase || !officeOwnerId) return [];
 
@@ -618,8 +618,7 @@ export const cleanup_expired_cloud_documents = async (
     const activeCloudDocs = (cloudDocs || []).filter(
       (doc: any) =>
         typeof doc?.storage_path === "string" &&
-        doc.storage_path.trim().length > 0 &&
-        !options?.excludeDocIds?.has(doc.id),
+        doc.storage_path.trim().length > 0,
     );
     if (activeCloudDocs.length === 0) return [];
 
@@ -785,6 +784,7 @@ export const cleanup_expired_cloud_documents = async (
 const buildDeletedIdsSets = (
   localDeletedIds: DeletedIds,
   remoteDeletions: SyncDeletion[],
+  remoteFlatData?: Partial<FlatData>,
 ) => {
   const remote_deletion_ids_set = new Set<string>();
   const remote_deletions_by_table: Record<string, Set<string>> = {
@@ -807,10 +807,40 @@ const buildDeletedIdsSets = (
     stage_rollovers: new Set(),
   };
 
+  // Index live remote updated_at timestamps per table/id so an older deletion tombstone
+  // never hides a record that was subsequently restored from a backup (updated_at > deleted_at).
+  const remoteUpdatedAtByTable = new Map<string, Map<string, number>>();
+  if (remoteFlatData) {
+    for (const [tbl, rows] of Object.entries(remoteFlatData)) {
+      if (!Array.isArray(rows) || rows.length === 0) continue;
+      const map = new Map<string, number>();
+      for (const r of rows) {
+        const rid = String(getSyncItemId(r) ?? "");
+        const ts = safe_revive_date(r?.updated_at || 0).getTime();
+        if (rid && Number.isFinite(ts) && ts > 0) {
+          map.set(rid, ts);
+        }
+      }
+      if (map.size > 0) {
+        remoteUpdatedAtByTable.set(tbl, map);
+      }
+    }
+  }
+
   (remoteDeletions || []).forEach((d) => {
     if (d.record_id) {
-      remote_deletion_ids_set.add(d.record_id);
       const tbl = d.table_name || "";
+      const mappedTbl = tbl === "documents" ? "case_documents" : tbl;
+      const liveTs =
+        remoteUpdatedAtByTable.get(mappedTbl)?.get(String(d.record_id)) ??
+        remoteUpdatedAtByTable.get(tbl)?.get(String(d.record_id));
+      const delTs = safe_revive_date(d.deleted_at || 0).getTime();
+      if (liveTs && (!delTs || liveTs > delTs)) {
+        // Server has a live record restored/updated AFTER this deletion tombstone -> ignore stale tombstone
+        return;
+      }
+
+      remote_deletion_ids_set.add(d.record_id);
       if (remote_deletions_by_table[tbl]) {
         remote_deletions_by_table[tbl].add(d.record_id);
       }
@@ -1292,11 +1322,29 @@ export const executeSmartSyncCycle = async (
   let hadDocStateChange = false;
   let docUploadFailureCount = 0;
   if (direction === "push" || direction === "bidirectional") {
-    // Never filter out documents by age or creation date — eligibility depends
-    // strictly on actual sync state (pending_upload, retryable error, or incomplete state).
-    const pending_docs = (deps.localData.documents || []).filter((d) =>
-      isDocumentPendingCloudUpload(d, deps.excludedDocIds),
+    const raw_pending_docs = (deps.localData.documents || []).filter(
+      (d) =>
+        d.local_state === "pending_upload" &&
+        !deps.excludedDocIds?.has(d.id),
     );
+
+    const pending_docs: typeof raw_pending_docs = [];
+    for (const d of raw_pending_docs) {
+      if (isDocumentExpiredForCloud(d)) {
+        // Older than 30 days: keep locally only, never upload to cloud storage
+        if (!deps.skipFileUploadsAndDb) {
+          d.local_state = "synced";
+          d.storage_path = "";
+          hadDocStateChange = true;
+          deps.log?.(
+            "info",
+            `تم إبقاء الوثيقة «${d.name}» محلياً فقط لأن تاريخ إضافتها أقدم من 30 يوماً.`,
+          );
+        }
+        continue;
+      }
+      pending_docs.push(d);
+    }
 
     if (pending_docs.length > 0 && !deps.skipFileUploadsAndDb) {
       deps.log?.("info", `جاري رفع ${pending_docs.length} وثائق...`);
@@ -1311,7 +1359,6 @@ export const executeSmartSyncCycle = async (
         SYNC_CONFIG.MAX_CONCURRENT_FILE_UPLOADS,
         async (doc) => {
           if (!isActive()) return;
-          const previousState = doc.local_state;
           try {
             if (
               doc.size &&
@@ -1332,30 +1379,7 @@ export const executeSmartSyncCycle = async (
             const file = await db.get(DOCS_FILES_STORE_NAME, doc.id);
             if (!isActive()) return;
             if (file) {
-              const actualFileSize =
-                typeof file.size === "number" ? file.size : doc.size;
-              if (
-                actualFileSize &&
-                actualFileSize > SYNC_CONFIG.MAX_FILE_UPLOAD_SIZE_BYTES
-              ) {
-                doc.local_state = "error";
-                doc.updated_at = new Date().toISOString();
-                hadDocStateChange = true;
-                docUploadFailureCount += 1;
-                deps.log?.(
-                  "warning",
-                  `فشل رفع الوثيقة: ${doc.name}`,
-                  "حجم الملف يتجاوز الحد الأقصى للمزامنة السحابية (5 ميغابايت)، وتم حفظه محلياً على جهازك بنجاح.",
-                );
-                return;
-              }
-
-              const extFromName = doc.name?.includes(".")
-                ? `.${doc.name.split(".").pop()}`
-                : "";
-              let storage_path =
-                doc.storage_path?.trim() ||
-                `${officeOwnerId}/${doc.case_id}/${doc.id}${extFromName}`;
+              let storage_path = doc.storage_path || `${officeOwnerId}/${doc.case_id}/${doc.id}`;
               const parts = storage_path.split("/");
               const filename = parts.pop() || "";
 
@@ -1365,18 +1389,16 @@ export const executeSmartSyncCycle = async (
               ) {
                 const extension = filename.includes(".")
                   ? filename.split(".").pop()
-                  : doc.name?.includes(".")
-                    ? doc.name.split(".").pop()
-                    : "";
+                  : "";
                 const safe_filename = `${doc.id}${extension ? "." + extension : ""}`;
                 storage_path = [...parts, safe_filename].join("/");
+                doc.storage_path = storage_path;
+                doc.updated_at = new Date().toISOString();
               }
 
-              const storageBucket = supabase.storage.from("documents");
-              const { data: upload_data, error: upload_error } =
-                await storageBucket.upload(storage_path, file, {
-                  upsert: true,
-                });
+              const { error: upload_error } = await supabase.storage
+                .from("documents")
+                .upload(storage_path, file, { upsert: true });
 
               if (upload_error) {
                 doc.local_state = "error";
@@ -1388,66 +1410,19 @@ export const executeSmartSyncCycle = async (
                   `فشل رفع الوثيقة: ${doc.name}`,
                   upload_error.message,
                 );
-                return;
-              }
-
-              // Verify cloud object existence before marking synced
-              let cloudFileVerified = Boolean(
-                upload_data?.path || storage_path,
-              );
-              if (
-                cloudFileVerified &&
-                typeof storageBucket.list === "function"
-              ) {
-                try {
-                  const verifyParts = storage_path.split("/");
-                  const verifyFile = verifyParts.pop() || "";
-                  const verifyFolder = verifyParts.join("/");
-                  const { data: listed, error: listError } =
-                    await storageBucket.list(verifyFolder, {
-                      search: verifyFile,
-                      limit: 20,
-                    });
-                  if (!listError && Array.isArray(listed)) {
-                    cloudFileVerified = listed.some(
-                      (entry: any) => entry?.name === verifyFile,
-                    );
-                  }
-                } catch {
-                  // If list isn't permitted by storage RLS, rely on successful upload response
-                }
-              }
-
-              if (!cloudFileVerified) {
-                doc.local_state = "error";
+              } else {
+                doc.local_state = "synced";
                 doc.updated_at = new Date().toISOString();
                 hadDocStateChange = true;
-                docUploadFailureCount += 1;
-                deps.log?.(
-                  "warning",
-                  `تعذر التحقق من وجود الوثيقة في التخزين السحابي: ${doc.name}`,
-                  "تم الاحتفاظ بالملف محلياً وستُعاد المحاولة تلقائياً.",
-                );
-                return;
+                uploaded_doc_ids.push(doc.id);
+                void recordDocumentDeliveryReceipt({
+                  supabase,
+                  officeOwnerId,
+                  userId: currentUser.id,
+                  docId: doc.id,
+                  userName: currentUser.user_metadata?.full_name || currentUser.email,
+                });
               }
-
-              doc.storage_path = storage_path;
-              doc.local_state = "synced";
-              doc.updated_at = new Date().toISOString();
-              hadDocStateChange = true;
-              uploaded_doc_ids.push(doc.id);
-              void recordDocumentDeliveryReceipt({
-                supabase,
-                officeOwnerId,
-                userId: currentUser.id,
-                docId: doc.id,
-                userName:
-                  currentUser.user_metadata?.full_name || currentUser.email,
-              });
-            } else if (previousState === "error") {
-              // Binary not in IndexedDB and state was already "error":
-              // likely a failed remote download rather than a local upload.
-              // Keep record intact without creating a false upload error loop.
             } else {
               doc.local_state = "error";
               doc.updated_at = new Date().toISOString();
@@ -1606,15 +1581,7 @@ export const executeSmartSyncCycle = async (
     }
   }
 
-  if (uploaded_doc_ids.length > 0) {
-    dirtyTablesSet.add("case_documents");
-    const existingDocDirtySet =
-      dirtySetByTable.get("case_documents") || new Set<string>();
-    for (const id of uploaded_doc_ids) {
-      existingDocDirtySet.add(String(id));
-    }
-    dirtySetByTable.set("case_documents", existingDocDirtySet);
-  } else if (hadDocStateChange) {
+  if (uploaded_doc_ids.length > 0 || hadDocStateChange) {
     dirtyTablesSet.add("case_documents");
   }
 
@@ -1810,13 +1777,14 @@ export const executeSmartSyncCycle = async (
   if (
     !deps.skipFileUploadsAndDb &&
     direction !== "pull" &&
-    (executionMode === "full" || hasLocalExpiredCloudDocs)
+    (executionMode === "full" ||
+      hasLocalExpiredCloudDocs ||
+      uploaded_doc_ids.length > 0)
   ) {
     expiredCloudClearedRows = await cleanup_expired_cloud_documents(
       supabase,
       officeOwnerId,
       deps.log,
-      { excludeDocIds: new Set(uploaded_doc_ids) },
     );
     if (!isActive()) {
       return makeOutcome("cancelled", existingCursor);
@@ -1966,6 +1934,7 @@ export const executeSmartSyncCycle = async (
     const { deleted_ids_sets } = buildDeletedIdsSets(
       deps.deletedIds,
       remote_deletions,
+      remote_flat_data,
     );
     const fresh_data = constructAppDataFromFlat(
       remote_flat_data,
@@ -2008,6 +1977,7 @@ export const executeSmartSyncCycle = async (
   const { remote_deletion_ids_set, deleted_ids_sets } = buildDeletedIdsSets(
     deps.deletedIds,
     remote_deletions,
+    remote_flat_data,
   );
 
   const flat_upserts: Partial<FlatData> = {};
@@ -2991,7 +2961,7 @@ export const use_sync = ({
       ).some((arr: any) => Array.isArray(arr) && arr.length > 0);
       const has_pending_docs = (
         local_data_ref.current?.documents || []
-      ).some((d) => isDocumentPendingCloudUpload(d, excluded_doc_ids_ref.current));
+      ).some((d) => d.local_state === "pending_upload");
       const has_queued_dirty = hasDirtyRecordsInMap(dirty_records_ref?.current);
 
       const current_user = user_ref.current;
@@ -3160,6 +3130,7 @@ export const use_sync = ({
       extras?: {
         recordIdsByTable?: Record<string, string[]>;
         deletionHints?: SyncDeletion[];
+        forceFull?: boolean;
       },
     ): Promise<SyncRunResult> => {
       if (
@@ -3181,9 +3152,10 @@ export const use_sync = ({
         deleted_ids_ref.current || {},
       ).some((arr: any) => Array.isArray(arr) && arr.length > 0);
       if (
-        is_dirty_ref.current ||
-        hasDirtyRecordsInMap(dirty_records_ref?.current) ||
-        has_pending_deletions_now
+        !extras?.forceFull &&
+        (is_dirty_ref.current ||
+          hasDirtyRecordsInMap(dirty_records_ref?.current) ||
+          has_pending_deletions_now)
       ) {
         // Local modifications waiting -> run bidirectional so local edits are preserved and pushed atomically
         return manual_sync({
@@ -3249,6 +3221,7 @@ export const use_sync = ({
               },
               {
                 direction: "pull",
+                forceFull: Boolean(extras?.forceFull),
                 hintedTables,
                 recordIdsByTable: extras?.recordIdsByTable,
                 deletionHints: extras?.deletionHints,
@@ -3313,6 +3286,7 @@ export const use_sync = ({
           {
             recordIdsByTable: options.recordIdsByTable,
             deletionHints: options.deletionHints,
+            forceFull: options.forceFull,
           },
         );
       }
