@@ -9,6 +9,7 @@ import {
   to_input_date_string,
   safe_revive_date,
   parse_input_date_string,
+  get_holiday_warning_details,
 } from "../utils/dateUtils";
 import {
   PrintIcon,
@@ -571,72 +572,114 @@ const HomePage: React.FC<HomePageProps> = ({
     const parsed_next = parse_input_date_string(session_data.next_session_date);
     session_data.next_session_date = parsed_next ? to_input_date_string(parsed_next) : undefined;
 
-    set_clients((prev) =>
-      prev.map((c) =>
-        c.id === session_modal.client!.id
-          ? {
-              ...c,
-              updated_at: new Date().toISOString(),
-              cases: c.cases.map((cs) =>
-                cs.id === session_modal.caseItem!.id
-                  ? {
-                      ...cs,
-                      updated_at: new Date().toISOString(),
-                      stages: cs.stages.map((st) => {
-                        if (st.id === session_modal.stage!.id) {
-                          const session_index = st.sessions.findIndex(
-                            (s) => s.id === session_modal.session!.id
-                          );
-                          const original_session = st.sessions[session_index];
-                          const original_date = original_session?.date;
+    const original_session_date = to_input_date_string(session_modal.session.date);
+    const original_next_date = to_input_date_string(session_modal.session.next_session_date);
 
-                          const updated_sessions = st.sessions.map((s, idx) => {
-                            if (s.id === session_modal.session!.id) {
-                              return {
-                                ...s,
-                                ...session_data,
-                                updated_at: new Date().toISOString(),
-                              };
-                            }
-                            const is_previous_by_index = idx === session_index - 1;
-                            const is_previous_by_date = s.next_session_date === original_date;
-                            if (is_previous_by_index || is_previous_by_date) {
-                              return {
-                                ...s,
-                                next_session_date: session_data.date,
-                                next_postponement_reason: session_data.postponement_reason,
-                                updated_at: new Date().toISOString(),
-                              };
-                            }
-                            return s;
-                          });
+    const next_holiday =
+      session_data.next_session_date &&
+      session_data.next_session_date !== original_next_date
+        ? get_holiday_warning_details(session_data.next_session_date, "ترحيل الجلسة")
+        : null;
+    const date_holiday =
+      session_data.date !== original_session_date
+        ? get_holiday_warning_details(session_data.date, "حفظ موعد الجلسة")
+        : null;
 
-                          const is_first = session_modal.session!.id.endsWith("-first");
-                          const new_first_date = is_first && session_data.date !== undefined ? session_data.date : st.first_session_date;
-                          const new_court = is_first && session_data.court !== undefined ? session_data.court : st.court;
-                          const new_case_number = is_first && session_data.case_number !== undefined ? session_data.case_number : st.case_number;
+    const perform_session_edit = () => {
+      set_clients((prev) =>
+        prev.map((c) =>
+          c.id === session_modal.client!.id
+            ? {
+                ...c,
+                updated_at: new Date().toISOString(),
+                cases: c.cases.map((cs) =>
+                  cs.id === session_modal.caseItem!.id
+                    ? {
+                        ...cs,
+                        updated_at: new Date().toISOString(),
+                        stages: cs.stages.map((st) => {
+                          if (st.id === session_modal.stage!.id) {
+                            const session_index = st.sessions.findIndex(
+                              (s) => s.id === session_modal.session!.id
+                            );
+                            const original_session = st.sessions[session_index];
+                            const original_date = original_session?.date;
 
-                          return {
-                            ...st,
-                            first_session_date: new_first_date,
-                            court: new_court,
-                            case_number: new_case_number,
-                            sessions: updated_sessions,
-                            updated_at: new Date().toISOString(),
-                          };
-                        }
-                        return st;
-                      }),
-                    }
-                  : cs,
-              ),
-            }
-          : c,
-      ),
-    );
+                            const updated_sessions = st.sessions.map((s, idx) => {
+                              if (s.id === session_modal.session!.id) {
+                                return {
+                                  ...s,
+                                  ...session_data,
+                                  updated_at: new Date().toISOString(),
+                                };
+                              }
+                              const is_previous_by_index = idx === session_index - 1;
+                              const is_previous_by_date = s.next_session_date === original_date;
+                              if (is_previous_by_index || is_previous_by_date) {
+                                return {
+                                  ...s,
+                                  next_session_date: session_data.date,
+                                  next_postponement_reason: session_data.postponement_reason,
+                                  updated_at: new Date().toISOString(),
+                                };
+                              }
+                              return s;
+                            });
 
-    set_session_modal({ is_open: false, session: null, stage: null, caseItem: null, client: null });
-    showFeedback("تم تحديث الجلسة بنجاح.", "success");
+                            const is_first = session_modal.session!.id.endsWith("-first");
+                            const new_first_date = is_first && session_data.date !== undefined ? session_data.date : st.first_session_date;
+                            const new_court = is_first && session_data.court !== undefined ? session_data.court : st.court;
+                            const new_case_number = is_first && session_data.case_number !== undefined ? session_data.case_number : st.case_number;
+
+                            return {
+                              ...st,
+                              first_session_date: new_first_date,
+                              court: new_court,
+                              case_number: new_case_number,
+                              sessions: updated_sessions,
+                              updated_at: new Date().toISOString(),
+                            };
+                          }
+                          return st;
+                        }),
+                      }
+                    : cs,
+                ),
+              }
+            : c,
+        ),
+      );
+
+      set_session_modal({ is_open: false, session: null, stage: null, caseItem: null, client: null });
+      showFeedback("تم تحديث الجلسة بنجاح.", "success");
+    };
+
+    if (next_holiday && date_holiday) {
+      confirm({
+        title: "تنبيه: تواريخ الجلسة تصادف عطلة",
+        message: `تاريخ الجلسة: ${date_holiday.shortMessage.replace("تنبيه: ", "")} (${date_holiday.formattedDate}).\nتاريخ الجلسة القادمة: ${next_holiday.shortMessage.replace("تنبيه: ", "")} (${next_holiday.formattedDate}).\nهل توافق على حفظ التعديلات رغم ذلك؟`,
+        confirmText: "نعم، موافق",
+        cancelText: "إلغاء",
+        variant: "warning",
+        onConfirm: perform_session_edit,
+      });
+      return;
+    }
+
+    const active_holiday = next_holiday || date_holiday;
+    if (active_holiday) {
+      confirm({
+        title: active_holiday.title,
+        message: active_holiday.message,
+        confirmText: "نعم، موافق",
+        cancelText: "إلغاء",
+        variant: "warning",
+        onConfirm: perform_session_edit,
+      });
+      return;
+    }
+
+    perform_session_edit();
   };
 
   React.useEffect(() => {
@@ -2918,18 +2961,35 @@ const HomePage: React.FC<HomePageProps> = ({
                 <label className="block text-sm font-medium text-gray-700">
                   تاريخ الجلسة
                 </label>
-                <div className="mt-1">
-                  <DatePicker
-                    value={session_form_data.date}
-                    onChange={(date) =>
-                      set_session_form_data((p: any) => ({
-                        ...p,
-                        date,
-                      }))
-                    }
-                    required
-                  />
-                </div>
+                {(() => {
+                  const dateHolidayWarning = session_form_data.date
+                    ? get_holiday_warning_details(session_form_data.date)
+                    : null;
+                  return (
+                    <div className="mt-1">
+                      <DatePicker
+                        value={session_form_data.date}
+                        onChange={(date) =>
+                          set_session_form_data((p: any) => ({
+                            ...p,
+                            date,
+                          }))
+                        }
+                        required
+                        className={
+                          dateHolidayWarning
+                            ? "border-amber-400 focus:ring-amber-400 bg-amber-50/40"
+                            : ""
+                        }
+                      />
+                      {dateHolidayWarning && (
+                        <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+                          {dateHolidayWarning.shortMessage}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>
@@ -2995,17 +3055,34 @@ const HomePage: React.FC<HomePageProps> = ({
                 <label className="block text-sm font-medium text-gray-700">
                   تاريخ الجلسة القادمة
                 </label>
-                <div className="mt-1">
-                  <DatePicker
-                    value={session_form_data.next_session_date || ""}
-                    onChange={(date) =>
-                      set_session_form_data((p: any) => ({
-                        ...p,
-                        next_session_date: date,
-                      }))
-                    }
-                  />
-                </div>
+                {(() => {
+                  const nextHolidayWarning = session_form_data.next_session_date
+                    ? get_holiday_warning_details(session_form_data.next_session_date)
+                    : null;
+                  return (
+                    <div className="mt-1">
+                      <DatePicker
+                        value={session_form_data.next_session_date || ""}
+                        onChange={(date) =>
+                          set_session_form_data((p: any) => ({
+                            ...p,
+                            next_session_date: date,
+                          }))
+                        }
+                        className={
+                          nextHolidayWarning
+                            ? "border-amber-400 focus:ring-amber-400 bg-amber-50/40"
+                            : ""
+                        }
+                      />
+                      {nextHolidayWarning && (
+                        <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+                          {nextHolidayWarning.shortMessage}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>

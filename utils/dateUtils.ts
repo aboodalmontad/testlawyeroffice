@@ -224,7 +224,7 @@ const fixed_holidays: { month: number; day: number; name: string }[] = [
   { month: 11, day: 25, name: "عيد الميلاد المجيد" },
 ];
 
-// Approximations for floating holidays for 2024-2026.
+// Approximations for floating holidays for 2024-2028.
 const floating_holidays: {
   [year: number]: {
     month: number;
@@ -256,6 +256,21 @@ const floating_holidays: {
     { month: 3, day: 5, name: "عيد الفصح (غربي)" },
     { month: 3, day: 12, name: "عيد الفصح (شرقي)" },
   ],
+  2027: [
+    { month: 2, day: 9, name: "عيد الفطر", length: 3 },
+    { month: 2, day: 28, name: "عيد الفصح (غربي)" },
+    { month: 4, day: 2, name: "عيد الفصح (شرقي)" },
+    { month: 4, day: 16, name: "عيد الأضحى", length: 4 },
+    { month: 5, day: 6, name: "رأس السنة الهجرية" },
+    { month: 7, day: 15, name: "المولد النبوي الشريف" },
+  ],
+  2028: [
+    { month: 1, day: 27, name: "عيد الفطر", length: 3 },
+    { month: 3, day: 16, name: "عيد الفصح (غربي وشرقي)" },
+    { month: 4, day: 5, name: "عيد الأضحى", length: 4 },
+    { month: 4, day: 25, name: "رأس السنة الهجرية" },
+    { month: 7, day: 3, name: "المولد النبوي الشريف" },
+  ],
 };
 
 /**
@@ -264,8 +279,9 @@ const floating_holidays: {
  * @returns True if the date is a Friday or Saturday.
  */
 export const is_weekend = (date: Date | string): boolean => {
+  if (!date) return false;
   const d = safe_revive_date(date);
-  if (isNaN(d.getTime())) return false;
+  if (isNaN(d.getTime()) || d.getTime() === 0) return false;
   const day = d.getDay();
   return day === 5 || day === 6; // 5 = Friday, 6 = Saturday
 };
@@ -285,12 +301,14 @@ export const is_holiday = (date: Date | string): boolean => {
  * @returns The name of the holiday if it is one, otherwise null.
  */
 export const get_public_holiday = (date: Date | string): string | null => {
+  if (!date) return null;
   const d = safe_revive_date(date);
-  if (isNaN(d.getTime())) return null;
+  if (isNaN(d.getTime()) || d.getTime() === 0) return null;
 
   const year = d.getFullYear();
   const month = d.getMonth();
   const day = d.getDate();
+  const dOnly = new Date(year, month, day);
 
   // Check fixed holidays
   const fixed_holiday = fixed_holidays.find(
@@ -309,7 +327,7 @@ export const get_public_holiday = (date: Date | string): string | null => {
       const end_date = new Date(start_date);
       end_date.setDate(start_date.getDate() + holiday.length - 1);
 
-      if (d >= start_date && d <= end_date) {
+      if (dOnly >= start_date && dOnly <= end_date) {
         return holiday.name;
       }
     } else {
@@ -321,4 +339,67 @@ export const get_public_holiday = (date: Date | string): string | null => {
   }
 
   return null;
+};
+
+export interface HolidayWarningDetails {
+  isHoliday: boolean;
+  holidayName: string | null;
+  isWeekend: boolean;
+  dayName: string;
+  formattedDate: string;
+  title: string;
+  message: string;
+  shortMessage: string;
+}
+
+/**
+ * Returns structured Arabic warning copy if the given date falls on an
+ * official Syrian public holiday and/or a weekend (Friday/Saturday).
+ */
+export const get_holiday_warning_details = (
+  date: Date | string | null | undefined,
+  actionLabel = "ترحيل الجلسة",
+): HolidayWarningDetails | null => {
+  if (!date) return null;
+  const d = safe_revive_date(date);
+  if (isNaN(d.getTime()) || d.getTime() === 0) return null;
+
+  const holidayName = get_public_holiday(d);
+  const isWknd = is_weekend(d);
+
+  if (!holidayName && !isWknd) return null;
+
+  const dayName = new Intl.DateTimeFormat("ar-SY", { weekday: "long" }).format(
+    d,
+  );
+  const formattedDate = format_date(d);
+
+  let title = "تنبيه: تاريخ الجلسة عطلة";
+  let reasonLine = "";
+  let shortMessage = "";
+
+  if (holidayName && isWknd) {
+    title = "تنبيه: عطلة رسمية ونهاية أسبوع";
+    reasonLine = `التاريخ المحدد (${formattedDate}) يصادف عطلة رسمية (${holidayName}) ويوم عطلة أسبوعية (${dayName}).`;
+    shortMessage = `تنبيه: يصادف عطلة رسمية (${holidayName}) وعطلة أسبوعية (${dayName})`;
+  } else if (holidayName) {
+    title = "تنبيه: عطلة رسمية";
+    reasonLine = `التاريخ المحدد (${formattedDate}) يصادف عطلة رسمية (${holidayName}).`;
+    shortMessage = `تنبيه: يصادف عطلة رسمية (${holidayName})`;
+  } else {
+    title = "تنبيه: عطلة نهاية أسبوع";
+    reasonLine = `التاريخ المحدد (${formattedDate}) يصادف يوم عطلة أسبوعية (${dayName}).`;
+    shortMessage = `تنبيه: يصادف يوم عطلة أسبوعية (${dayName})`;
+  }
+
+  return {
+    isHoliday: Boolean(holidayName),
+    holidayName,
+    isWeekend: isWknd,
+    dayName,
+    formattedDate,
+    title,
+    message: `${reasonLine}\nهل توافق على ${actionLabel} إلى هذا اليوم؟`,
+    shortMessage,
+  };
 };

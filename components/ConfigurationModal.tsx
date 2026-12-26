@@ -552,7 +552,7 @@ BEGIN
         false,
         CASE WHEN resolved_lawyer_id IS NOT NULL THEN '{"office_approved": false}'::jsonb ELSE NULL END,
         CURRENT_DATE,
-        COALESCE(lawyer_sub_end, (CURRENT_DATE + interval '45 days')::date)
+        COALESCE(lawyer_sub_end, (CURRENT_DATE + interval '60 days')::date)
     )
     ON CONFLICT (id) DO UPDATE SET
         full_name = COALESCE(NULLIF(btrim(EXCLUDED.full_name), ''), public.profiles.full_name),

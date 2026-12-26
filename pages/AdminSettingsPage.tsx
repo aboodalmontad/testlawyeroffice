@@ -16,6 +16,7 @@ import { defaultUserApprovalSoundBase64 } from "../components/RealtimeNotifier";
 import AdminLandingSettingsCard from "../components/AdminLandingSettingsCard";
 import AdminGuideSettingsCard from "../components/AdminGuideSettingsCard";
 import AdminSiteLogoCard from "../components/AdminSiteLogoCard";
+import AdminCloudRetentionCard from "../components/AdminCloudRetentionCard";
 import AdminLegalPoliciesPage from "./AdminLegalPoliciesPage";
 
 const USER_APPROVAL_SOUND_KEY = "customUserApprovalSound";
@@ -248,6 +249,9 @@ const AdminSettingsPage: React.FC<AdminSettingsPageProps> = ({
               </p>
             </div>
           </div>
+
+        {/* Cloud Document Retention Settings */}
+        <AdminCloudRetentionCard />
 
         {/* Site Logo Branding Settings */}
         <AdminSiteLogoCard />

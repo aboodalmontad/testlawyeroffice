@@ -20,6 +20,7 @@ import {
   getCalendarYearFromDate,
   to_input_date_string,
   parse_input_date_string,
+  get_holiday_warning_details,
 } from "../utils/dateUtils";
 import PrintableClientReport from "../components/PrintableClientReport";
 import { printElement } from "../utils/printUtils";
@@ -795,52 +796,98 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
           ? to_input_date_string(parsed_next)
           : undefined;
 
-        set_clients((prev) =>
-          prev.map((c) =>
-            c.id === context.client.id
-              ? {
-                  ...c,
-                  updated_at: new Date().toISOString(),
-                  cases: c.cases.map((cs) =>
-                    cs.id === context.case.id
-                      ? {
-                          ...cs,
-                          updated_at: new Date().toISOString(),
-                          stages: cs.stages.map((st) => {
-                            if (st.id === context.stage.id) {
-                              const updated_sessions = st.sessions.map((s) =>
-                                s.id === context.item.id
-                                  ? {
-                                      ...s,
-                                      ...session_data,
-                                      updated_at: new Date().toISOString(),
-                                    }
-                                  : s,
-                              );
+        const original_session_date = to_input_date_string(context.item.date);
+        const original_next_date = to_input_date_string(context.item.next_session_date);
+        const next_holiday =
+          session_data.next_session_date &&
+          session_data.next_session_date !== original_next_date
+            ? get_holiday_warning_details(
+                session_data.next_session_date,
+                "ترحيل الجلسة",
+              )
+            : null;
+        const date_holiday =
+          session_data.date !== original_session_date
+            ? get_holiday_warning_details(session_data.date, "حفظ موعد الجلسة")
+            : null;
 
-                              const is_first = context.item.id.endsWith("-first");
-                              const new_first_date = is_first && session_data.date !== undefined ? session_data.date : st.first_session_date;
-                              const new_court = is_first && session_data.court !== undefined ? session_data.court : st.court;
-                              const new_case_number = is_first && session_data.case_number !== undefined ? session_data.case_number : st.case_number;
+        const perform_edit_session = () => {
+          set_clients((prev) =>
+            prev.map((c) =>
+              c.id === context.client.id
+                ? {
+                    ...c,
+                    updated_at: new Date().toISOString(),
+                    cases: c.cases.map((cs) =>
+                      cs.id === context.case.id
+                        ? {
+                            ...cs,
+                            updated_at: new Date().toISOString(),
+                            stages: cs.stages.map((st) => {
+                              if (st.id === context.stage.id) {
+                                const updated_sessions = st.sessions.map((s) =>
+                                  s.id === context.item.id
+                                    ? {
+                                        ...s,
+                                        ...session_data,
+                                        updated_at: new Date().toISOString(),
+                                      }
+                                    : s,
+                                );
 
-                              return {
-                                ...st,
-                                first_session_date: new_first_date,
-                                court: new_court,
-                                case_number: new_case_number,
-                                sessions: updated_sessions,
-                                updated_at: new Date().toISOString(),
-                              };
-                            }
-                            return st;
-                          }),
-                        }
-                      : cs,
-                  ),
-                }
-              : c,
-          ),
-        );
+                                const is_first = context.item.id.endsWith("-first");
+                                const new_first_date = is_first && session_data.date !== undefined ? session_data.date : st.first_session_date;
+                                const new_court = is_first && session_data.court !== undefined ? session_data.court : st.court;
+                                const new_case_number = is_first && session_data.case_number !== undefined ? session_data.case_number : st.case_number;
+
+                                return {
+                                  ...st,
+                                  first_session_date: new_first_date,
+                                  court: new_court,
+                                  case_number: new_case_number,
+                                  sessions: updated_sessions,
+                                  updated_at: new Date().toISOString(),
+                                };
+                              }
+                              return st;
+                            }),
+                          }
+                        : cs,
+                    ),
+                  }
+                : c,
+            ),
+          );
+          handle_close_modal();
+        };
+
+        if (next_holiday && date_holiday) {
+          confirm({
+            title: "تنبيه: تواريخ الجلسة تصادف عطلة",
+            message: `تاريخ الجلسة: ${date_holiday.shortMessage.replace("تنبيه: ", "")} (${date_holiday.formattedDate}).\nتاريخ الجلسة القادمة: ${next_holiday.shortMessage.replace("تنبيه: ", "")} (${next_holiday.formattedDate}).\nهل توافق على حفظ التعديلات رغم ذلك؟`,
+            confirmText: "نعم، موافق",
+            cancelText: "إلغاء",
+            variant: "warning",
+            onConfirm: perform_edit_session,
+          });
+          return;
+        }
+
+        const active_holiday = next_holiday || date_holiday;
+        if (active_holiday) {
+          confirm({
+            title: active_holiday.title,
+            message: active_holiday.message,
+            confirmText: "نعم، موافق",
+            cancelText: "إلغاء",
+            variant: "warning",
+            onConfirm: perform_edit_session,
+          });
+          return;
+        }
+
+        perform_edit_session();
+        return;
       } else {
         const parsed_date = parse_input_date_string(form_data.date);
         if (!parsed_date) {
@@ -870,33 +917,56 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
             user_id: effective_user_id,
             stage_id: stage.id,
           };
-          set_clients((prev) =>
-            prev.map((c) =>
-              c.id === context.client_id
-                ? {
-                    ...c,
-                    updated_at: new Date().toISOString(),
-                    cases: c.cases.map((cs) =>
-                      cs.id === context.case_id
-                        ? {
-                            ...cs,
-                            updated_at: new Date().toISOString(),
-                            stages: cs.stages.map((st) =>
-                              st.id === context.stage_id
-                                ? {
-                                    ...st,
-                                    sessions: [...st.sessions, new_session],
-                                    updated_at: new Date().toISOString(),
-                                  }
-                                : st,
-                            ),
-                          }
-                        : cs,
-                    ),
-                  }
-                : c,
-            ),
+
+          const perform_create_session = () => {
+            set_clients((prev) =>
+              prev.map((c) =>
+                c.id === context.client_id
+                  ? {
+                      ...c,
+                      updated_at: new Date().toISOString(),
+                      cases: c.cases.map((cs) =>
+                        cs.id === context.case_id
+                          ? {
+                              ...cs,
+                              updated_at: new Date().toISOString(),
+                              stages: cs.stages.map((st) =>
+                                st.id === context.stage_id
+                                  ? {
+                                      ...st,
+                                      sessions: [...st.sessions, new_session],
+                                      updated_at: new Date().toISOString(),
+                                    }
+                                  : st,
+                              ),
+                            }
+                          : cs,
+                      ),
+                    }
+                  : c,
+              ),
+            );
+            handle_close_modal();
+          };
+
+          const holiday_warning = get_holiday_warning_details(
+            parsed_date,
+            "تحديد موعد الجلسة",
           );
+          if (holiday_warning) {
+            confirm({
+              title: holiday_warning.title,
+              message: holiday_warning.message,
+              confirmText: "نعم، موافق",
+              cancelText: "إلغاء",
+              variant: "warning",
+              onConfirm: perform_create_session,
+            });
+            return;
+          }
+
+          perform_create_session();
+          return;
         }
       }
     }
@@ -1782,16 +1852,35 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                     <label className="block text-sm font-medium">
                       تاريخ الجلسة
                     </label>
-                    <DatePicker
-                      name="date"
-                      value={form_data.date || ""}
-                      onChange={(date, name) =>
-                        handle_form_change({
-                          target: { name, value: date },
-                        } as any)
-                      }
-                      required
-                    />
+                    {(() => {
+                      const sessionDateHoliday = form_data.date
+                        ? get_holiday_warning_details(form_data.date)
+                        : null;
+                      return (
+                        <>
+                          <DatePicker
+                            name="date"
+                            value={form_data.date || ""}
+                            onChange={(date, name) =>
+                              handle_form_change({
+                                target: { name, value: date },
+                              } as any)
+                            }
+                            required
+                            className={
+                              sessionDateHoliday
+                                ? "border-amber-400 focus:ring-amber-400 bg-amber-50/40"
+                                : ""
+                            }
+                          />
+                          {sessionDateHoliday && (
+                            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
+                              {sessionDateHoliday.shortMessage}
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   {modal.is_editing && (
                     <div>

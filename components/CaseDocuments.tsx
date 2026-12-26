@@ -28,6 +28,10 @@ import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 
 import { isAssistantProfile, normalizePermissions } from "../utils/visibilityControl";
 import { isDocumentExpiredForCloud } from "../utils/smartSync";
+import {
+  formatRetentionDaysArabic,
+  getCachedCloudDocumentRetentionDays,
+} from "../utils/cloudRetentionSettings";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -707,12 +711,15 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
           )?.local_state;
           if (!hasCloudCopy) {
             if (isDocumentExpiredForCloud(doc)) {
+              const daysLabel = formatRetentionDaysArabic(
+                getCachedCloudDocumentRetentionDays(),
+              );
               setError(
-                "انتهت صلاحية النسخة السحابية لهذه الوثيقة بعد مرور 30 يوماً أو بعد تسليمها لجميع مستخدمي الحساب؛ قد تكون النسخة المحلية محفوظة على الجهاز الذي وصلت إليه.",
+                `انتهت صلاحية النسخة السحابية لهذه الوثيقة بعد مرور ${daysLabel} (حسب إعدادات إدارة المنصة)؛ قد تكون النسخة المحلية محفوظة على الجهاز الذي تم تنزيلها عليه.`,
               );
             } else {
               setError(
-                "لا تتوفر نسخة سحابية لهذه الوثيقة حالياً (تم تسليمها لجميع مستخدمي الحساب أو أنها محفوظة محلياً فقط).",
+                "لا تتوفر نسخة سحابية لهذه الوثيقة حالياً (تم حذفها من السحابة أو أنها محفوظة محلياً فقط).",
               );
             }
           } else if (latestDocState === "error") {

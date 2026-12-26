@@ -14,7 +14,7 @@ interface ConfirmationState {
   onCancel?: () => void;
   confirmText?: string;
   cancelText?: string;
-  variant?: "danger" | "default";
+  variant?: "danger" | "warning" | "default";
 }
 
 interface FeedbackContextType {

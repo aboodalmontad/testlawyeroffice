@@ -66,10 +66,17 @@ export const GlobalFeedback: React.FC = () => {
               dir="rtl"
             >
               <div className="p-6">
-                <h3 className="text-xl font-bold text-gray-900 mb-2">
-                  {confirmation.title}
-                </h3>
-                <p className="text-gray-600 leading-relaxed">
+                <div className="flex items-start gap-3 mb-2">
+                  {confirmation.variant === "warning" && (
+                    <div className="shrink-0 w-10 h-10 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center">
+                      <AlertTriangle className="w-5 h-5" />
+                    </div>
+                  )}
+                  <h3 className="text-xl font-bold text-gray-900 leading-snug pt-1">
+                    {confirmation.title}
+                  </h3>
+                </div>
+                <p className="text-gray-600 leading-relaxed whitespace-pre-line">
                   {confirmation.message}
                 </p>
               </div>
@@ -82,7 +89,9 @@ export const GlobalFeedback: React.FC = () => {
                   className={`px-6 py-2.5 text-white font-bold rounded-xl transition-colors shadow-lg ${
                     confirmation.variant === "danger"
                       ? "bg-red-600 hover:bg-red-700 shadow-red-200"
-                      : "bg-blue-600 hover:bg-blue-700 shadow-blue-200"
+                      : confirmation.variant === "warning"
+                        ? "bg-amber-600 hover:bg-amber-700 shadow-amber-200"
+                        : "bg-blue-600 hover:bg-blue-700 shadow-blue-200"
                   }`}
                 >
                   {confirmation.confirmText || "تأكيد"}

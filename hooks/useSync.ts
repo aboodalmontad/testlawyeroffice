@@ -42,6 +42,11 @@ import {
 } from "../utils/caseRolloverUtils";
 import { decodeAppointmentMetadata } from "../utils/appealReminderUtils";
 import {
+  fetchCloudDocumentRetentionSettings,
+  formatRetentionDaysArabic,
+  getCachedCloudDocumentRetentionDays,
+} from "../utils/cloudRetentionSettings";
+import {
   buildSyncedLedgerEntriesForTable,
   classifyLocalRecordSyncState,
   createEmptySyncCursor,
@@ -51,7 +56,6 @@ import {
   getRecordEntityId,
   globalSyncMutex,
   hasDirtyRecordsInMap,
-  CLOUD_DOCUMENT_RETENTION_MS,
   DOC_DELIVERY_AUDIT_ENTITY,
   isDocumentDeliveredToAllUsers,
   isDocumentExpiredForCloud,
@@ -622,10 +626,18 @@ export const cleanup_expired_cloud_documents = async (
     );
     if (activeCloudDocs.length === 0) return [];
 
+    const retentionSettings = await fetchCloudDocumentRetentionSettings(
+      supabase,
+    );
+    const retentionDays = retentionSettings.retention_days;
+    const allowImmediateDeleteOnAllDelivered = Boolean(
+      retentionSettings.delete_after_all_delivered,
+    );
+
     const expiredCandidates: any[] = [];
     const nonExpiredDocs: any[] = [];
     for (const doc of activeCloudDocs) {
-      if (isDocumentExpiredForCloud(doc)) {
+      if (isDocumentExpiredForCloud(doc, Date.now(), retentionDays)) {
         expiredCandidates.push(doc);
       } else {
         nonExpiredDocs.push(doc);
@@ -633,7 +645,7 @@ export const cleanup_expired_cloud_documents = async (
     }
 
     const deliveredCandidates: any[] = [];
-    if (nonExpiredDocs.length > 0) {
+    if (allowImmediateDeleteOnAllDelivered && nonExpiredDocs.length > 0) {
       try {
         const { data: officeProfiles } = await supabase
           .from("profiles")
@@ -763,7 +775,9 @@ export const cleanup_expired_cloud_documents = async (
       const delCount = clearedRows.length - expCount;
       const parts: string[] = [];
       if (delCount > 0) parts.push(`${delCount} بعد التسليم لجميع المستخدمين`);
-      if (expCount > 0) parts.push(`${expCount} بعد مرور 30 يوماً`);
+      if (expCount > 0) {
+        parts.push(`${expCount} بعد مرور ${formatRetentionDaysArabic(retentionDays)}`);
+      }
       log?.(
         "info",
         `تم حذف ${clearedRows.length} وثيقة من السحابة (${parts.join("، ")}) مع بقاء النسخ المحلية محفوظة.`,
@@ -1328,17 +1342,20 @@ export const executeSmartSyncCycle = async (
         !deps.excludedDocIds?.has(d.id),
     );
 
+    const activeRetentionDays =
+      (await fetchCloudDocumentRetentionSettings(supabase)).retention_days ||
+      getCachedCloudDocumentRetentionDays();
     const pending_docs: typeof raw_pending_docs = [];
     for (const d of raw_pending_docs) {
-      if (isDocumentExpiredForCloud(d)) {
-        // Older than 30 days: keep locally only, never upload to cloud storage
+      if (isDocumentExpiredForCloud(d, Date.now(), activeRetentionDays)) {
+        // Older than admin-configured retention days: keep locally only, never upload to cloud storage
         if (!deps.skipFileUploadsAndDb) {
           d.local_state = "synced";
           d.storage_path = "";
           hadDocStateChange = true;
           deps.log?.(
             "info",
-            `تم إبقاء الوثيقة «${d.name}» محلياً فقط لأن تاريخ إضافتها أقدم من 30 يوماً.`,
+            `تم إبقاء الوثيقة «${d.name}» محلياً فقط لأن تاريخ إضافتها أقدم من ${formatRetentionDaysArabic(activeRetentionDays)}.`,
           );
         }
         continue;
@@ -1766,12 +1783,19 @@ export const executeSmartSyncCycle = async (
     return makeOutcome("skipped", existingCursor);
   }
 
-  // Cloud-only 30-day / delivered-to-all document cleanup (NEVER deletes local copies or writes sync_deletions)
+  // Cloud-only retention / optional delivered-to-all document cleanup (NEVER deletes local copies or writes sync_deletions)
+  const retentionSettingsForSync =
+    !deps.skipFileUploadsAndDb && direction !== "pull"
+      ? await fetchCloudDocumentRetentionSettings(supabase)
+      : null;
+  const retentionDaysForSync =
+    retentionSettingsForSync?.retention_days ??
+    getCachedCloudDocumentRetentionDays();
   const hasLocalExpiredCloudDocs = (local_flat_data.case_documents || []).some(
     (doc: any) =>
       typeof doc?.storage_path === "string" &&
       doc.storage_path.trim().length > 0 &&
-      isDocumentExpiredForCloud(doc),
+      isDocumentExpiredForCloud(doc, Date.now(), retentionDaysForSync),
   );
   let expiredCloudClearedRows: any[] = [];
   if (

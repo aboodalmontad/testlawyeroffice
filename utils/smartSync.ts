@@ -1,6 +1,10 @@
 import { safe_revive_date } from "./dateUtils";
 import { SyncDeletion } from "../types";
 import { decodeAppointmentMetadata } from "./appealReminderUtils";
+import {
+  DEFAULT_CLOUD_DOCUMENT_RETENTION_DAYS,
+  getCloudDocumentRetentionMs,
+} from "./cloudRetentionSettings";
 
 export const SYNC_CONFIG = {
   ENABLE_PERIODIC_POLLING: false, // Event-Driven Incremental Sync: time alone never triggers sync
@@ -18,7 +22,7 @@ export const SYNC_CONFIG = {
   SYNC_MUTEX_TIMEOUT_MS: 120000, // 2 minutes max lock duration for large incremental/full syncs
 } as const;
 
-export const CLOUD_DOCUMENT_RETENTION_DAYS = 30;
+export const CLOUD_DOCUMENT_RETENTION_DAYS = DEFAULT_CLOUD_DOCUMENT_RETENTION_DAYS;
 export const CLOUD_DOCUMENT_RETENTION_MS =
   CLOUD_DOCUMENT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
@@ -28,11 +32,13 @@ export const DOC_DELIVERY_AUDIT_ENTITY = "document_delivery";
 export function isDocumentExpiredForCloud(
   doc: { added_at?: string | number | Date | null } | null | undefined,
   nowMs: number = Date.now(),
+  retentionDays?: number,
 ): boolean {
   if (!doc?.added_at) return false;
   const addedMs = safe_revive_date(doc.added_at).getTime();
   if (!Number.isFinite(addedMs) || addedMs <= 0) return false;
-  return nowMs - addedMs >= CLOUD_DOCUMENT_RETENTION_MS;
+  const thresholdMs = getCloudDocumentRetentionMs(retentionDays);
+  return nowMs - addedMs >= thresholdMs;
 }
 
 export function isDocumentDeliveredToAllUsers(

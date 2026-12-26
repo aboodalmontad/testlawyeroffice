@@ -5,8 +5,7 @@ import {
   format_date,
   is_before_today,
   is_today,
-  is_weekend,
-  get_public_holiday,
+  get_holiday_warning_details,
   parse_input_date_string,
   safe_revive_date,
 } from "../utils/dateUtils";
@@ -157,8 +156,10 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
         return;
       }
 
-      const holidayName = get_public_holiday(newDate);
-      const isWknd = is_weekend(newDate);
+      const holidayWarning = get_holiday_warning_details(
+        newDate,
+        "ترحيل الجلسة",
+      );
 
       const performPostpone = () => {
         setErrors((prev) => {
@@ -175,23 +176,13 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
         });
       };
 
-      if (holidayName || isWknd) {
-        let warningMessage = `تنبيه: التاريخ الذي اخترته هو يوم عطلة`;
-        if (holidayName) {
-          warningMessage += ` (${holidayName}).`;
-        } else if (isWknd) {
-          const dayName = new Intl.DateTimeFormat("ar-SY", {
-            weekday: "long",
-          }).format(newDate);
-          warningMessage += ` (${dayName}).`;
-        }
-        warningMessage += `\nهل أنت متأكد من ترحيل الجلسة إلى هذا اليوم؟`;
-
+      if (holidayWarning) {
         confirm({
-          title: "تنبيه عطلة",
-          message: warningMessage,
-          confirmText: "نعم، ترحيل",
+          title: holidayWarning.title,
+          message: holidayWarning.message,
+          confirmText: "نعم، موافق على الترحيل",
           cancelText: "إلغاء",
+          variant: "warning",
           onConfirm: performPostpone,
         });
       } else {
@@ -380,18 +371,35 @@ const SessionsTable: React.FC<SessionsTableProps> = ({
                 {showPostponeFields ? (
                   <>
                     <td className="px-2 sm:px-6 py-4 no-print">
-                      <DatePicker
-                        value={postponeData[s.id]?.date || ""}
-                        onChange={(date) =>
-                          handleInputChange(s.id, "date", date)
-                        }
-                        aria-label="تاريخ الجلسة القادمة"
-                        className={
-                          errors[s.id]
-                            ? "border-red-500 focus:ring-red-500"
-                            : ""
-                        }
-                      />
+                      {(() => {
+                        const selectedDate = postponeData[s.id]?.date || "";
+                        const inlineHolidayWarning = selectedDate
+                          ? get_holiday_warning_details(selectedDate)
+                          : null;
+                        return (
+                          <div>
+                            <DatePicker
+                              value={selectedDate}
+                              onChange={(date) =>
+                                handleInputChange(s.id, "date", date)
+                              }
+                              aria-label="تاريخ الجلسة القادمة"
+                              className={
+                                errors[s.id]
+                                  ? "border-red-500 focus:ring-red-500"
+                                  : inlineHolidayWarning
+                                    ? "border-amber-400 focus:ring-amber-400 bg-amber-50/40"
+                                    : ""
+                              }
+                            />
+                            {inlineHolidayWarning && (
+                              <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1 leading-snug">
+                                {inlineHolidayWarning.shortMessage}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-2 sm:px-6 py-4 no-print">
                       <input

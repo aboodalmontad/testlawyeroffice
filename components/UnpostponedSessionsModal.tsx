@@ -3,8 +3,7 @@ import DatePicker from "./DatePicker";
 import { Session } from "../types";
 import {
   format_date,
-  get_public_holiday,
-  is_weekend,
+  get_holiday_warning_details,
   parse_input_date_string,
   safe_revive_date,
 } from "../utils/dateUtils";
@@ -63,25 +62,17 @@ const SessionPostponeItem: React.FC<{
       set_next_reason("");
     };
 
-    const holidayName = get_public_holiday(newDate);
-    const isWknd = is_weekend(newDate);
-    if (holidayName || isWknd) {
-      let warningMessage = `تنبيه: التاريخ الذي اخترته هو يوم عطلة`;
-      if (holidayName) {
-        warningMessage += ` (${holidayName}).`;
-      } else if (isWknd) {
-        const dayName = new Intl.DateTimeFormat("ar-SY", {
-          weekday: "long",
-        }).format(newDate);
-        warningMessage += ` (${dayName}).`;
-      }
-      warningMessage += `\nهل أنت متأكد من ترحيل الجلسة إلى هذا اليوم؟`;
-
+    const holidayWarning = get_holiday_warning_details(
+      newDate,
+      "ترحيل الجلسة",
+    );
+    if (holidayWarning) {
       confirm({
-        title: "تنبيه عطلة",
-        message: warningMessage,
-        confirmText: "نعم، ترحيل",
+        title: holidayWarning.title,
+        message: holidayWarning.message,
+        confirmText: "نعم، موافق على الترحيل",
         cancelText: "إلغاء",
+        variant: "warning",
         onConfirm: executePostpone,
       });
       return;
@@ -111,11 +102,30 @@ const SessionPostponeItem: React.FC<{
           <label className="block text-xs font-medium text-gray-700">
             تاريخ الجلسة القادمة
           </label>
-          <DatePicker
-            value={next_date}
-            onChange={(date) => set_next_date(date)}
-            aria-label="تاريخ الجلسة القادمة"
-          />
+          {(() => {
+            const inlineHolidayWarning = next_date
+              ? get_holiday_warning_details(next_date)
+              : null;
+            return (
+              <>
+                <DatePicker
+                  value={next_date}
+                  onChange={(date) => set_next_date(date)}
+                  aria-label="تاريخ الجلسة القادمة"
+                  className={
+                    inlineHolidayWarning
+                      ? "border-amber-400 focus:ring-amber-400 bg-amber-50/40"
+                      : ""
+                  }
+                />
+                {inlineHolidayWarning && (
+                  <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1 leading-snug">
+                    {inlineHolidayWarning.shortMessage}
+                  </p>
+                )}
+              </>
+            );
+          })()}
         </div>
         <div>
           <label className="block text-xs font-medium text-gray-700">

@@ -50,6 +50,13 @@ import {
   SYNC_CONFIG,
 } from "../utils/smartSync";
 import { get_service_supabase_client, get_supabase_client } from "../supabaseClient";
+import {
+  cacheCloudDocumentRetentionSettings,
+  CLOUD_RETENTION_SETTING_KEY,
+  fetchCloudDocumentRetentionSettings,
+  formatRetentionDaysArabic,
+  parseCloudRetentionSettingValue,
+} from "../utils/cloudRetentionSettings";
 import { decodeAppointmentMetadata } from "../utils/appealReminderUtils";
 import {
   is_before_today,
@@ -1338,6 +1345,26 @@ export const useSupabaseData = (
         }
       },
     );
+
+    channel.on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "system_settings",
+        filter: `key=eq.${CLOUD_RETENTION_SETTING_KEY}`,
+      },
+      (payload: any) => {
+        const newRow = payload?.new as any;
+        if (newRow && newRow.key === CLOUD_RETENTION_SETTING_KEY) {
+          cacheCloudDocumentRetentionSettings(
+            parseCloudRetentionSettingValue(newRow.value, newRow.updated_at),
+          );
+        }
+      },
+    );
+
+    void fetchCloudDocumentRetentionSettings(supabase, { force: true });
 
     channel.subscribe((status: string) => {
       if (status === "SUBSCRIBED") {
@@ -2855,9 +2882,13 @@ export const useSupabaseData = (
         console.error("Error downloading document:", e);
       }
       if (isNotFound) {
-        // Cloud copy was removed (30-day expiry or delivered to all users);
+        // Cloud copy was removed (admin-configured retention expiry or delivered to all users);
         // never delete the local record or show a destructive error for expired docs.
-        if (isDocumentExpiredForCloud(doc)) {
+        const currentSettings = await fetchCloudDocumentRetentionSettings(
+          get_supabase_client(),
+        ).catch(() => null);
+        const days = currentSettings?.retention_days;
+        if (isDocumentExpiredForCloud(doc, Date.now(), days)) {
           set_data((prev) => ({
             ...prev,
             documents: prev.documents.map((d) =>
