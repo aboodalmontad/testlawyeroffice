@@ -1,5 +1,6 @@
 import type { User } from "@supabase/supabase-js";
 import { normalize_mobile_for_db } from "./mobileUtils";
+import { DATA_STORE_NAME, get_db } from "./db";
 
 /**
  * Secure offline authentication verifier store.
@@ -11,7 +12,9 @@ import { normalize_mobile_for_db } from "./mobileUtils";
 
 const OFFLINE_CREDENTIALS_MAP_KEY = "lawyerAppOfflineAuthVerifiers_v2";
 const ACTIVE_OFFLINE_SESSION_KEY = "lawyerAppActiveOfflineSession_v2";
+const LOCAL_SNAPSHOT_META_PREFIX = "lawyerAppLocalSnapshotAt_";
 const LEGACY_PLAINTEXT_KEY = "lawyerAppLastUserCredentials";
+const LOCAL_APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
 const PBKDF2_ITERATIONS = 100000;
 
 export interface OfflineUserProfileSnapshot {
@@ -403,4 +406,265 @@ export function createOfflineAuthUser(record: OfflineCredentialRecord): User {
     created_at: record.savedAt,
     email: record.email,
   } as User;
+}
+
+export function listOfflineCredentials(): OfflineCredentialRecord[] {
+  const map = readCredentialMap();
+  return Object.values(map)
+    .filter((rec) => rec && rec.userId && rec.saltBase64 && rec.hashBase64)
+    .sort((a, b) =>
+      String(b.lastVerifiedAt || b.savedAt || "").localeCompare(
+        String(a.lastVerifiedAt || a.savedAt || ""),
+      ),
+    );
+}
+
+export function saveLocalSnapshotTimestamp(
+  userId: string | null | undefined,
+  iso?: string,
+): string {
+  const ts = iso || new Date().toISOString();
+  if (typeof localStorage === "undefined" || !userId) return ts;
+  try {
+    localStorage.setItem(`${LOCAL_SNAPSHOT_META_PREFIX}${userId}`, ts);
+  } catch {
+    // ignore storage errors
+  }
+  return ts;
+}
+
+export function getLocalSnapshotTimestamp(
+  userId: string | null | undefined,
+): string | null {
+  if (typeof localStorage === "undefined" || !userId) return null;
+  try {
+    return localStorage.getItem(`${LOCAL_SNAPSHOT_META_PREFIX}${userId}`);
+  } catch {
+    return null;
+  }
+}
+
+export interface LocalDataSummary {
+  userId: string;
+  hasLocalCopy: boolean;
+  clientsCount: number;
+  casesCount: number;
+  sessionsCount: number;
+  adminTasksCount: number;
+  appointmentsCount: number;
+  accountingEntriesCount: number;
+  documentsCount: number;
+  lastSavedAt: string | null;
+}
+
+export async function getLocalDataSummaryForUser(
+  userId: string | null | undefined,
+): Promise<LocalDataSummary> {
+  const empty: LocalDataSummary = {
+    userId: userId || "",
+    hasLocalCopy: false,
+    clientsCount: 0,
+    casesCount: 0,
+    sessionsCount: 0,
+    adminTasksCount: 0,
+    appointmentsCount: 0,
+    accountingEntriesCount: 0,
+    documentsCount: 0,
+    lastSavedAt: getLocalSnapshotTimestamp(userId),
+  };
+  if (!userId) return empty;
+
+  try {
+    const db = await get_db();
+    const key = `${LOCAL_APP_DATA_KEY_PREFIX}_${userId}`;
+    const raw: any = await db.get(DATA_STORE_NAME, key);
+    if (!raw || typeof raw !== "object") return empty;
+
+    const clients: any[] = Array.isArray(raw.clients) ? raw.clients : [];
+    let casesCount = 0;
+    let sessionsCount = 0;
+    for (const c of clients) {
+      const cases: any[] = Array.isArray(c?.cases) ? c.cases : [];
+      casesCount += cases.length;
+      for (const cs of cases) {
+        const stages: any[] = Array.isArray(cs?.stages) ? cs.stages : [];
+        for (const st of stages) {
+          if (Array.isArray(st?.sessions)) {
+            sessionsCount += st.sessions.length;
+          }
+        }
+      }
+    }
+    if (Array.isArray(raw.standalone_sessions)) {
+      sessionsCount += raw.standalone_sessions.length;
+    }
+
+    const adminTasksCount = Array.isArray(raw.admin_tasks)
+      ? raw.admin_tasks.length
+      : 0;
+    const appointmentsCount = Array.isArray(raw.appointments)
+      ? raw.appointments.length
+      : 0;
+    const accountingEntriesCount = Array.isArray(raw.accounting_entries)
+      ? raw.accounting_entries.length
+      : 0;
+    const documentsCount = Array.isArray(raw.documents)
+      ? raw.documents.length
+      : 0;
+
+    return {
+      userId,
+      hasLocalCopy:
+        clients.length > 0 ||
+        casesCount > 0 ||
+        sessionsCount > 0 ||
+        adminTasksCount > 0 ||
+        appointmentsCount > 0 ||
+        accountingEntriesCount > 0 ||
+        documentsCount > 0 ||
+        (Array.isArray(raw.profiles) && raw.profiles.length > 0),
+      clientsCount: clients.length,
+      casesCount,
+      sessionsCount,
+      adminTasksCount,
+      appointmentsCount,
+      accountingEntriesCount,
+      documentsCount,
+      lastSavedAt: getLocalSnapshotTimestamp(userId),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.storage ||
+    typeof navigator.storage.persist !== "function"
+  ) {
+    return false;
+  }
+  try {
+    if (typeof navigator.storage.persisted === "function") {
+      const already = await navigator.storage.persisted();
+      if (already) return true;
+    }
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+export interface OfflineStorageStatus {
+  isPersisted: boolean;
+  usageBytes: number | null;
+  quotaBytes: number | null;
+  swReady: boolean;
+  cacheReady: boolean;
+  cacheName: string | null;
+}
+
+export async function getOfflineStorageStatus(): Promise<OfflineStorageStatus> {
+  let isPersisted = false;
+  let usageBytes: number | null = null;
+  let quotaBytes: number | null = null;
+  let swReady = false;
+  let cacheReady = false;
+  let cacheName: string | null = null;
+
+  try {
+    if (typeof navigator !== "undefined" && navigator.storage) {
+      if (typeof navigator.storage.persisted === "function") {
+        isPersisted = await navigator.storage.persisted();
+      }
+      if (typeof navigator.storage.estimate === "function") {
+        const est = await navigator.storage.estimate();
+        usageBytes = typeof est.usage === "number" ? est.usage : null;
+        quotaBytes = typeof est.quota === "number" ? est.quota : null;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      swReady = Boolean(reg && (reg.active || reg.waiting || reg.installing));
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    if (typeof window !== "undefined" && "caches" in window) {
+      const names = await caches.keys();
+      const activeCache =
+        names.find((n) => n.startsWith("lawyer-app-cache-")) || names[0] || null;
+      if (activeCache) {
+        const cache = await caches.open(activeCache);
+        const indexMatch =
+          (await cache.match("/index.html", { ignoreVary: true })) ||
+          (await cache.match("/", { ignoreVary: true }));
+        cacheName = activeCache;
+        cacheReady = Boolean(indexMatch);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return {
+    isPersisted,
+    usageBytes,
+    quotaBytes,
+    swReady,
+    cacheReady,
+    cacheName,
+  };
+}
+
+export async function warmAppShellCache(timeoutMs = 6000): Promise<{
+  ok: boolean;
+  cachedCount: number;
+}> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return { ok: false, cachedCount: 0 };
+  }
+
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const targetWorker =
+      navigator.serviceWorker.controller || registration?.active || null;
+    if (!targetWorker) {
+      return { ok: false, cachedCount: 0 };
+    }
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (res: { ok: boolean; cachedCount: number }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        navigator.serviceWorker.removeEventListener("message", handleMsg);
+        resolve(res);
+      };
+
+      const handleMsg = (event: MessageEvent) => {
+        if (event.data?.type === "APP_SHELL_CACHED") {
+          done({
+            ok: Boolean(event.data.ok),
+            cachedCount: Number(event.data.cachedCount || 0),
+          });
+        }
+      };
+
+      const timer = setTimeout(() => done({ ok: false, cachedCount: 0 }), timeoutMs);
+      navigator.serviceWorker.addEventListener("message", handleMsg);
+      targetWorker.postMessage({ type: "CACHE_APP_SHELL_NOW" });
+    });
+  } catch {
+    return { ok: false, cachedCount: 0 };
+  }
 }

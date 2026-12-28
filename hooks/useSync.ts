@@ -1338,7 +1338,8 @@ export const executeSmartSyncCycle = async (
   if (direction === "push" || direction === "bidirectional") {
     const raw_pending_docs = (deps.localData.documents || []).filter(
       (d) =>
-        d.local_state === "pending_upload" &&
+        (d.local_state === "pending_upload" ||
+          (d.local_state === "error" && Boolean(d.storage_path))) &&
         !deps.excludedDocIds?.has(d.id),
     );
 
@@ -1377,24 +1378,13 @@ export const executeSmartSyncCycle = async (
         async (doc) => {
           if (!isActive()) return;
           try {
-            if (
-              doc.size &&
-              doc.size > SYNC_CONFIG.MAX_FILE_UPLOAD_SIZE_BYTES
-            ) {
-              doc.local_state = "error";
-              doc.updated_at = new Date().toISOString();
-              hadDocStateChange = true;
-              docUploadFailureCount += 1;
-              deps.log?.(
-                "warning",
-                `فشل رفع الوثيقة: ${doc.name}`,
-                "حجم الملف يتجاوز الحد الأقصى للمزامنة السحابية (5 ميغابايت)، وتم حفظه محلياً على جهازك بنجاح.",
-              );
-              return;
-            }
-
+            const wasRetryingError = doc.local_state === "error";
             const file = await db.get(DOCS_FILES_STORE_NAME, doc.id);
             if (!isActive()) return;
+            if (!file && wasRetryingError) {
+              // Skip silently if previously errored document has no local binary on this device
+              return;
+            }
             if (file) {
               let storage_path = doc.storage_path || `${officeOwnerId}/${doc.case_id}/${doc.id}`;
               const parts = storage_path.split("/");
@@ -3125,7 +3115,7 @@ export const use_sync = ({
       if (mutexRes.error) {
         sync_tracker_ref.current.cancelAll();
         on_sync_cycle_finished_ref.current?.(true);
-        return handleSyncError(mutexRes.error, "انتهت مهلة المزامنة");
+        return handleSyncError(mutexRes.error, "فشل المزامنة");
       }
       return mutexRes.result ?? "completed";
     },
@@ -3289,7 +3279,7 @@ export const use_sync = ({
       if (mutexRes.error) {
         sync_tracker_ref.current.cancelAll();
         on_sync_cycle_finished_ref.current?.(true);
-        return handleSyncError(mutexRes.error, "انتهت مهلة التحديث");
+        return handleSyncError(mutexRes.error, "فشل التحديث");
       }
       return mutexRes.result ?? "completed";
     },

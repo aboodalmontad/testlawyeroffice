@@ -69,10 +69,15 @@ async function robustFetch(
     throw new TypeError("Failed to fetch");
   }
 
+  const isStorageEndpoint = urlStr && urlStr.includes("/storage/v1/");
   let requestAbortController: AbortController | null = null;
   let requestTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
-  if (!fetchInit?.signal && typeof AbortController !== "undefined") {
+  if (
+    !isStorageEndpoint &&
+    !fetchInit?.signal &&
+    typeof AbortController !== "undefined"
+  ) {
     requestAbortController = new AbortController();
     fetchInit = {
       ...(fetchInit || {}),

@@ -7,23 +7,28 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
-export const PWAInstallButton: React.FC = () => {
+interface PWAInstallButtonProps {
+  className?: string;
+  label?: string;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  className,
+  label = "تثبيت التطبيق على الجهاز",
+}) => {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [showGuideMode, setShowGuideMode] = useState<"ios" | "generic" | null>(null);
 
   useEffect(() => {
-    // Check if running in standalone mode (already installed)
     const isStandalone =
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     setIsInstalled(isStandalone);
 
-    // Detect iOS devices
     const userAgent = window.navigator.userAgent.toLowerCase();
-    const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
-    setIsIOS(isIOSDevice);
+    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -33,6 +38,7 @@ export const PWAInstallButton: React.FC = () => {
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
+      setShowGuideMode(null);
     };
 
     window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
@@ -53,16 +59,12 @@ export const PWAInstallButton: React.FC = () => {
         setDeferredPrompt(null);
       }
     } else if (isIOS) {
-      setShowIOSGuide(true);
+      setShowGuideMode("ios");
     } else {
-      // Fallback instructions if prompt not fired yet
-      alert(
-        "لتثبيت التطبيق على الجوال:\n1. افتح قائمة المتصفح (النقاط الثلاث أعلى اليمين أو اليسار).\n2. اختر 'إضافة إلى الشاشة الرئيسية' (Add to Home screen) أو 'تثبيت التطبيق'."
-      );
+      setShowGuideMode("generic");
     }
   };
 
-  // If already installed, don't show the button
   if (isInstalled) {
     return null;
   }
@@ -70,27 +72,58 @@ export const PWAInstallButton: React.FC = () => {
   return (
     <>
       <button
+        type="button"
         onClick={handleInstallClick}
-        className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-lg text-xs font-bold shadow-md transition-colors no-print"
-        title="تثبيت التطبيق على الشاشة الرئيسية للجوال أو سطح المكتب"
+        className={
+          className ||
+          "inline-flex items-center justify-center gap-2 bg-[#0B192C] hover:bg-[#132642] text-white px-4 py-2 rounded-lg text-xs font-bold shadow-sm transition-colors no-print"
+        }
+        title="تثبيت التطبيق على الشاشة الرئيسية للجوال أو سطح المكتب للعمل دون إنترنت"
       >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
         </svg>
-        <span>تثبيت التطبيق</span>
+        <span>{label}</span>
       </button>
 
-      {showIOSGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print" dir="rtl">
-          <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl text-right">
-            <h3 className="text-lg font-bold text-gray-900 mb-2">تثبيت التطبيق على آيفون / آيباد</h3>
-            <p className="mt-2 text-sm text-gray-600 leading-relaxed">
-              1. اضغط على زر <strong>مشاركة (Share)</strong> في شريط متصفح سفاري.<br />
-              2. انزل لأسفل القائمة واختر <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.
-            </p>
+      {showGuideMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print"
+          dir="rtl"
+          onClick={() => setShowGuideMode(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl text-right"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-gray-900 mb-2">
+              {showGuideMode === "ios"
+                ? "تثبيت التطبيق على آيفون / آيباد"
+                : "تثبيت التطبيق على الجهاز"}
+            </h3>
+            {showGuideMode === "ios" ? (
+              <p className="mt-2 text-sm text-gray-600 leading-relaxed">
+                1. اضغط على زر <strong>مشاركة (Share)</strong> في شريط متصفح سفاري.
+                <br />
+                2. انزل لأسفل القائمة واختر{" "}
+                <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.
+                <br />
+                3. بعد التثبيت سيفتح التطبيق مباشرة حتى دون إنترنت.
+              </p>
+            ) : (
+              <p className="mt-2 text-sm text-gray-600 leading-relaxed">
+                1. افتح قائمة المتصفح (النقاط الثلاث أعلى الشاشة أو أيقونة التثبيت في شريط العنوان).
+                <br />
+                2. اختر <strong>تثبيت التطبيق (Install App)</strong> أو{" "}
+                <strong>إضافة إلى الشاشة الرئيسية (Add to Home screen)</strong>.
+                <br />
+                3. بعد التثبيت يمكنك فتح التطبيق والعمل على نسختك المحلية دون اتصال.
+              </p>
+            )}
             <button
-              onClick={() => setShowIOSGuide(false)}
-              className="mt-6 w-full rounded-lg bg-blue-600 py-2 text-sm font-bold text-white hover:bg-blue-700"
+              type="button"
+              onClick={() => setShowGuideMode(null)}
+              className="mt-6 w-full rounded-lg bg-[#0B192C] py-2.5 text-sm font-bold text-white hover:bg-[#132642] transition-colors"
             >
               حسناً، فهمت
             </button>

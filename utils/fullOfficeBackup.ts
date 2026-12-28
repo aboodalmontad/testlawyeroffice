@@ -426,7 +426,7 @@ export async function getAppVersion(): Promise<string> {
   } catch {
     // Fallback to constant below
   }
-  return "13-12-2026";
+  return "28-12-2026";
 }
 
 export function isMissingRelationError(err: any): boolean {

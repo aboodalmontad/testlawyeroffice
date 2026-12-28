@@ -943,6 +943,9 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     session?.user?.user_metadata?.lawyer_id ||
       session?.user?.user_metadata?.lawyer_mobile_number,
   );
+  const cachedOfflineProfile = session
+    ? getOfflineCredentialByUserId(session.user.id)?.profile || null
+    : null;
   const profile = session
     ? matchedProfile
       ? is_admin_email && matchedProfile.role !== "admin"
@@ -954,26 +957,36 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
             mobile_verified: true,
           }
         : matchedProfile
-      : {
-          id: session.user.id,
-          full_name:
-            session.user.user_metadata?.full_name ||
-            session.user.email ||
-            "مستخدم",
-          mobile_number: session.user.user_metadata?.mobile_number || "",
-          role: (is_admin_account ? "admin" : "user") as "user" | "admin",
-          is_approved: is_admin_account || !fallbackHasAssistantMeta,
-          is_active: true,
-          mobile_verified: is_admin_account || fallbackHasAssistantMeta,
-          lawyer_id: session.user.user_metadata?.lawyer_id || null,
-          permissions: fallbackHasAssistantMeta
-            ? { ...EMPTY_ASSISTANT_PERMISSIONS }
-            : null,
-          subscription_start_date: new Date().toISOString(),
-          subscription_end_date: new Date(
-            Date.now() + 365 * 24 * 60 * 60 * 1000,
-          ).toISOString(),
-        }
+      : cachedOfflineProfile
+        ? is_admin_email && cachedOfflineProfile.role !== "admin"
+          ? {
+              ...cachedOfflineProfile,
+              role: "admin" as const,
+              is_approved: true,
+              is_active: true,
+              mobile_verified: true,
+            }
+          : cachedOfflineProfile
+        : {
+            id: session.user.id,
+            full_name:
+              session.user.user_metadata?.full_name ||
+              session.user.email ||
+              "مستخدم",
+            mobile_number: session.user.user_metadata?.mobile_number || "",
+            role: (is_admin_account ? "admin" : "user") as "user" | "admin",
+            is_approved: is_admin_account || !fallbackHasAssistantMeta,
+            is_active: true,
+            mobile_verified: is_admin_account || fallbackHasAssistantMeta,
+            lawyer_id: session.user.user_metadata?.lawyer_id || null,
+            permissions: fallbackHasAssistantMeta
+              ? { ...EMPTY_ASSISTANT_PERMISSIONS }
+              : null,
+            subscription_start_date: new Date().toISOString(),
+            subscription_end_date: new Date(
+              Date.now() + 365 * 24 * 60 * 60 * 1000,
+            ).toISOString(),
+          }
     : null;
 
   // Persist resolved admin flag per user and keep offline profile/permissions snapshot fresh
@@ -1101,6 +1114,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       />
     );
   if (
+    isOnline &&
+    !isOfflineSession &&
     (data.sync_status === "unconfigured" ||
       data.sync_status === "uninitialized") &&
     data.is_local_empty

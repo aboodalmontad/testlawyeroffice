@@ -68,6 +68,14 @@ import {
   getMonotonicUpdatedAtIso,
   postponeSessionInAppData,
 } from "../utils/syncSessionUtils";
+import {
+  getLocalDataSummaryForUser,
+  getOfflineCredentialByUserId,
+  requestPersistentStorage,
+  saveLocalSnapshotTimestamp,
+  updateOfflineProfileSnapshot,
+  warmAppShellCache,
+} from "../utils/offlineAuth";
 import { generateId } from "../utils/idUtils";
 import { RealtimeAlert } from "../components/RealtimeNotifier";
 import {
@@ -118,7 +126,7 @@ export type AutoArchiveSyncStatus =
   | "unsupported";
 
 export const APP_DATA_KEY_PREFIX = "lawyerBusinessManagementData";
-export const APP_VERSION = "26-12-2026";
+export const APP_VERSION = "28-12-2026";
 export const get_app_data_key = (user_id: string | null) =>
   user_id ? `${APP_DATA_KEY_PREFIX}_${user_id}` : APP_DATA_KEY_PREFIX;
 
@@ -703,7 +711,17 @@ export const useSupabaseData = (
 
   const current_user_profile: Profile | null = React.useMemo(() => {
     if (!user) return null;
-    return data.profiles.find((p) => p.id === user.id) || null;
+    const found = data.profiles.find((p) => p.id === user.id);
+    if (found) return found;
+    const offlineCred = getOfflineCredentialByUserId(user.id);
+    if (offlineCred?.profile) {
+      return {
+        ...offlineCred.profile,
+        role: offlineCred.profile.role,
+        permissions: offlineCred.profile.permissions ?? null,
+      } as Profile;
+    }
+    return null;
   }, [user, data.profiles]);
 
   const current_user_permissions: Permissions = React.useMemo(() => {
@@ -904,12 +922,16 @@ export const useSupabaseData = (
   ]);
 
   const [local_cache_ready_key, set_local_cache_ready_key] = React.useState<string>("");
+  const loaded_cache_key_ref = React.useRef<string>("");
+  const persist_requested_ref = React.useRef<boolean>(false);
 
-  // Load initial data from IndexedDB on mount or when user changes
+  // Load initial data from IndexedDB ONLY when user/viewing target changes (never clobber in-memory state on online/offline flips)
   React.useEffect(() => {
     const targetCacheKey = `${user?.id || "guest"}:${admin_viewing_user_id || "self"}`;
     const load_local_data = async () => {
       if (is_auth_loading) return;
+      if (loaded_cache_key_ref.current === targetCacheKey) return;
+      loaded_cache_key_ref.current = targetCacheKey;
 
       // If admin is viewing a specific user, we don't load local data for the admin.
       // Instead, we let the sync fetch the remote data for that user.
@@ -941,7 +963,13 @@ export const useSupabaseData = (
 
           // Migration: Rename camelCase to snake_case and handle old structures
           const migrated = migrate_data(cached_data);
-          const localProfile = migrated.profiles.find((p) => p.id === user?.id);
+          const localProfile =
+            migrated.profiles.find((p) => p.id === user?.id) ||
+            (user?.id
+              ? (getOfflineCredentialByUserId(user.id)?.profile as
+                  | Profile
+                  | undefined)
+              : undefined);
           const sanitizedLocal = isAssistantProfile(localProfile)
             ? !canAssistantAccessOffice(
                 localProfile,
@@ -1000,6 +1028,10 @@ export const useSupabaseData = (
         if (cached_data) {
           set_is_data_loading(false);
           set_sync_status((prev) => (prev === "syncing" ? "syncing" : "synced"));
+          if (user?.id && !persist_requested_ref.current) {
+            persist_requested_ref.current = true;
+            requestPersistentStorage().catch(() => {});
+          }
         }
       } catch (err) {
         console.error("Failed to load local data:", err);
@@ -1007,13 +1039,25 @@ export const useSupabaseData = (
       } finally {
         set_local_cache_ready_key(targetCacheKey);
         // If we are offline or not logged in, we should stop loading here
-        if (!user || !is_online) {
+        if (!user || !is_online_ref.current) {
           set_is_data_loading(false);
         }
       }
     };
     load_local_data();
-  }, [user?.id, is_online, is_auth_loading, admin_viewing_user_id]);
+  }, [user?.id, is_auth_loading, admin_viewing_user_id]);
+
+  // If connection drops while waiting for initial load, release loader immediately without touching in-memory data
+  React.useEffect(() => {
+    const targetCacheKey = `${user?.id || "guest"}:${admin_viewing_user_id || "self"}`;
+    if (
+      !is_auth_loading &&
+      local_cache_ready_key === targetCacheKey &&
+      (!user || !is_online)
+    ) {
+      set_is_data_loading(false);
+    }
+  }, [user?.id, is_online, is_auth_loading, admin_viewing_user_id, local_cache_ready_key]);
 
   const [is_auto_sync_enabled, set_auto_sync_enabled_state] = React.useState<boolean>(() => {
     try {
@@ -2250,12 +2294,77 @@ export const useSupabaseData = (
         const db = await get_db();
         const storage_key = get_app_data_key(user?.id || null);
         await db.put(DATA_STORE_NAME, data, storage_key);
+        if (user?.id) {
+          saveLocalSnapshotTimestamp(user.id);
+          if (!persist_requested_ref.current) {
+            persist_requested_ref.current = true;
+            requestPersistentStorage().catch(() => {});
+          }
+        }
       } catch (err) {
         console.error("Failed to save data to IndexedDB:", err);
       }
     };
     save_to_db();
   }, [data, user?.id, is_data_loading, admin_viewing_user_id]);
+
+  const save_local_snapshot_now = React.useCallback(async () => {
+    const currentUserId = user_ref.current?.id || null;
+    if (!currentUserId) {
+      return {
+        ok: false,
+        syncedToCloud: false,
+        persisted: false,
+        appShellCached: false,
+        summary: await getLocalDataSummaryForUser(null),
+      };
+    }
+
+    let syncedToCloud = false;
+    if (is_online_ref.current && !admin_viewing_user_id_ref.current) {
+      try {
+        const syncOutcome = await raw_manual_sync({
+          mode: "bidirectional",
+          force: true,
+          reason: "تحديث وحفظ النسخة المحلية للعمل دون إنترنت",
+        });
+        syncedToCloud = syncOutcome === "completed";
+      } catch {
+        syncedToCloud = false;
+      }
+    }
+
+    if (!admin_viewing_user_id_ref.current) {
+      try {
+        const db = await get_db();
+        const storage_key = get_app_data_key(currentUserId);
+        await db.put(DATA_STORE_NAME, data_ref.current, storage_key);
+        await db.put(DELETED_IDS_STORE_NAME, deleted_ids_ref.current, storage_key);
+        saveLocalSnapshotTimestamp(currentUserId);
+
+        const latestProfile = data_ref.current.profiles.find(
+          (p) => p.id === currentUserId,
+        );
+        if (latestProfile) {
+          updateOfflineProfileSnapshot(latestProfile);
+        }
+      } catch (err) {
+        console.error("Failed to flush local snapshot:", err);
+      }
+    }
+
+    const persisted = await requestPersistentStorage();
+    const shellRes = await warmAppShellCache();
+    const summary = await getLocalDataSummaryForUser(currentUserId);
+
+    return {
+      ok: true,
+      syncedToCloud,
+      persisted,
+      appShellCached: shellRes.ok,
+      summary,
+    };
+  }, [raw_manual_sync]);
 
   // Persist deleted_ids to IndexedDB whenever it changes
   React.useEffect(() => {
@@ -3038,8 +3147,6 @@ export const useSupabaseData = (
             ? ""
             : `${effective_user_id}/${case_id}/${id}${extension ? "." + extension : ""}`;
 
-          // If file is larger than 5MB, mark as local-only error state for cloud sync (never for local archive)
-          const is_oversized = !isLocalOnly && file.size > 5 * 1024 * 1024;
           const nowIso = new Date().toISOString();
 
           const new_doc: CaseDocument = {
@@ -3051,11 +3158,7 @@ export const useSupabaseData = (
             size: file.size,
             added_at: nowIso,
             storage_path,
-            local_state: isLocalOnly
-              ? "synced"
-              : is_oversized
-                ? "error"
-                : "pending_upload",
+            local_state: isLocalOnly ? "synced" : "pending_upload",
             updated_at: nowIso,
           };
 
@@ -3114,7 +3217,6 @@ export const useSupabaseData = (
       await db.put(DOCS_FILES_STORE_NAME, file, doc_id);
       const nowIso = new Date().toISOString();
       const isLocalOnly = Boolean(options?.localOnly);
-      const is_oversized = !isLocalOnly && file.size > 5 * 1024 * 1024;
       let updatedDoc: CaseDocument | null = null;
 
       const applyUpdate = (prev: AppData) => ({
@@ -3126,11 +3228,7 @@ export const useSupabaseData = (
             name: file.name || d.name,
             type: file.type || d.type || "application/octet-stream",
             size: file.size,
-            local_state: isLocalOnly
-              ? "synced"
-              : is_oversized
-                ? "error"
-                : "pending_upload",
+            local_state: isLocalOnly ? "synced" : "pending_upload",
             updated_at: nowIso,
           };
           return updatedDoc;
@@ -3152,11 +3250,7 @@ export const useSupabaseData = (
             name: file.name || existing.name,
             type: file.type || existing.type || "application/octet-stream",
             size: file.size,
-            local_state: isLocalOnly
-              ? "synced"
-              : is_oversized
-                ? "error"
-                : "pending_upload",
+            local_state: isLocalOnly ? "synced" : "pending_upload",
             updated_at: nowIso,
           };
         }
@@ -3710,6 +3804,7 @@ export const useSupabaseData = (
     current_user_profile: current_user_profile,
     set_full_data: set_full_data,
     restore_user_backup: restore_user_backup,
+    save_local_snapshot_now: save_local_snapshot_now,
     fetch_and_refresh: fetch_and_refresh,
     triggered_alerts: triggered_alerts,
     dismiss_alert: (id: string) =>

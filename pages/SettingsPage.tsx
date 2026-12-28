@@ -18,6 +18,8 @@ import {
 import { BookOpen } from "lucide-react";
 import { Client, AdminTask, Appointment, AccountingEntry } from "../types";
 import { useData } from "../context/DataContext";
+import { APP_VERSION } from "../hooks/useSupabaseData";
+import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import { get_supabase_client } from "../supabaseClient";
 import {
   get_db,
@@ -78,6 +80,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
     profiles,
     current_user_profile,
   } = useData();
+  const is_online = useOnlineStatus();
 
   const officeOwnerId = effective_user_id || user_id;
   const isOfficeManager = !current_user_profile?.lawyer_id;
@@ -400,6 +403,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
   };
 
   const handle_hard_refresh = async () => {
+    if (!is_online) {
+      set_feedback({
+        message:
+          "لا يمكن مسح الذاكرة المؤقتة أثناء عدم الاتصال بالإنترنت حفاظاً على إمكانية فتح التطبيق دون اتصال.",
+        type: "error",
+      });
+      return;
+    }
     set_feedback({
       message: "جاري مسح الذاكرة المؤقتة وتحديث التطبيق...",
       type: "success",
@@ -418,7 +429,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "13-12-2026");
+        localStorage.setItem("app_version", APP_VERSION);
         window.location.reload();
       }, 1000);
     } catch (error) {

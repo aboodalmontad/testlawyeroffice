@@ -16,10 +16,10 @@ export const SYNC_CONFIG = {
   DELETION_SAFETY_OVERLAP_MS: 5 * 60 * 1000, // 5m overlap window for out-of-order BIGSERIAL deletion commits
   DELETION_ID_LOOKBACK: 200, // Re-scan trailing deletion sequence IDs to catch late-committing transactions
   MAX_CONCURRENT_FILE_UPLOADS: 2, // Bounded concurrency for Storage uploads
-  MAX_FILE_UPLOAD_SIZE_BYTES: 5 * 1024 * 1024, // 5MB Supabase Storage limit
+  MAX_FILE_UPLOAD_SIZE_BYTES: Number.POSITIVE_INFINITY, // No client-side size limit for document uploads
   DEFAULT_PAGE_SIZE: 1000,
   INCREMENTAL_BATCH_SIZE: 3, // Balanced concurrency on mobile/web sockets
-  SYNC_MUTEX_TIMEOUT_MS: 120000, // 2 minutes max lock duration for large incremental/full syncs
+  SYNC_MUTEX_TIMEOUT_MS: 0, // 0 = no timeout; allow large syncs and document uploads to finish
 } as const;
 
 export const CLOUD_DOCUMENT_RETENTION_DAYS = DEFAULT_CLOUD_DOCUMENT_RETENTION_DAYS;
@@ -1588,19 +1588,24 @@ export class CrossTabSyncMutex {
     opPromise.catch(() => {});
 
     try {
-      const res = await Promise.race([
-        opPromise,
-        new Promise<never>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            try {
-              onTimeout?.();
-            } catch {
-              // Ignore cleanup errors on timeout
-            }
-            reject(new Error(`Sync mutex timeout after ${timeoutMs}ms`));
-          }, timeoutMs);
-        }),
-      ]);
+      if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        const res = await Promise.race([
+          opPromise,
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(() => {
+              try {
+                onTimeout?.();
+              } catch {
+                // Ignore cleanup errors on timeout
+              }
+              reject(new Error(`Sync mutex timeout after ${timeoutMs}ms`));
+            }, timeoutMs);
+          }),
+        ]);
+        return { acquired: true, result: res };
+      }
+
+      const res = await opPromise;
       return { acquired: true, result: res };
     } catch (err) {
       return { acquired: true, error: err };

@@ -1,15 +1,19 @@
 // sw.js - Unified Service Worker for Offline-First Lawyer Management App
-const CACHE_NAME = "lawyer-app-cache-v2026-12-25";
+const CACHE_NAME = "lawyer-app-cache-v2026-12-28";
 
 // The list of URLs to cache (App Shell). Will be populated dynamically during build by generate-sw.js.
 const urlsToCache = [
-  "./",
-  "./index.html",
-  "./manifest.json",
-  "./icon.svg",
-  "./icon-192.jpg",
-  "./icon-512.jpg",
-  "./logo.jpg",
+  "/",
+  "/index.html",
+  "/manifest.json",
+  "/icon.svg",
+  "/apple-touch-icon.png",
+  "/pwa-192x192.png",
+  "/pwa-512x512.png",
+  "/pwa-maskable-512x512.png",
+  "/icon-192.jpg",
+  "/icon-512.jpg",
+  "/logo.jpg",
   "https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap",
   "https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap",
   "https://cdn.tailwindcss.com",
@@ -152,18 +156,28 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests: Network first, then reliable awaited fallback to cached App Shell
+  // Navigation requests: Network first with timeout (4s) to handle flaky/lie-fi connections, then cached App Shell fallback
   if (event.request.mode === "navigate") {
     event.respondWith(
       (async () => {
+        const controller =
+          typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timeoutId = controller
+          ? setTimeout(() => controller.abort(), 4000)
+          : null;
         try {
-          const response = await fetch(event.request);
+          const response = await fetch(
+            event.request,
+            controller ? { signal: controller.signal } : undefined
+          );
+          if (timeoutId) clearTimeout(timeoutId);
           if (isCacheableResponse(response)) {
             const cache = await caches.open(CACHE_NAME);
             cache.put("/index.html", response.clone()).catch(() => {});
           }
           return response;
         } catch {
+          if (timeoutId) clearTimeout(timeoutId);
           return matchAppShellFallback(event.request);
         }
       })()
@@ -222,4 +236,55 @@ self.addEventListener("periodicsync", (event) => {
       })
     );
   }
+});
+
+// On-demand App Shell cache warming triggered from Settings or after login
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.type !== "CACHE_APP_SHELL_NOW") return;
+
+  event.waitUntil(
+    (async () => {
+      let cachedCount = 0;
+      let ok = false;
+      try {
+        const cache = await caches.open(CACHE_NAME);
+        const uniqueUrls = Array.from(new Set(urlsToCache));
+        await Promise.all(
+          uniqueUrls.map(async (url) => {
+            try {
+              const existing = await cache.match(url, { ignoreVary: true });
+              if (existing) {
+                cachedCount += 1;
+                return;
+              }
+              const req = new Request(url, {
+                mode: url.startsWith("http") ? "cors" : "same-origin",
+                credentials: url.startsWith("http") ? "omit" : "same-origin",
+              });
+              const response = await fetch(req);
+              if (isCacheableResponse(response)) {
+                await cache.put(url, response.clone());
+                cachedCount += 1;
+              }
+            } catch {
+              // skip individual failures when offline
+            }
+          })
+        );
+        ok = cachedCount > 0;
+      } catch {
+        ok = false;
+      }
+
+      if (event.source && typeof event.source.postMessage === "function") {
+        event.source.postMessage({
+          type: "APP_SHELL_CACHED",
+          ok,
+          cachedCount,
+          cacheName: CACHE_NAME,
+        });
+      }
+    })()
+  );
 });

@@ -135,7 +135,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
               await caches.delete(name);
             }
           }
-          localStorage.setItem("app_version", "13-12-2026");
+          localStorage.setItem("app_version", "28-12-2026");
           window.location.reload();
         } catch (error) {
           console.error("Error clearing cache:", error);
@@ -323,7 +323,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   title="تحديث النظام ومسح الكاش"
                 >
                   <ArrowPathIcon className="w-3 h-3" />
-                  تحديث (13-12-2026)
+                  تحديث (28-12-2026)
                 </button>
               )}
               {is_online && (
@@ -423,7 +423,7 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* Footer / Info */}
       <footer className="bg-white border-t border-slate-200 py-3 px-6 text-center no-print">
         <p className="text-[10px] text-slate-400 font-medium">
-          نظام إدارة المحاماة - الإصدار: 26-12-2026
+          نظام إدارة المحاماة - الإصدار: 28-12-2026
         </p>
       </footer>
     </div>

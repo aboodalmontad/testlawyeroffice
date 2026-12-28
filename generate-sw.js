@@ -41,6 +41,10 @@ try {
       '/index.html',
       '/manifest.json',
       '/icon.svg',
+      '/apple-touch-icon.png',
+      '/pwa-192x192.png',
+      '/pwa-512x512.png',
+      '/pwa-maskable-512x512.png',
       'https://cdn.tailwindcss.com',
       'https://fonts.googleapis.com/css2?family=Cairo:wght@600;700;800;900&family=Tajawal:wght@400;500;700;800&display=swap',
       ...files

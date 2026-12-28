@@ -7,7 +7,7 @@ import {
   transform_remote_to_local,
 } from "../hooks/useOnlineData";
 import { get_db, DATA_STORE_NAME } from "../utils/db";
-import { get_app_data_key } from "../hooks/useSupabaseData";
+import { APP_VERSION, get_app_data_key } from "../hooks/useSupabaseData";
 import {
   ExclamationCircleIcon,
   EyeIcon,
@@ -21,7 +21,6 @@ import {
   ArrowPathIcon,
   ShareIcon,
   ClockIcon,
-  DatabaseIcon,
 } from "../components/icons";
 import { useOnlineStatus } from "../hooks/useOnlineStatus";
 import {
@@ -45,6 +44,7 @@ import {
 } from "../utils/legalDocuments";
 import {
   createOfflineAuthUser,
+  listOfflineCredentials,
   migrateAndPurgeLegacyPlaintextCredentials,
   saveOfflineCredential,
   setActiveOfflineSession,
@@ -169,6 +169,11 @@ const LoginPage: React.FC<auth_page_props> = ({
     lawyer_mobile: "",
   });
 
+  const has_saved_offline_account = React.useMemo(
+    () => listOfflineCredentials().length > 0,
+    [],
+  );
+
   React.useEffect(() => {
     if (current_mobile) {
       set_form((prev) => ({ ...prev, mobile: current_mobile }));
@@ -176,12 +181,28 @@ const LoginPage: React.FC<auth_page_props> = ({
     if (initial_mode) {
       set_auth_step(initial_mode);
     }
-    console.log("Checking DB status...");
-    check_supabase_schema().then((res) => {
-      console.log("DB status result:", res);
-      set_db_status(res.success ? "connected" : "failed");
-    });
   }, [current_mobile, initial_mode]);
+
+  React.useEffect(() => {
+    if (!is_online) {
+      set_db_status("failed");
+      return;
+    }
+    let mounted = true;
+    set_db_status("checking");
+    check_supabase_schema()
+      .then((res) => {
+        if (mounted) {
+          set_db_status(res.success ? "connected" : "failed");
+        }
+      })
+      .catch(() => {
+        if (mounted) set_db_status("failed");
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [is_online]);
 
   const supabase = get_supabase_client();
 
@@ -900,12 +921,6 @@ const LoginPage: React.FC<auth_page_props> = ({
     }
     const email = `sy${phone.substring(1)}@email.com`;
 
-    if (!supabase) {
-      set_error("Supabase client is not available.");
-      set_loading(false);
-      return;
-    }
-
     if (auth_step === "login") {
       const attemptOfflineLogin = async (): Promise<string | null> => {
         const result = await verifyOfflineCredential({
@@ -951,7 +966,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         return null;
       };
 
-      if (!is_online) {
+      if (!is_online || !supabase) {
         try {
           const offlineErr = await attemptOfflineLogin();
           if (offlineErr) {
@@ -965,11 +980,15 @@ const LoginPage: React.FC<auth_page_props> = ({
 
       try {
         localStorage.removeItem("lawyerAppManualLogout");
+        const signInPromise = supabase.auth.signInWithPassword({
+          email,
+          password: form.password,
+        });
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("timeout: signInWithPassword")), 8000),
+        );
         const { data: sign_in_data, error: sign_in_error } =
-          await supabase.auth.signInWithPassword({
-            email,
-            password: form.password,
-          });
+          await Promise.race([signInPromise, timeoutPromise]);
         if (sign_in_error) throw sign_in_error;
         if (sign_in_data.user) {
           let { data: profile, error: profile_error } = await supabase
@@ -1128,6 +1147,11 @@ const LoginPage: React.FC<auth_page_props> = ({
     } else {
       // Sign up
       try {
+        if (!supabase) {
+          set_error("لا يمكن إنشاء حساب جديد دون توفر الاتصال بالخادم.");
+          set_loading(false);
+          return;
+        }
         if (!agree_privacy || !agree_terms) {
           set_error(
             "لا يمكن إكمال إنشاء الحساب دون الموافقة على سياسة الخصوصية وحماية البيانات وشروط الاستخدام وإخلاء المسؤولية القانونية.",
@@ -1342,6 +1366,12 @@ const LoginPage: React.FC<auth_page_props> = ({
   };
 
   const handle_hard_refresh = async () => {
+    if (!is_online) {
+      set_error(
+        "لا يمكن مسح الذاكرة المؤقتة أثناء عدم الاتصال بالإنترنت حفاظاً على إمكانية تشغيل التطبيق محلياً.",
+      );
+      return;
+    }
     set_message("جاري مسح الذاكرة المؤقتة وتحديث التطبيق...");
     try {
       if ("serviceWorker" in navigator) {
@@ -1357,7 +1387,7 @@ const LoginPage: React.FC<auth_page_props> = ({
         }
       }
       setTimeout(() => {
-        localStorage.setItem("app_version", "13-12-2026");
+        localStorage.setItem("app_version", APP_VERSION);
         window.location.reload();
       }, 1000);
     } catch (error) {
@@ -1430,36 +1460,50 @@ const LoginPage: React.FC<auth_page_props> = ({
           <h1 className="text-3xl font-bold text-gray-800">مكتب المحامي</h1>
           <p className="text-gray-500">إدارة أعمال المحاماة بكفاءة</p>
           <div className="flex flex-col items-center gap-2 mt-2">
-            <div
-              className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${db_status === "connected" ? "bg-green-100 text-green-800" : db_status === "failed" ? "bg-red-100 text-red-800" : "bg-yellow-100 text-yellow-800"}`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${db_status === "connected" ? "bg-green-500" : db_status === "failed" ? "bg-red-500" : "bg-yellow-500"}`}
-              ></span>
-              {db_status === "connected"
-                ? "متصل بقاعدة البيانات"
-                : db_status === "failed"
-                  ? "فشل الاتصال بقاعدة البيانات"
-                  : "جاري فحص الاتصال..."}
-            </div>
-            {is_update_available ? (
+            {!is_online ? (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold bg-sky-50 text-sky-900 border border-sky-200">
+                <span className="w-2 h-2 rounded-full bg-sky-500"></span>
+                <span>
+                  {has_saved_offline_account
+                    ? "وضع عدم الاتصال — يمكنك الدخول بالحساب المحفوظ محلياً"
+                    : "وضع عدم الاتصال — سجل الدخول مرة واحدة بالإنترنت لتفعيل الدخول المحلي"}
+                </span>
+              </div>
+            ) : (
+              <div
+                className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium ${db_status === "connected" ? "bg-green-100 text-green-800" : db_status === "failed" ? "bg-amber-100 text-amber-800" : "bg-yellow-100 text-yellow-800"}`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${db_status === "connected" ? "bg-green-500" : db_status === "failed" ? "bg-amber-500" : "bg-yellow-500"}`}
+                ></span>
+                {db_status === "connected"
+                  ? "متصل بقاعدة البيانات"
+                  : db_status === "failed"
+                    ? "الخادم غير متاح حالياً — الدخول المحلي متاح للحسابات المحفوظة"
+                    : "جاري فحص الاتصال..."}
+              </div>
+            )}
+
+            {is_online && is_update_available && (
               <button
                 onClick={handle_hard_refresh}
-                className="flex items-center gap-2 px-4 py-2 text-xs font-black text-white bg-blue-600 hover:bg-blue-700 rounded-full shadow-md transition-all active:scale-95 animate-pulse"
+                className="flex items-center gap-2 px-4 py-2 text-xs font-black text-white bg-blue-600 hover:bg-blue-700 rounded-full shadow-md transition-all active:scale-95 animate-pulse mt-1"
                 title="تحديث التطبيق لآخر إصدار"
               >
                 <ArrowPathIcon className="w-4 h-4" />
                 يوجد تحديث جديد، اضغط هنا للتحديث
               </button>
-            ) : (
-              <div className="flex flex-col items-center gap-2 mt-1">
-                <div className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-green-700 bg-green-50 border border-green-200 rounded-full shadow-sm">
+            )}
+
+            {is_online && !is_update_available && (
+              <div className="flex flex-col items-center gap-1.5 mt-1">
+                <div className="flex items-center gap-2 px-4 py-1.5 text-xs font-bold text-green-700 bg-green-50 border border-green-200 rounded-full shadow-sm">
                   <CheckCircleIcon className="w-4 h-4" />
                   التطبيق محدث لآخر إصدار
                 </div>
                 <button
                   onClick={handle_hard_refresh}
-                  className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-full transition-all active:scale-95 cursor-pointer mt-1"
+                  className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-full transition-all active:scale-95 cursor-pointer"
                   title="مسح الكاش وتحديث الملفات فورياً دون حذف البيانات"
                 >
                   <ArrowPathIcon className="w-3.5 h-3.5 animate-spin-reverse hover:animate-spin" />
@@ -1873,7 +1917,9 @@ const LoginPage: React.FC<auth_page_props> = ({
                 {loading
                   ? "جاري التحميل..."
                   : auth_step === "login"
-                    ? "تسجيل الدخول"
+                    ? !is_online || !supabase
+                      ? "الدخول دون إنترنت"
+                      : "تسجيل الدخول"
                     : "إنشاء الحساب"}
               </button>
             </form>
@@ -1910,7 +1956,7 @@ const LoginPage: React.FC<auth_page_props> = ({
               شروط الاستخدام وإخلاء المسؤولية
             </button>
           </div>
-          <p className="text-xs text-gray-400">الإصدار: 26-12-2026</p>
+          <p className="text-xs text-gray-400">الإصدار: 28-12-2026</p>
           <p className="text-xs text-gray-400">
             جميع حقوق الملكية محفوظة لشركة الحلول التقنية ©{" "}
             {new Date().getFullYear()}
