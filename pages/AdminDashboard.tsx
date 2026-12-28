@@ -12,6 +12,7 @@ import {
   ArrowPathIcon,
   ListBulletIcon,
   DatabaseIcon,
+  WifiSlashIcon,
 } from "../components/icons";
 import { useData } from "../context/DataContext";
 import AdminAnalyticsPage from "./AdminAnalyticsPage";
@@ -88,7 +89,6 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     if (!is_online) {
-      showFeedback("لا يوجد اتصال بالإنترنت لإجراء المزامنة.", "warning");
       return;
     }
     set_is_syncing(true);
@@ -280,22 +280,41 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 onClick={handle_admin_sync}
                 disabled={!is_online && !isSyncActive}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:scale-95 rounded-lg sm:rounded-full shadow-sm transition-all disabled:opacity-50"
+                className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white rounded-lg sm:rounded-full shadow-sm transition-all active:scale-95 disabled:opacity-90 ${
+                  !is_online && !isSyncActive
+                    ? "bg-red-500 cursor-default"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
                 title={
-                  isSyncActive
-                    ? "اضغط لإيقاف المزامنة"
-                    : "مزامنة وتحديث كافة بيانات لوحة التحكم من السحابة"
+                  !is_online && !isSyncActive
+                    ? "غير متصل بالإنترنت"
+                    : isSyncActive
+                      ? "اضغط لإيقاف المزامنة"
+                      : "مزامنة وتحديث كافة بيانات لوحة التحكم من السحابة"
+                }
+                aria-label={
+                  !is_online && !isSyncActive
+                    ? "غير متصل بالإنترنت"
+                    : isSyncActive
+                      ? "إيقاف المزامنة"
+                      : "مزامنة البيانات"
                 }
               >
-                <ArrowPathIcon
-                  className={`w-3.5 h-3.5 ${isSyncActive ? "animate-spin" : ""}`}
-                />
-                <span className="hidden sm:inline">
-                  {isSyncActive ? "جاري المزامنة..." : "مزامنة البيانات"}
-                </span>
-                <span className="sm:hidden">
-                  {isSyncActive ? "مزامنة..." : "مزامنة"}
-                </span>
+                {!is_online && !isSyncActive ? (
+                  <WifiSlashIcon className="w-4 h-4 text-white" />
+                ) : (
+                  <>
+                    <ArrowPathIcon
+                      className={`w-3.5 h-3.5 ${isSyncActive ? "animate-spin" : ""}`}
+                    />
+                    <span className="hidden sm:inline">
+                      {isSyncActive ? "جاري المزامنة..." : "مزامنة البيانات"}
+                    </span>
+                    <span className="sm:hidden">
+                      {isSyncActive ? "مزامنة..." : "مزامنة"}
+                    </span>
+                  </>
+                )}
               </button>
               {is_update_available && (
                 <button
@@ -307,10 +326,12 @@ const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   تحديث (13-12-2026)
                 </button>
               )}
-              <div className={`hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold ${is_online ? "bg-green-50 text-green-700 border-green-100" : "bg-red-50 text-red-700 border-red-100"}`}>
-                <div className={`w-1.5 h-1.5 rounded-full ${is_online ? "bg-green-500 animate-pulse" : "bg-red-500"}`}></div>
-                {is_online ? "متصل" : "غير متصل"}
-              </div>
+              {is_online && (
+                <div className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-bold bg-green-50 text-green-700 border-green-100">
+                  <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div>
+                  متصل
+                </div>
+              )}
               <button
                 onClick={on_logout}
                 className="p-2 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"

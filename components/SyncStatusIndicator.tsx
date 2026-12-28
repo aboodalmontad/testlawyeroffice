@@ -66,8 +66,15 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
   let displayStatus;
   if (!is_online) {
     displayStatus = {
-      icon: <WifiSlashIcon className="w-5 h-5 text-red-500 stroke-2 animate-pulse" />,
-      text: is_dirty ? "غير متصل • تغييرات بانتظار المزامنة" : "غير متصل",
+      icon: (
+        <span className="relative inline-flex items-center justify-center">
+          <WifiSlashIcon className="w-5 h-5 text-red-500 stroke-2" />
+          {is_dirty && (
+            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white" />
+          )}
+        </span>
+      ),
+      text: "",
       className: "text-red-600 font-bold",
       title: is_dirty
         ? "غير متصل بالإنترنت. لديك تغييرات محفوظة محلياً بانتظار المزامنة التلقائية عند عودة الشبكة."
@@ -141,11 +148,14 @@ const SyncStatusIndicator: React.FC<SyncStatusIndicatorProps> = ({
         disabled={!canSyncManually}
         className={`flex items-center gap-2 text-sm font-semibold p-2 rounded-lg ${canSyncManually ? "cursor-pointer hover:bg-gray-100" : "cursor-default"} ${className}`}
         title={displayStatus.title}
+        aria-label={displayStatus.title}
       >
         {displayStatus.icon}
-        <span className={`${displayStatus.className} hidden sm:inline`}>
-          {displayStatus.text}
-        </span>
+        {displayStatus.text && (
+          <span className={`${displayStatus.className} hidden sm:inline`}>
+            {displayStatus.text}
+          </span>
+        )}
       </button>
 
       {sync_log.length > 0 && (

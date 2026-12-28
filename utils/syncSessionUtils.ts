@@ -127,6 +127,157 @@ const getStageCalendarYear = (stage: Stage): number | null => {
   return null;
 };
 
+/**
+ * Collects candidate follow-up sessions belonging to the same stage or to
+ * linked continuation stages (via `previous_stage_id` or same-court rollover
+ * to a strictly later stage year within the same case).
+ */
+export const getFollowUpCandidateSessionsForStage = (
+  stage: Stage,
+  caseStages: Stage[] = [],
+): Session[] => {
+  const result: Session[] = [];
+  const seenSessionIds = new Set<string>();
+  const visitedStageIds = new Set<string>([stage.id]);
+
+  const addSessions = (sessions?: Session[]) => {
+    for (const candidate of sessions || []) {
+      if (!candidate?.id || seenSessionIds.has(candidate.id)) continue;
+      seenSessionIds.add(candidate.id);
+      result.push(candidate);
+    }
+  };
+
+  addSessions(stage.sessions);
+
+  if (!Array.isArray(caseStages) || caseStages.length === 0) {
+    return result;
+  }
+
+  // Follow explicit previous_stage_id chain transitively
+  const queue: string[] = [stage.id];
+  while (queue.length > 0) {
+    const currentId = queue.shift()!;
+    for (const other of caseStages) {
+      if (!other?.id || visitedStageIds.has(other.id)) continue;
+      if (other.previous_stage_id === currentId) {
+        visitedStageIds.add(other.id);
+        addSessions(other.sessions);
+        queue.push(other.id);
+      }
+    }
+  }
+
+  // Fallback for continuation stages matched by normalized court + later year (legacy rows without previous_stage_id)
+  const originYear = getStageCalendarYear(stage);
+  const originCourtNorm = normalizeCourtName(stage.court);
+  if (originYear !== null && originCourtNorm) {
+    for (const other of caseStages) {
+      if (!other?.id || visitedStageIds.has(other.id)) continue;
+      if (other.decision_date) continue;
+      const otherYear = getStageCalendarYear(other);
+      if (
+        otherYear !== null &&
+        otherYear > originYear &&
+        normalizeCourtName(other.court) === originCourtNorm &&
+        (!other.previous_stage_id || other.previous_stage_id === stage.id)
+      ) {
+        visitedStageIds.add(other.id);
+        addSessions(other.sessions);
+      }
+    }
+  }
+
+  return result;
+};
+
+/**
+ * Finds the earliest follow-up session strictly after `session.date` among
+ * candidate sessions (same stage or linked continuation stages).
+ */
+export const findNextFollowUpSession = (
+  session: Session,
+  candidateSessions: Session[],
+): Session | null => {
+  const sessionDateStr = to_input_date_string(session?.date);
+  if (!sessionDateStr) return null;
+
+  let earliest: Session | null = null;
+  let earliestDateStr = "";
+
+  for (const candidate of candidateSessions || []) {
+    if (!candidate || candidate.id === session.id) continue;
+    const candidateDateStr = to_input_date_string(candidate.date);
+    if (!candidateDateStr || candidateDateStr <= sessionDateStr) continue;
+    if (!earliest || candidateDateStr < earliestDateStr) {
+      earliest = candidate;
+      earliestDateStr = candidateDateStr;
+    }
+  }
+
+  return earliest;
+};
+
+/**
+ * Resolves effective postponement state for a session using its explicit fields
+ * plus any subsequent follow-up session in the same stage or linked continuation stage.
+ */
+export const applyInferredPostponement = <T extends Session>(
+  session: T,
+  candidateSessions: Session[],
+  isStageDecided = false,
+): T => {
+  const hasExplicitNextDate = Boolean(session.next_session_date);
+  const isAlreadyPostponed = Boolean(session.is_postponed) || hasExplicitNextDate;
+
+  if (isAlreadyPostponed) {
+    if (!session.is_postponed && hasExplicitNextDate) {
+      return { ...session, is_postponed: true };
+    }
+    return session;
+  }
+
+  if (isStageDecided || Boolean(session.stage_decision_date)) {
+    return session;
+  }
+
+  const followUp = findNextFollowUpSession(session, candidateSessions);
+  if (!followUp) {
+    return session;
+  }
+
+  return {
+    ...session,
+    is_postponed: true,
+    next_session_date: to_input_date_string(followUp.date) || followUp.date,
+    next_postponement_reason:
+      session.next_postponement_reason || followUp.postponement_reason,
+  };
+};
+
+/**
+ * Enriches a stage's sessions with inferred postponement info from the same stage
+ * and any linked continuation stages inside the same case.
+ */
+export const enrichStageSessionsWithFollowUps = (
+  stage: Stage,
+  caseStages: Stage[] = [],
+): Session[] => {
+  const candidates = getFollowUpCandidateSessionsForStage(stage, caseStages);
+  const isDecided = Boolean(stage.decision_date);
+  return (stage.sessions || []).map((s) =>
+    applyInferredPostponement(
+      {
+        ...s,
+        stage_id: s.stage_id || stage.id,
+        stage_decision_date: s.stage_decision_date || stage.decision_date,
+      },
+      candidates,
+      isDecided,
+    ),
+  );
+};
+
 export const postponeSessionInAppData = ({
   data,
   sessionId,
@@ -209,8 +360,67 @@ export const postponeSessionInAppData = ({
     };
   }
 
-  // Idempotency guard: avoid creating duplicate follow-up sessions if already postponed
+  // Idempotency guard: avoid creating duplicate follow-up sessions if already postponed.
+  // If next_session_date was stored without is_postponed=true, heal the flag in place.
   if (targetSession.is_postponed || Boolean(targetSession.next_session_date)) {
+    if (!targetSession.is_postponed && Boolean(targetSession.next_session_date)) {
+      const healNow = getMonotonicUpdatedAtIso(
+        targetSession.updated_at,
+        foundStage?.updated_at,
+        foundCase?.updated_at,
+        foundClient?.updated_at,
+      );
+      const healSession = (s: Session): Session =>
+        s.id === sessionId
+          ? { ...s, is_postponed: true, updated_at: healNow }
+          : s;
+
+      if (!foundSession && standaloneMatch) {
+        return {
+          nextData: {
+            ...data,
+            standalone_sessions: (data.standalone_sessions || []).map(healSession),
+          },
+          postponed: true,
+          error: null,
+          createdStageId: null,
+          mutatedStageIds: [],
+          createdSessionId: null,
+          mutatedSessionIds: [sessionId],
+        };
+      }
+
+      const healedClients = (data.clients || []).map((c) =>
+        c.id === foundClient!.id
+          ? {
+              ...c,
+              cases: (c.cases || []).map((cs) =>
+                cs.id === foundCase!.id
+                  ? {
+                      ...cs,
+                      stages: (cs.stages || []).map((st) =>
+                        st.id === foundStage!.id
+                          ? { ...st, sessions: (st.sessions || []).map(healSession) }
+                          : st,
+                      ),
+                    }
+                  : cs,
+              ),
+            }
+          : c,
+      );
+
+      return {
+        nextData: { ...data, clients: healedClients },
+        postponed: true,
+        error: null,
+        createdStageId: null,
+        mutatedStageIds: [],
+        createdSessionId: null,
+        mutatedSessionIds: [sessionId],
+      };
+    }
+
     return {
       nextData: data,
       postponed: false,
@@ -298,6 +508,86 @@ export const postponeSessionInAppData = ({
         }
       : s;
 
+  // If a follow-up session already exists on the exact target date (e.g. from a prior partial sync),
+  // heal the original session as postponed instead of creating a duplicate session.
+  const candidateFollowUps = foundStage
+    ? getFollowUpCandidateSessionsForStage(foundStage, foundCase?.stages || [])
+    : data.standalone_sessions || [];
+  const existingFollowUpOnTargetDate = candidateFollowUps.find(
+    (candidate) =>
+      candidate.id !== sessionId &&
+      to_input_date_string(candidate.date) === normalizedNextDate,
+  );
+  if (existingFollowUpOnTargetDate) {
+    const resolvedReason =
+      reason || existingFollowUpOnTargetDate.postponement_reason || "";
+    const healExisting = (s: Session): Session =>
+      s.id === sessionId
+        ? {
+            ...s,
+            is_postponed: true,
+            next_session_date: normalizedNextDate,
+            next_postponement_reason:
+              s.next_postponement_reason || resolvedReason || undefined,
+            updated_at: monotonicNow,
+          }
+        : s;
+
+    if (!foundSession && standaloneMatch) {
+      return {
+        nextData: {
+          ...data,
+          standalone_sessions: (data.standalone_sessions || []).map(healExisting),
+        },
+        postponed: true,
+        error: null,
+        createdStageId: null,
+        mutatedStageIds: [],
+        createdSessionId: null,
+        mutatedSessionIds: [sessionId],
+      };
+    }
+
+    const healedClients = (data.clients || []).map((c) =>
+      c.id === foundClient!.id
+        ? {
+            ...c,
+            updated_at: monotonicNow,
+            cases: (c.cases || []).map((cs) =>
+              cs.id === foundCase!.id
+                ? {
+                    ...cs,
+                    updated_at: monotonicNow,
+                    stages: (cs.stages || []).map((st) =>
+                      st.id === foundStage!.id
+                        ? {
+                            ...st,
+                            updated_at: monotonicNow,
+                            sessions: (st.sessions || []).map(healExisting),
+                          }
+                        : st,
+                    ),
+                  }
+                : cs,
+            ),
+          }
+        : c,
+    );
+
+    return {
+      nextData: {
+        ...data,
+        clients: healedClients,
+      },
+      postponed: true,
+      error: null,
+      createdStageId: null,
+      mutatedStageIds: [],
+      createdSessionId: null,
+      mutatedSessionIds: [sessionId],
+    };
+  }
+
   if (!isNewCalendarYear) {
     const followUp = buildFollowUpSession(foundSession!, foundStage!.id);
     const nextClients = (data.clients || []).map((c) =>
@@ -367,6 +657,7 @@ export const postponeSessionInAppData = ({
     null;
 
   if (existingTargetStage) {
+    const shouldLinkPreviousStage = !existingTargetStage.previous_stage_id;
     const targetCaseNumber =
       existingTargetStage.case_number ||
       foundStage!.case_number ||
@@ -405,6 +696,8 @@ export const postponeSessionInAppData = ({
                       if (st.id === existingTargetStage.id) {
                         return {
                           ...st,
+                          previous_stage_id:
+                            st.previous_stage_id || foundStage!.id,
                           updated_at: monotonicNow,
                           sessions: [...(st.sessions || []), followUp],
                         };
@@ -426,7 +719,7 @@ export const postponeSessionInAppData = ({
       postponed: true,
       error: null,
       createdStageId: null,
-      mutatedStageIds: [],
+      mutatedStageIds: shouldLinkPreviousStage ? [existingTargetStage.id] : [],
       createdSessionId: followUp.id,
       mutatedSessionIds: [sessionId, followUp.id],
     };
@@ -617,10 +910,20 @@ export const diffFlatTableForSync = ({
           (syncedVersions
             ? isLocalRecordDirtyAgainstLedger(key, localItem, syncedVersions)
             : true);
-        if (localIsDirty) {
-          itemsToUpsert.push(localItem);
+        const sessionNeedsPostponeRepair =
+          key === "sessions" &&
+          (Boolean(localItem.is_postponed) || Boolean(localItem.next_session_date)) &&
+          !Boolean(remoteItem.is_postponed);
+        const normalizedLocal =
+          key === "sessions" &&
+          Boolean(localItem.next_session_date) &&
+          !Boolean(localItem.is_postponed)
+            ? { ...localItem, is_postponed: true }
+            : localItem;
+        if (localIsDirty || sessionNeedsPostponeRepair) {
+          itemsToUpsert.push(normalizedLocal);
         }
-        finalMergedItems.set(id, localItem);
+        finalMergedItems.set(id, normalizedLocal);
       } else if (remoteDate > localDate) {
         const localIsDirty =
           Boolean(dirtyIdsSet?.has(String(id))) ||
@@ -632,12 +935,52 @@ export const diffFlatTableForSync = ({
           // Optimistic locking: local has unpushed edits while server advanced.
           // Merge non-conflicting fields and assign monotonic timestamp to prevent silent overwrite.
           const merged = mergeNonConflictingRecordFields(localItem, remoteItem);
+          if (
+            key === "sessions" &&
+            (Boolean(localItem.is_postponed) ||
+              Boolean(remoteItem.is_postponed) ||
+              Boolean(merged.next_session_date))
+          ) {
+            merged.is_postponed = true;
+            merged.next_session_date =
+              localItem.next_session_date || remoteItem.next_session_date;
+            merged.next_postponement_reason =
+              localItem.next_postponement_reason ||
+              remoteItem.next_postponement_reason;
+          }
           merged.updated_at = getMonotonicUpdatedAtIso(
             localItem.updated_at,
             remoteItem.updated_at,
           );
           itemsToUpsert.push(merged);
           finalMergedItems.set(id, merged);
+          continue;
+        }
+
+        // Never allow a newer remote session snapshot to regress an already-postponed
+        // session back to unpostponed (the app has no unpostpone action).
+        if (
+          key === "sessions" &&
+          (Boolean(localItem.is_postponed) || Boolean(localItem.next_session_date)) &&
+          (!Boolean(remoteItem.is_postponed) ||
+            (!remoteItem.next_session_date && Boolean(localItem.next_session_date)))
+        ) {
+          const repaired = {
+            ...localItem,
+            ...remoteItem,
+            is_postponed: true,
+            next_session_date:
+              remoteItem.next_session_date || localItem.next_session_date,
+            next_postponement_reason:
+              remoteItem.next_postponement_reason ||
+              localItem.next_postponement_reason,
+            updated_at: getMonotonicUpdatedAtIso(
+              localItem.updated_at,
+              remoteItem.updated_at,
+            ),
+          };
+          itemsToUpsert.push(repaired);
+          finalMergedItems.set(id, repaired);
           continue;
         }
 
@@ -649,6 +992,13 @@ export const diffFlatTableForSync = ({
           tasks: remoteItem.tasks || localItem.tasks,
           notes: remoteItem.notes || localItem.notes,
         };
+        if (
+          key === "sessions" &&
+          Boolean(merged.next_session_date) &&
+          !Boolean(merged.is_postponed)
+        ) {
+          merged.is_postponed = true;
+        }
         if (key === "case_documents") {
           const remoteCloudCleared =
             !remoteItem.storage_path && Boolean(localItem.storage_path);
@@ -857,13 +1207,47 @@ const reconcileSessionsList = (
     }
     const localTs = safe_revive_date(localS.updated_at || 0).getTime();
     const existingTs = safe_revive_date(existing.updated_at || 0).getTime();
-    if (
-      localTs > existingTs ||
-      (localTs === existingTs &&
-        Boolean(localS.is_postponed) &&
-        !Boolean(existing.is_postponed))
-    ) {
-      byId.set(localS.id, localS);
+    const localPostponed =
+      Boolean(localS.is_postponed) || Boolean(localS.next_session_date);
+    const existingPostponed =
+      Boolean(existing.is_postponed) || Boolean(existing.next_session_date);
+
+    if (localTs > existingTs) {
+      byId.set(
+        localS.id,
+        existingPostponed && !localPostponed
+          ? {
+              ...localS,
+              is_postponed: true,
+              next_session_date:
+                localS.next_session_date || existing.next_session_date,
+              next_postponement_reason:
+                localS.next_postponement_reason ||
+                existing.next_postponement_reason,
+            }
+          : localPostponed && !localS.is_postponed
+            ? { ...localS, is_postponed: true }
+            : localS,
+      );
+    } else if (localTs === existingTs && localPostponed && !existingPostponed) {
+      byId.set(localS.id, {
+        ...existing,
+        ...localS,
+        is_postponed: true,
+        next_session_date:
+          localS.next_session_date || existing.next_session_date,
+        next_postponement_reason:
+          localS.next_postponement_reason || existing.next_postponement_reason,
+      });
+    } else if (localPostponed && !existingPostponed) {
+      byId.set(localS.id, {
+        ...existing,
+        is_postponed: true,
+        next_session_date:
+          existing.next_session_date || localS.next_session_date,
+        next_postponement_reason:
+          existing.next_postponement_reason || localS.next_postponement_reason,
+      });
     }
   }
   return Array.from(byId.values());

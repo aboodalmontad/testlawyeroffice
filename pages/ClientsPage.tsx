@@ -349,9 +349,17 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
 
             const updated_sessions = stage.sessions.map((s, idx) => {
               if (s.id === session_id) {
+                const effectiveNextDate =
+                  updated_fields.next_session_date !== undefined
+                    ? updated_fields.next_session_date
+                    : s.next_session_date;
                 return {
                   ...s,
                   ...updated_fields,
+                  is_postponed:
+                    Boolean(s.is_postponed) ||
+                    Boolean(updated_fields.is_postponed) ||
+                    Boolean(effectiveNextDate),
                   updated_at: new Date().toISOString(),
                 };
               }
@@ -370,6 +378,7 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
               if (is_previous_by_index || is_previous_by_date) {
                 return {
                   ...s,
+                  is_postponed: true,
                   next_session_date: updated_fields.date || s.next_session_date,
                   next_postponement_reason:
                     updated_fields.postponement_reason !== undefined
@@ -825,15 +834,45 @@ const ClientsPage: React.FC<ClientsPageProps> = ({
                             updated_at: new Date().toISOString(),
                             stages: cs.stages.map((st) => {
                               if (st.id === context.stage.id) {
-                                const updated_sessions = st.sessions.map((s) =>
-                                  s.id === context.item.id
-                                    ? {
-                                        ...s,
-                                        ...session_data,
-                                        updated_at: new Date().toISOString(),
-                                      }
-                                    : s,
+                                const session_index = st.sessions.findIndex(
+                                  (s) => s.id === context.item.id,
                                 );
+                                const original_date = st.sessions[session_index]?.date;
+                                const updated_sessions = st.sessions.map((s, idx) => {
+                                  if (s.id === context.item.id) {
+                                    const effectiveNextDate =
+                                      session_data.next_session_date !== undefined
+                                        ? session_data.next_session_date
+                                        : s.next_session_date;
+                                    return {
+                                      ...s,
+                                      ...session_data,
+                                      is_postponed:
+                                        Boolean(s.is_postponed) ||
+                                        Boolean(session_data.is_postponed) ||
+                                        Boolean(effectiveNextDate),
+                                      updated_at: new Date().toISOString(),
+                                    };
+                                  }
+                                  const is_previous_by_index =
+                                    session_index > 0 && idx === session_index - 1;
+                                  const is_previous_by_date =
+                                    Boolean(original_date) &&
+                                    s.next_session_date === original_date;
+                                  if (is_previous_by_index || is_previous_by_date) {
+                                    return {
+                                      ...s,
+                                      is_postponed: true,
+                                      next_session_date: session_data.date,
+                                      next_postponement_reason:
+                                        session_data.postponement_reason !== undefined
+                                          ? session_data.postponement_reason
+                                          : s.next_postponement_reason,
+                                      updated_at: new Date().toISOString(),
+                                    };
+                                  }
+                                  return s;
+                                });
 
                                 const is_first = context.item.id.endsWith("-first");
                                 const new_first_date = is_first && session_data.date !== undefined ? session_data.date : st.first_session_date;

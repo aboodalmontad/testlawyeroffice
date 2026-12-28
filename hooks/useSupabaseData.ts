@@ -64,6 +64,7 @@ import {
   is_today,
 } from "../utils/dateUtils";
 import {
+  enrichStageSessionsWithFollowUps,
   getMonotonicUpdatedAtIso,
   postponeSessionInAppData,
 } from "../utils/syncSessionUtils";
@@ -158,6 +159,7 @@ const migrate_data = (old_data: any): AppData => {
       userId: _uid,
       ...rest
     } = s || {};
+    const resolvedNextSessionDate = s.next_session_date || s.nextSessionDate;
     return {
       ...rest,
       id: s.id,
@@ -169,8 +171,10 @@ const migrate_data = (old_data: any): AppData => {
       postponement_reason: s.postponement_reason || s.postponementReason,
       next_postponement_reason:
         s.next_postponement_reason || s.nextPostponementReason,
-      is_postponed: Boolean(s.is_postponed ?? s.isPostponed),
-      next_session_date: s.next_session_date || s.nextSessionDate,
+      is_postponed:
+        Boolean(s.is_postponed ?? s.isPostponed) ||
+        Boolean(resolvedNextSessionDate),
+      next_session_date: resolvedNextSessionDate,
       assignee: s.assignee,
       stage_id: s.stage_id || s.stageId,
       stage_decision_date: s.stage_decision_date || s.stageDecisionDate,
@@ -2461,7 +2465,7 @@ export const useSupabaseData = (
     const hierarchical = filtered_clients.flatMap((c) =>
       c.cases.flatMap((cs) =>
         cs.stages.flatMap((st) =>
-          st.sessions.map((s) => ({
+          enrichStageSessionsWithFollowUps(st, cs.stages).map((s) => ({
             ...s,
             client_id: c.id,
             client_name: s.client_name || c.name,
@@ -2473,7 +2477,7 @@ export const useSupabaseData = (
             court: s.court || st.court || "غير محدد",
             stage_id: s.stage_id || st.id,
             stage_decision_date: st.decision_date,
-            is_postponed: Boolean(s.is_postponed),
+            is_postponed: Boolean(s.is_postponed) || Boolean(s.next_session_date),
           })),
         ),
       ),
@@ -2484,7 +2488,7 @@ export const useSupabaseData = (
       .map((s) => ({
         ...s,
         court: s.court || "غير محدد",
-        is_postponed: Boolean(s.is_postponed),
+        is_postponed: Boolean(s.is_postponed) || Boolean(s.next_session_date),
       }));
     return filterSessionsForUser(
       [...hierarchical, ...standalone],
@@ -3547,6 +3551,27 @@ export const useSupabaseData = (
       const generatedFollowUpSessionId = generateId("session");
       const generatedRolloverStageId = generateId("stage");
 
+      const preview = postponeSessionInAppData({
+        data: data_ref.current,
+        sessionId: session_id,
+        nextDate: normalized_next_date,
+        reason,
+        permissions: current_user_permissions,
+        profile: current_user_profile,
+        effectiveUserId: effective_user_id,
+        userId: user?.id || null,
+        followUpSessionId: generatedFollowUpSessionId,
+        newStageId: generatedRolloverStageId,
+      });
+
+      if (preview.error) {
+        return preview.error;
+      }
+
+      if (!preview.postponed) {
+        return null;
+      }
+
       set_full_data((prev) => {
         const result = postponeSessionInAppData({
           data: prev,
@@ -3560,19 +3585,18 @@ export const useSupabaseData = (
           followUpSessionId: generatedFollowUpSessionId,
           newStageId: generatedRolloverStageId,
         });
-        if (result.postponed) {
-          mark_dirty_records(
-            "sessions",
-            result.mutatedSessionIds && result.mutatedSessionIds.length > 0
-              ? result.mutatedSessionIds
-              : [session_id],
-          );
-          if (result.mutatedStageIds && result.mutatedStageIds.length > 0) {
-            mark_dirty_records("stages", result.mutatedStageIds);
-          }
-        }
         return result.postponed ? result.nextData : prev;
       });
+
+      mark_dirty_records(
+        "sessions",
+        preview.mutatedSessionIds && preview.mutatedSessionIds.length > 0
+          ? preview.mutatedSessionIds
+          : [session_id],
+      );
+      if (preview.mutatedStageIds && preview.mutatedStageIds.length > 0) {
+        mark_dirty_records("stages", preview.mutatedStageIds);
+      }
       return null;
     },
     [

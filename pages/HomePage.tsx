@@ -607,9 +607,17 @@ const HomePage: React.FC<HomePageProps> = ({
 
                             const updated_sessions = st.sessions.map((s, idx) => {
                               if (s.id === session_modal.session!.id) {
+                                const effectiveNextDate =
+                                  session_data.next_session_date !== undefined
+                                    ? session_data.next_session_date
+                                    : s.next_session_date;
                                 return {
                                   ...s,
                                   ...session_data,
+                                  is_postponed:
+                                    Boolean(s.is_postponed) ||
+                                    Boolean(session_data.is_postponed) ||
+                                    Boolean(effectiveNextDate),
                                   updated_at: new Date().toISOString(),
                                 };
                               }
@@ -618,6 +626,7 @@ const HomePage: React.FC<HomePageProps> = ({
                               if (is_previous_by_index || is_previous_by_date) {
                                 return {
                                   ...s,
+                                  is_postponed: true,
                                   next_session_date: session_data.date,
                                   next_postponement_reason: session_data.postponement_reason,
                                   updated_at: new Date().toISOString(),
@@ -1200,9 +1209,17 @@ const HomePage: React.FC<HomePageProps> = ({
 
             const updatedSessions = stage.sessions.map((s, idx) => {
               if (s.id === sessionId) {
+                const effectiveNextDate =
+                  updatedFields.next_session_date !== undefined
+                    ? updatedFields.next_session_date
+                    : s.next_session_date;
                 return {
                   ...s,
                   ...updatedFields,
+                  is_postponed:
+                    Boolean(s.is_postponed) ||
+                    Boolean(updatedFields.is_postponed) ||
+                    Boolean(effectiveNextDate),
                   updated_at: new Date().toISOString(),
                 };
               }
@@ -1221,6 +1238,7 @@ const HomePage: React.FC<HomePageProps> = ({
               if (is_previous_by_index || is_previous_by_date) {
                 return {
                   ...s,
+                  is_postponed: true,
                   next_session_date: updatedFields.date || s.next_session_date,
                   next_postponement_reason:
                     updatedFields.postponement_reason !== undefined

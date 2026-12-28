@@ -1506,13 +1506,11 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           }
           is_offline_session={isOfflineSession}
         />
-        {(isOfflineSession || !isOnline) && (
+        {isOfflineSession && isOnline && (
           <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-amber-800 flex items-center justify-center gap-2 text-center no-print">
             <ExclamationTriangleIcon className="w-4 h-4 shrink-0 text-amber-600" />
             <span>
-              {!isOnline
-                ? "وضع عمل دون اتصال — التغييرات محفوظة محلياً وستتم مزامنتها تلقائياً عند عودة الإنترنت."
-                : "أنت تعمل حالياً بجلسة محلية — للمزامنة الكاملة والعمليات السحابية يرجى تسجيل الدخول أثناء الاتصال."}
+              أنت تعمل حالياً بجلسة محلية — للمزامنة الكاملة والعمليات السحابية يرجى تسجيل الدخول أثناء الاتصال.
             </span>
           </div>
         )}

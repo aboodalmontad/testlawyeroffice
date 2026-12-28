@@ -28,6 +28,7 @@ import {
 import SessionsTable from "./SessionsTable";
 import CaseAccounting from "./CaseAccounting";
 import { format_date, safe_revive_date } from "../utils/dateUtils";
+import { enrichStageSessionsWithFollowUps } from "../utils/syncSessionUtils";
 import { MenuItem } from "./ContextMenu";
 import CaseDocuments from "./CaseDocuments";
 import CaseTasks from "./CaseTasks";
@@ -329,17 +330,14 @@ const StageItem: React.FC<{
           </h5>
           {permissions?.can_view_sessions ? (
             <SessionsTable
-              sessions={stage.sessions
-                .map((s) => ({
-                  ...s,
-                  stage_id: stage.id,
-                  stage_decision_date: stage.decision_date,
-                }))
-                .sort(
-                  (a, b) =>
-                    safe_revive_date(a.date).getTime() -
-                    safe_revive_date(b.date).getTime(),
-                )}
+              sessions={enrichStageSessionsWithFollowUps(
+                stage,
+                caseItem.stages,
+              ).sort(
+                (a, b) =>
+                  safe_revive_date(a.date).getTime() -
+                  safe_revive_date(b.date).getTime(),
+              )}
               onPostpone={props.on_postpone_session}
               onEdit={
                 permissions?.can_edit_session
