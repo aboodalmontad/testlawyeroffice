@@ -34,6 +34,14 @@ import {
   Legend,
 } from "recharts";
 import { get_service_supabase_client, get_supabase_client } from "../supabaseClient";
+import {
+  getEffectiveSubscriptionStatus,
+  getOfficeAccountUsage,
+  getPackageLabelArabic,
+  getRequestedPackageId,
+  getSubscriptionStatusMeta,
+  GROUP_PACKAGE_ID,
+} from "../utils/subscriptionUtils";
 
 interface UserDetailsModalProps {
   user: Profile | null;
@@ -691,8 +699,8 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
                     }`}
                   >
                     {user.trial_used
-                      ? "تم استهلاك فترة الـ 45 يوماً"
-                      : "فترة الـ 45 يوماً متاحة"}
+                      ? "تم استهلاك فترة الـ 60 يوماً"
+                      : "فترة الـ 60 يوماً متاحة"}
                   </span>
                 )}
               </div>
@@ -1047,6 +1055,47 @@ const UserDetailsModal: React.FC<UserDetailsModalProps> = ({
                   </div>
                 )}
                 <div className="pt-4 border-t border-slate-100 space-y-3">
+                  {(() => {
+                    const allProfs = unfiltered_data?.profiles || [];
+                    const parentProf = isAssistant && user.lawyer_id
+                      ? allProfs.find((p: any) => p.id === user.lawyer_id) || null
+                      : null;
+                    const sub = getEffectiveSubscriptionStatus(user, parentProf, allProfs);
+                    const subMeta = getSubscriptionStatusMeta(sub.state);
+                    const reqPkg = !isAssistant ? getRequestedPackageId(user) : null;
+                    const usage = !isAssistant ? getOfficeAccountUsage(user, allProfs) : null;
+                    return (
+                      <>
+                        <div className="flex justify-between items-center text-sm gap-2">
+                          <span className="text-slate-500 font-bold">نوع الباقة:</span>
+                          <span className="text-slate-900 font-black">
+                            {getPackageLabelArabic(sub.packageId)}
+                            {sub.isInheritedFromOffice ? " (من المكتب)" : ""}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center text-sm gap-2">
+                          <span className="text-slate-500 font-bold">حالة الاشتراك:</span>
+                          <span className={`px-2 py-0.5 rounded-full text-xs font-bold border ${subMeta.badgeClass}`}>
+                            {subMeta.label}
+                          </span>
+                        </div>
+                        {reqPkg && reqPkg !== sub.packageId && (
+                          <div className="flex justify-between items-center text-xs gap-2 text-amber-800 bg-amber-50 px-2.5 py-1.5 rounded-lg border border-amber-200">
+                            <span className="font-bold">الباقة المطلوبة:</span>
+                            <span className="font-black">{getPackageLabelArabic(reqPkg)}</span>
+                          </div>
+                        )}
+                        {!isAssistant && sub.packageId === GROUP_PACKAGE_ID && usage && (
+                          <div className="flex justify-between items-center text-sm gap-2">
+                            <span className="text-slate-500 font-bold">عدد الحسابات:</span>
+                            <span className="text-indigo-700 font-black">
+                              {usage.usedAccounts} / {usage.accountLimit} حساب
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                   <div className="flex justify-between text-sm">
                     <span className="text-slate-500 font-bold">
                       تاريخ التسجيل:

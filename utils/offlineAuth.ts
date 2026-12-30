@@ -1,4 +1,10 @@
 import type { User } from "@supabase/supabase-js";
+import type {
+  PaidRequestStatus,
+  SubscriptionPackageId,
+  SubscriptionPhase,
+  SubscriptionStatus,
+} from "../types";
 import { normalize_mobile_for_db } from "./mobileUtils";
 import { DATA_STORE_NAME, get_db } from "./db";
 
@@ -26,10 +32,24 @@ export interface OfflineUserProfileSnapshot {
   is_approved: boolean;
   is_active: boolean;
   mobile_verified: boolean;
+  phone_verified_at?: string | null;
+  trial_used?: boolean;
+  trial_started_at?: string | null;
+  trial_ends_at?: string | null;
   lawyer_id: string | null;
   permissions: any;
   subscription_start_date?: string | null;
   subscription_end_date?: string | null;
+  subscription_package_id?: SubscriptionPackageId | null;
+  requested_subscription_package_id?: SubscriptionPackageId | null;
+  subscription_phase?: SubscriptionPhase | null;
+  subscription_status?: SubscriptionStatus | null;
+  subscription_account_limit?: number | null;
+  subscription_approved_at?: string | null;
+  subscription_rejection_reason?: string | null;
+  paid_subscription_requested_at?: string | null;
+  paid_subscription_request_status?: PaidRequestStatus | null;
+  renewal_requested_at?: string | null;
 }
 
 export interface OfflineCredentialRecord {
@@ -200,11 +220,28 @@ export async function saveOfflineCredential(input: {
       role: String(p.role || "user").toLowerCase() === "admin" ? "admin" : "user",
       is_approved: Boolean(p.is_approved ?? true),
       is_active: p.is_active !== false,
-      mobile_verified: Boolean(p.mobile_verified ?? true),
+      mobile_verified: Boolean(p.mobile_verified ?? false),
+      phone_verified_at: p.phone_verified_at || null,
+      trial_used: Boolean(p.trial_used ?? false),
+      trial_started_at: p.trial_started_at || null,
+      trial_ends_at: p.trial_ends_at || null,
       lawyer_id: p.lawyer_id || input.user.user_metadata?.lawyer_id || null,
       permissions: p.permissions ?? null,
       subscription_start_date: p.subscription_start_date || null,
       subscription_end_date: p.subscription_end_date || null,
+      subscription_package_id: p.subscription_package_id || null,
+      requested_subscription_package_id: p.requested_subscription_package_id || null,
+      subscription_phase: p.subscription_phase || null,
+      subscription_status: p.subscription_status || null,
+      subscription_account_limit:
+        p.subscription_account_limit !== undefined && p.subscription_account_limit !== null
+          ? Number(p.subscription_account_limit)
+          : null,
+      subscription_approved_at: p.subscription_approved_at || null,
+      subscription_rejection_reason: p.subscription_rejection_reason || null,
+      paid_subscription_requested_at: p.paid_subscription_requested_at || null,
+      paid_subscription_request_status: p.paid_subscription_request_status || null,
+      renewal_requested_at: p.renewal_requested_at || null,
     };
 
     const record: OfflineCredentialRecord = {
@@ -264,6 +301,22 @@ export function updateOfflineProfileSnapshot(profile: any): void {
             mobile_verified: Boolean(
               profile.mobile_verified ?? map[key].profile.mobile_verified,
             ),
+            phone_verified_at:
+              profile.phone_verified_at !== undefined
+                ? profile.phone_verified_at
+                : map[key].profile.phone_verified_at,
+            trial_used:
+              profile.trial_used !== undefined
+                ? Boolean(profile.trial_used)
+                : map[key].profile.trial_used,
+            trial_started_at:
+              profile.trial_started_at !== undefined
+                ? profile.trial_started_at
+                : map[key].profile.trial_started_at,
+            trial_ends_at:
+              profile.trial_ends_at !== undefined
+                ? profile.trial_ends_at
+                : map[key].profile.trial_ends_at,
             lawyer_id:
               profile.lawyer_id !== undefined
                 ? profile.lawyer_id
@@ -278,6 +331,46 @@ export function updateOfflineProfileSnapshot(profile: any): void {
             subscription_end_date:
               profile.subscription_end_date ??
               map[key].profile.subscription_end_date,
+            subscription_package_id:
+              profile.subscription_package_id !== undefined
+                ? profile.subscription_package_id
+                : map[key].profile.subscription_package_id,
+            requested_subscription_package_id:
+              profile.requested_subscription_package_id !== undefined
+                ? profile.requested_subscription_package_id
+                : map[key].profile.requested_subscription_package_id,
+            subscription_phase:
+              profile.subscription_phase !== undefined
+                ? profile.subscription_phase
+                : map[key].profile.subscription_phase,
+            subscription_status:
+              profile.subscription_status !== undefined
+                ? profile.subscription_status
+                : map[key].profile.subscription_status,
+            subscription_account_limit:
+              profile.subscription_account_limit !== undefined
+                ? profile.subscription_account_limit
+                : map[key].profile.subscription_account_limit,
+            subscription_approved_at:
+              profile.subscription_approved_at !== undefined
+                ? profile.subscription_approved_at
+                : map[key].profile.subscription_approved_at,
+            subscription_rejection_reason:
+              profile.subscription_rejection_reason !== undefined
+                ? profile.subscription_rejection_reason
+                : map[key].profile.subscription_rejection_reason,
+            paid_subscription_requested_at:
+              profile.paid_subscription_requested_at !== undefined
+                ? profile.paid_subscription_requested_at
+                : map[key].profile.paid_subscription_requested_at,
+            paid_subscription_request_status:
+              profile.paid_subscription_request_status !== undefined
+                ? profile.paid_subscription_request_status
+                : map[key].profile.paid_subscription_request_status,
+            renewal_requested_at:
+              profile.renewal_requested_at !== undefined
+                ? profile.renewal_requested_at
+                : map[key].profile.renewal_requested_at,
           },
         };
         changed = true;

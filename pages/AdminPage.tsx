@@ -2,7 +2,7 @@ import * as React from "react";
 import JSZip from "jszip";
 import DatePicker from "../components/DatePicker";
 import { get_supabase_client } from "../supabaseClient";
-import { Profile } from "../types";
+import { Profile, SubscriptionPackageId, SubscriptionStatus } from "../types";
 import {
   format_date,
   to_input_date_string,
@@ -33,6 +33,23 @@ import {
   groupUsersForAdminTable,
   isAssistantAcceptedByLawyer,
 } from "../utils/visibilityControl";
+import {
+  canActivatePaidSubscription,
+  DEFAULT_GROUP_ACCOUNT_LIMIT,
+  getEffectiveSubscriptionStatus,
+  getOfficeAccountUsage,
+  getPackageShortLabelArabic,
+  getPackageLabelArabic,
+  getPhoneVerificationMeta,
+  getRequestedPackageId,
+  getSubscriptionDisplayState,
+  getTrialCountdownInfo,
+  GROUP_PACKAGE_ID,
+  isLegacyProfileWithoutPackage,
+  resolveEffectivePackageId,
+  resolveSubscriptionPhase,
+  SOLO_PACKAGE_ID,
+} from "../utils/subscriptionUtils";
 
 const formatSubscriptionDateRange = (user: Profile): string => {
   const { subscription_start_date, subscription_end_date } = user;
@@ -57,6 +74,7 @@ const getDisplayPhoneNumber = (mobile: string | null | undefined): string => {
 interface UserRowProps {
   user: Profile;
   lawyer?: Profile; // The parent lawyer if this user is an assistant
+  all_users: Profile[];
   on_view: (user: Profile) => void;
   on_edit: (user: Profile) => void;
   on_delete: (user: Profile) => void;
@@ -73,6 +91,7 @@ interface UserRowProps {
 const UserRow: React.FC<UserRowProps> = ({
   user,
   lawyer,
+  all_users,
   on_view,
   on_edit,
   on_delete,
@@ -144,14 +163,35 @@ const UserRow: React.FC<UserRowProps> = ({
   };
 
   const is_assistant = !!lawyer;
+  const effectiveSub = getEffectiveSubscriptionStatus(user, lawyer, all_users);
+  const displayMeta = getSubscriptionDisplayState(user, lawyer, all_users);
+  const trialInfo = !is_assistant && user.role !== "admin"
+    ? getTrialCountdownInfo(user)
+    : null;
+  const phoneMeta = getPhoneVerificationMeta(user);
+  const approvedPkgId = !is_assistant && user.role !== "admin"
+    ? resolveEffectivePackageId(user, all_users)
+    : null;
+  const requestedPkgId = !is_assistant && user.role !== "admin"
+    ? getRequestedPackageId(user)
+    : null;
+  const isLegacyNoPkg = isLegacyProfileWithoutPackage(user);
+  const officeUsage = !is_assistant && user.role !== "admin"
+    ? getOfficeAccountUsage(user, all_users)
+    : null;
 
-  // Check parent status: Active, Approved, and Subscription Valid
+  // Check parent status: Active, Approved, Group plan, and Subscription Valid
   const is_parent_subscription_valid = lawyer
     ? !lawyer.subscription_end_date ||
       !is_before_today(lawyer.subscription_end_date)
     : true;
   const is_parent_active = lawyer
-    ? lawyer.is_active && lawyer.is_approved && is_parent_subscription_valid
+    ? lawyer.is_active &&
+      lawyer.is_approved &&
+      is_parent_subscription_valid &&
+      effectiveSub.state !== "office_plan_downgraded" &&
+      effectiveSub.state !== "suspended" &&
+      effectiveSub.state !== "expired"
     : true;
 
   const subscription_date_obj = user.subscription_end_date ? new Date(user.subscription_end_date) : null;
@@ -190,11 +230,53 @@ const UserRow: React.FC<UserRowProps> = ({
             >
               {user.full_name}
             </button>
-            <div className="flex items-center gap-2 mt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 mt-1">
               {user.role === "admin" && (
                 <span className="text-[10px] font-black text-purple-600 bg-purple-50 px-1.5 py-0.5 rounded uppercase tracking-wider">
                   مدير النظام
                 </span>
+              )}
+              {!is_assistant && user.role !== "admin" && (
+                <>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded border ${displayMeta.badgeClass}`}
+                    title={
+                      isLegacyNoPkg
+                        ? "حساب قديم تم التعامل معه بتوافقية كاملة دون تعطيل"
+                        : displayMeta.label
+                    }
+                  >
+                    {displayMeta.label}
+                    {isLegacyNoPkg ? " (قديم)" : ""}
+                  </span>
+                  {approvedPkgId === GROUP_PACKAGE_ID && officeUsage && (
+                    <span
+                      className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200"
+                      title="إجمالي الحسابات المستخدمة (المحامي الرئيسي + المساعدين المفعّلين) من أصل الحد المسموح"
+                    >
+                      {officeUsage.usedAccounts}/{officeUsage.accountLimit} حساب (مرتبطون: {officeUsage.totalLinkedAssistants})
+                    </span>
+                  )}
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${phoneMeta.badgeClass}`}
+                  >
+                    {phoneMeta.label}
+                  </span>
+                  {user.paid_subscription_request_status === "requested" && (
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300">
+                      {user.renewal_requested_at ? "طلب تجديد" : "طلب اشتراك مدفوع"}
+                    </span>
+                  )}
+                  {requestedPkgId &&
+                    (!user.is_approved || requestedPkgId !== approvedPkgId) && (
+                      <span
+                        className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200"
+                        title="الباقة التي اختارها المستخدم أثناء التسجيل"
+                      >
+                        الطلب: {getPackageShortLabelArabic(requestedPkgId)}
+                      </span>
+                    )}
+                </>
               )}
               {is_assistant && (
                 <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
@@ -225,25 +307,23 @@ const UserRow: React.FC<UserRowProps> = ({
                 </span>
               )}
               {is_assistant && !is_parent_active && (
-                <span className="text-[10px] text-red-500 font-bold flex items-center gap-1">
+                <span className="text-[10px] text-red-600 font-bold flex items-center gap-1 bg-red-50 px-1.5 py-0.5 rounded border border-red-200">
                   <ExclamationTriangleIcon className="w-3 h-3" />
-                  المحامي غير نشط
+                  {effectiveSub.state === "office_plan_downgraded"
+                    ? "موقوف (باقة المكتب فردية — البيانات محفوظة)"
+                    : effectiveSub.state === "expired"
+                      ? "موقوف (انتهى اشتراك المكتب)"
+                      : "المحامي غير نشط"}
                 </span>
               )}
-              {user.role !== "admin" && (
+              {user.role !== "admin" && !is_assistant && trialInfo?.isTrial && (
                 <span
-                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
-                    user.trial_used
-                      ? "text-slate-600 bg-slate-100"
-                      : "text-emerald-700 bg-emerald-50 border border-emerald-200"
-                  }`}
-                  title={
-                    user.trial_used
-                      ? "تم استهلاك فترة الـ 60 يوماً المجانية، والتفعيل القادم يتم من المدير حصراً"
-                      : "المستخدم مؤهل لتفعيل تلقائي لمرة واحدة لمدة شهرين (60 يوماً) عند إدخال كود التحقق"
-                  }
+                  className="text-[9px] font-bold px-1.5 py-0.5 rounded text-sky-800 bg-sky-50 border border-sky-200"
+                  title="حساب ضمن الفترة التجريبية المجانية (60 يوماً)"
                 >
-                  {user.trial_used ? "مستهلك للتجربة" : "فترة شهرين متاحة"}
+                  {trialInfo.isExpired
+                    ? "انتهت التجربة"
+                    : `متبقي ${trialInfo.daysRemaining ?? "—"} يوم تجربة`}
                 </span>
               )}
             </div>
@@ -464,55 +544,302 @@ const AdminPage: React.FC = () => {
   >(null);
   const [search_query, set_search_query] = React.useState("");
   const [filter_status, set_filter_status] = React.useState<
-    "all" | "pending" | "active" | "inactive"
+    "all" | "pending" | "active" | "inactive" | "suspended" | "rejected"
   >("all");
+  const [filter_package, set_filter_package] = React.useState<
+    "all" | "solo-lawyer" | "law-office-team"
+  >("all");
+  const [filter_phase, set_filter_phase] = React.useState<
+    "all" | "trial" | "paid" | "unverified"
+  >("all");
+  const [is_saving_sub, set_is_saving_sub] = React.useState(false);
 
   const supabase = get_supabase_client();
+
+  const open_user_editor = React.useCallback(
+    (target: Profile, approveMode = false) => {
+      const isAssistant = Boolean(target.lawyer_id);
+      const effectivePkg: SubscriptionPackageId = isAssistant
+        ? SOLO_PACKAGE_ID
+        : target.subscription_package_id
+          ? resolveEffectivePackageId(target, users)
+          : getRequestedPackageId(target) || resolveEffectivePackageId(target, users);
+      const defaultLimit =
+        effectivePkg === GROUP_PACKAGE_ID
+          ? Math.max(2, Number(target.subscription_account_limit) || DEFAULT_GROUP_ACCOUNT_LIMIT)
+          : 1;
+      const now = new Date();
+      const defaultStart =
+        target.subscription_start_date || to_input_date_string(now);
+      const sixtyDaysLater = new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + 60,
+      );
+      const defaultEnd =
+        target.subscription_end_date || to_input_date_string(sixtyDaysLater);
+      const nextStatus: SubscriptionStatus = approveMode
+        ? "active"
+        : ((target.subscription_status as SubscriptionStatus) ||
+          (!target.is_approved
+            ? "pending"
+            : !target.is_active
+              ? "suspended"
+              : target.subscription_end_date && is_before_today(target.subscription_end_date)
+                ? "expired"
+                : "active"));
+
+      set_editing_user({
+        ...target,
+        subscription_package_id: isAssistant
+          ? target.subscription_package_id
+          : effectivePkg,
+        subscription_account_limit: isAssistant
+          ? target.subscription_account_limit
+          : defaultLimit,
+        subscription_start_date: defaultStart,
+        subscription_end_date: defaultEnd,
+        subscription_status: nextStatus,
+        is_approved: approveMode ? true : target.is_approved,
+        is_active: approveMode ? true : target.is_active,
+      });
+    },
+    [users],
+  );
+
+  const apply_duration_preset = (days: number) => {
+    if (!editing_user) return;
+    const baseStart = editing_user.subscription_start_date
+      ? safe_revive_date(editing_user.subscription_start_date)
+      : new Date();
+    const start = isNaN(baseStart.getTime()) ? new Date() : baseStart;
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + days);
+    set_editing_user({
+      ...editing_user,
+      subscription_start_date: to_input_date_string(start),
+      subscription_end_date: to_input_date_string(end),
+      subscription_status: "active",
+    });
+  };
+
+  const persist_subscription_change = async (
+    target: Profile,
+    action: "approve" | "activate_paid" | "reject" | "suspend" | "reactivate" | "update",
+  ) => {
+    if (!supabase) return;
+    const isAssistant = Boolean(target.lawyer_id);
+    const targetPhase = target.subscription_phase || resolveSubscriptionPhase(target);
+
+    // Enforce business rule: moving a main lawyer to PAID subscription REQUIRES verified phone
+    if (
+      !isAssistant &&
+      target.role !== "admin" &&
+      (action === "activate_paid" ||
+        (targetPhase === "paid" &&
+          (action === "approve" || action === "update" || action === "reactivate") &&
+          resolveSubscriptionPhase(users.find((u) => u.id === target.id)) === "trial"))
+    ) {
+      const check = canActivatePaidSubscription(target);
+      if (!check.allowed) {
+        showFeedback(
+          check.reason ||
+            "لا يمكن تفعيل الاشتراك المدفوع قبل توثيق رقم هاتف المحامي صاحب الاشتراك.",
+          "error",
+        );
+        return;
+      }
+    }
+
+    set_is_saving_sub(true);
+    const finalPkg: SubscriptionPackageId | null = isAssistant
+      ? null
+      : resolveEffectivePackageId(target, users);
+    const finalLimit = isAssistant
+      ? null
+      : finalPkg === GROUP_PACKAGE_ID
+        ? Math.max(2, Number(target.subscription_account_limit) || DEFAULT_GROUP_ACCOUNT_LIMIT)
+        : 1;
+    const finalPhase: "trial" | "paid" =
+      action === "activate_paid"
+        ? "paid"
+        : (target.subscription_phase as "trial" | "paid") || resolveSubscriptionPhase(target);
+    const nextApproved =
+      action === "approve" || action === "activate_paid" || action === "reactivate"
+        ? true
+        : action === "reject"
+          ? false
+          : target.is_approved;
+    const nextActive =
+      action === "approve" || action === "activate_paid" || action === "reactivate"
+        ? true
+        : action === "reject" || action === "suspend"
+          ? false
+          : target.is_active;
+    const nextStatus: SubscriptionStatus =
+      action === "approve" || action === "activate_paid" || action === "reactivate"
+        ? target.subscription_end_date && is_before_today(target.subscription_end_date)
+          ? "expired"
+          : finalPhase === "trial"
+            ? "trial"
+            : "paid"
+        : action === "reject"
+          ? "rejected"
+          : action === "suspend"
+            ? "suspended"
+            : ((target.subscription_status as SubscriptionStatus) ||
+              (nextApproved && nextActive ? finalPhase : "pending"));
+
+    const nowIso = new Date().toISOString();
+    const optimisticRow: Profile = {
+      ...target,
+      is_approved: nextApproved,
+      is_active: nextActive,
+      subscription_package_id: isAssistant ? target.subscription_package_id : finalPkg,
+      subscription_phase: isAssistant ? target.subscription_phase : finalPhase,
+      subscription_account_limit: isAssistant ? target.subscription_account_limit : finalLimit,
+      subscription_status: nextStatus,
+      subscription_approved_at:
+        action === "approve" || action === "activate_paid" || action === "reactivate"
+          ? nowIso
+          : target.subscription_approved_at,
+      paid_subscription_request_status:
+        action === "activate_paid" || (action === "approve" && finalPhase === "paid")
+          ? "approved"
+          : target.paid_subscription_request_status,
+      updated_at: nowIso,
+    };
+
+    setUsers((prevUsers) =>
+      prevUsers.map((u) => {
+        if (u.id === target.id) return optimisticRow;
+        if (
+          !isAssistant &&
+          u.lawyer_id === target.id &&
+          optimisticRow.subscription_end_date
+        ) {
+          return {
+            ...u,
+            subscription_end_date: optimisticRow.subscription_end_date,
+            updated_at: nowIso,
+          };
+        }
+        return u;
+      }),
+    );
+
+    try {
+      let updatedViaRpc = false;
+      try {
+        const { error: rpcErr } = await supabase.rpc(
+          "admin_manage_subscription",
+          {
+            p_user_id: target.id,
+            p_action: action,
+            p_package_id: finalPkg,
+            p_account_limit: finalLimit,
+            p_start_date: target.subscription_start_date || null,
+            p_end_date: target.subscription_end_date || null,
+            p_rejection_reason: target.subscription_rejection_reason || null,
+            p_phase: finalPhase,
+          },
+        );
+        if (!rpcErr) {
+          updatedViaRpc = true;
+        } else if (/توثيق رقم هاتف/.test(rpcErr.message || "")) {
+          throw rpcErr;
+        }
+      } catch (rpcCatch: any) {
+        if (/توثيق رقم هاتف/.test(rpcCatch?.message || "")) {
+          throw rpcCatch;
+        }
+        // Fallback below if migration RPC hasn't been deployed yet
+      }
+
+      // Also save editable identity fields (name, mobile, mobile_verified)
+      const baseUpdate: any = {
+        full_name: target.full_name,
+        mobile_number: target.mobile_number,
+        subscription_start_date: target.subscription_start_date,
+        subscription_end_date: target.subscription_end_date,
+        is_approved: nextApproved,
+        is_active: nextActive,
+        mobile_verified: target.mobile_verified,
+      };
+      const extendedUpdate: any = {
+        ...baseUpdate,
+        subscription_package_id: isAssistant ? target.subscription_package_id : finalPkg,
+        subscription_account_limit: isAssistant ? target.subscription_account_limit : finalLimit,
+        subscription_status: nextStatus,
+        subscription_approved_at: optimisticRow.subscription_approved_at || null,
+        subscription_rejection_reason:
+          action === "approve" || action === "reactivate"
+            ? null
+            : target.subscription_rejection_reason || null,
+      };
+
+      const { error: updateErr } = await supabase
+        .from("profiles")
+        .update(updatedViaRpc ? {
+          full_name: target.full_name,
+          mobile_number: target.mobile_number,
+          mobile_verified: target.mobile_verified,
+        } : extendedUpdate)
+        .eq("id", target.id);
+
+      if (updateErr && !updatedViaRpc) {
+        if (/column .* does not exist/i.test(updateErr.message || "")) {
+          const { error: retryErr } = await supabase
+            .from("profiles")
+            .update(baseUpdate)
+            .eq("id", target.id);
+          if (retryErr) throw retryErr;
+        } else {
+          throw updateErr;
+        }
+      } else if (updateErr) {
+        throw updateErr;
+      }
+
+      // Sync linked assistants' display end_date when main lawyer duration updates (fallback path)
+      if (!updatedViaRpc && !isAssistant && target.subscription_end_date) {
+        await supabase
+          .from("profiles")
+          .update({
+            subscription_end_date: target.subscription_end_date,
+            updated_at: nowIso,
+          })
+          .eq("lawyer_id", target.id);
+      }
+
+      const actionLabel =
+        action === "approve"
+          ? "تمت الموافقة وتفعيل الاشتراك بنجاح."
+          : action === "reject"
+            ? "تم رفض طلب الاشتراك وحفظ الحالة."
+            : action === "suspend"
+              ? "تم إيقاف/تعليق الاشتراك بنجاح."
+              : action === "reactivate"
+                ? "تمت إعادة تفعيل الاشتراك بنجاح."
+                : "تم تحديث بيانات الاشتراك والمستخدم بنجاح.";
+      showFeedback(actionLabel, "success");
+      set_editing_user(null);
+      fetch_and_refresh();
+    } catch (err: any) {
+      console.error("Failed to update user/subscription in DB:", err);
+      showFeedback(
+        "فشل تحديث البيانات في قاعدة البيانات: " + err.message,
+        "error",
+      );
+      fetch_and_refresh();
+    } finally {
+      set_is_saving_sub(false);
+    }
+  };
 
   const handle_update_user = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editing_user) return;
-
-    // Optimistic update
-    setUsers((prevUsers) =>
-      prevUsers.map((u) =>
-        u.id === editing_user.id
-          ? { ...editing_user, updated_at: new Date().toISOString() }
-          : u,
-      ),
-    );
-
-    // If using real backend, you would make the API call here
-    if (supabase) {
-      try {
-        const { error } = await supabase
-          .from("profiles")
-          .update({
-            full_name: editing_user.full_name,
-            mobile_number: editing_user.mobile_number,
-            subscription_start_date: editing_user.subscription_start_date,
-            subscription_end_date: editing_user.subscription_end_date,
-            is_approved: editing_user.is_approved,
-            is_active: editing_user.is_active,
-            mobile_verified: editing_user.mobile_verified,
-          })
-          .eq("id", editing_user.id);
-        if (error) throw error;
-
-        // Refresh data to confirm changes from server
-        fetch_and_refresh();
-      } catch (err: any) {
-        console.error("Failed to update user in DB:", err);
-        showFeedback(
-          "فشل تحديث البيانات في قاعدة البيانات: " + err.message,
-          "error",
-        );
-        // Revert optimistic update by refreshing
-        fetch_and_refresh();
-      }
-    }
-
-    set_editing_user(null);
+    await persist_subscription_change(editing_user, "update");
   };
 
   const handle_confirm_delete = async () => {
@@ -780,13 +1107,49 @@ const AdminPage: React.FC = () => {
 
       const matches_status =
         filter_status === "all" ||
-        (filter_status === "pending" && !u.is_approved) ||
-        (filter_status === "active" && u.is_active && u.is_approved) ||
-        (filter_status === "inactive" && !u.is_active);
+        (filter_status === "pending" && !u.is_approved && u.subscription_status !== "rejected") ||
+        (filter_status === "active" && u.is_active && u.is_approved && u.subscription_status !== "suspended") ||
+        (filter_status === "inactive" && !u.is_active) ||
+        (filter_status === "suspended" && u.subscription_status === "suspended") ||
+        (filter_status === "rejected" && u.subscription_status === "rejected");
 
-      return matches_search && matches_status;
+      let matches_package = true;
+      if (filter_package !== "all") {
+        if (u.lawyer_id) {
+          const parent = users.find((p) => p.id === u.lawyer_id);
+          matches_package = parent
+            ? resolveEffectivePackageId(parent, users) === filter_package
+            : false;
+        } else if (u.role !== "admin") {
+          const effectivePkg = resolveEffectivePackageId(u, users);
+          const requestedPkg = getRequestedPackageId(u);
+          matches_package =
+            effectivePkg === filter_package ||
+            (!u.is_approved && requestedPkg === filter_package);
+        } else {
+          matches_package = false;
+        }
+      }
+
+      let matches_phase = true;
+      if (filter_phase !== "all") {
+        if (filter_phase === "unverified") {
+          matches_phase = !u.lawyer_id && u.role !== "admin" && !u.mobile_verified;
+        } else if (u.lawyer_id) {
+          const parent = users.find((p) => p.id === u.lawyer_id);
+          matches_phase = parent
+            ? resolveSubscriptionPhase(parent) === filter_phase
+            : false;
+        } else if (u.role !== "admin") {
+          matches_phase = resolveSubscriptionPhase(u) === filter_phase;
+        } else {
+          matches_phase = false;
+        }
+      }
+
+      return matches_search && matches_status && matches_package && matches_phase;
     });
-  }, [users, search_query, filter_status]);
+  }, [users, search_query, filter_status, filter_package, filter_phase]);
 
   // Organize users into hierarchy without ever dropping pending/searched or orphaned assistants
   const grouped_result = React.useMemo(() => {
@@ -954,19 +1317,37 @@ const AdminPage: React.FC = () => {
               const parentLawyer = pendingUser.lawyer_id
                 ? users.find((u) => u.id === pendingUser.lawyer_id)
                 : undefined;
+              const requestedPkg = !pendingUser.lawyer_id
+                ? getRequestedPackageId(pendingUser)
+                : null;
               return (
                 <div
                   key={pendingUser.id}
                   className="bg-white border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <p className="font-bold text-slate-900 text-sm truncate">
-                      {pendingUser.full_name}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-bold text-slate-900 text-sm truncate">
+                        {pendingUser.full_name}
+                      </p>
+                      {requestedPkg && (
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                            requestedPkg === GROUP_PACKAGE_ID
+                              ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                              : "bg-slate-100 text-slate-700 border-slate-200"
+                          }`}
+                        >
+                          {getPackageShortLabelArabic(requestedPkg)}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-500 mt-0.5 truncate">
                       {pendingUser.lawyer_id
                         ? `مساعد في مكتب: ${parentLawyer?.full_name || "محامٍ مسجل"}`
-                        : "محامٍ جديد"}
+                        : requestedPkg
+                          ? `طلب باقة: ${getPackageLabelArabic(requestedPkg)}`
+                          : "محامٍ جديد"}
                       {pendingUser.mobile_number
                         ? ` • ${getDisplayPhoneNumber(pendingUser.mobile_number)}`
                         : ""}
@@ -974,10 +1355,14 @@ const AdminPage: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => toggle_user_approval(pendingUser)}
+                    onClick={() =>
+                      pendingUser.lawyer_id
+                        ? toggle_user_approval(pendingUser)
+                        : open_user_editor(pendingUser, true)
+                    }
                     className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shrink-0 transition-colors"
                   >
-                    تفعيل الحساب
+                    {pendingUser.lawyer_id ? "تفعيل الحساب" : "مراجعة وتفعيل"}
                   </button>
                 </div>
               );
@@ -998,17 +1383,38 @@ const AdminPage: React.FC = () => {
           />
           <UserIcon className="w-5 h-5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
         </div>
-        <div className="flex items-center gap-2 min-w-[200px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={filter_package}
+            onChange={(e) => set_filter_package(e.target.value as any)}
+            className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-bold"
+          >
+            <option value="all">جميع الباقات</option>
+            <option value="solo-lawyer">اشتراك فردي</option>
+            <option value="law-office-team">اشتراك جماعي</option>
+          </select>
+          <select
+            value={filter_phase}
+            onChange={(e) => set_filter_phase(e.target.value as any)}
+            className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-bold"
+          >
+            <option value="all">المرحلة والتوثيق</option>
+            <option value="trial">فترة تجريبية مجانية</option>
+            <option value="paid">الاشتراك المدفوع</option>
+            <option value="unverified">رقم هاتف غير موثّق</option>
+          </select>
           <select
             value={filter_status}
             onChange={(e) => set_filter_status(e.target.value as any)}
-            className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-bold"
+            className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm font-bold"
           >
             <option value="all">جميع الحالات</option>
             <option value="pending">
               بانتظار الموافقة ({pendingApprovalUsers.length})
             </option>
             <option value="active">نشط</option>
+            <option value="suspended">موقوف مؤقتاً</option>
+            <option value="rejected">مرفوض</option>
             <option value="inactive">غير نشط</option>
           </select>
         </div>
@@ -1043,8 +1449,9 @@ const AdminPage: React.FC = () => {
                   {/* Lawyer Row */}
                   <UserRow
                     user={lawyer}
+                    all_users={users}
                     on_view={() => set_viewing_user(lawyer)}
-                    on_edit={() => set_editing_user(lawyer)}
+                    on_edit={() => open_user_editor(lawyer)}
                     on_delete={() => set_user_to_delete(lawyer)}
                     on_toggle_approval={() => toggle_user_approval(lawyer)}
                     on_toggle_active={() => toggle_user_active_status(lawyer)}
@@ -1064,8 +1471,9 @@ const AdminPage: React.FC = () => {
                         key={assistant.id}
                         user={assistant}
                         lawyer={lawyer}
+                        all_users={users}
                         on_view={() => set_viewing_user(assistant)}
-                        on_edit={() => set_editing_user(assistant)}
+                        on_edit={() => open_user_editor(assistant)}
                         on_delete={() => set_user_to_delete(assistant)}
                         on_toggle_approval={() =>
                           toggle_user_approval(assistant)
@@ -1091,6 +1499,7 @@ const AdminPage: React.FC = () => {
                 <UserRow
                   key={assistant.id}
                   user={assistant}
+                  all_users={users}
                   lawyer={{
                     id: assistant.lawyer_id || "",
                     full_name: "مكتب غير مرتبط",
@@ -1103,7 +1512,7 @@ const AdminPage: React.FC = () => {
                     role: "user",
                   }}
                   on_view={() => set_viewing_user(assistant)}
-                  on_edit={() => set_editing_user(assistant)}
+                  on_edit={() => open_user_editor(assistant)}
                   on_delete={() => set_user_to_delete(assistant)}
                   on_toggle_approval={() => toggle_user_approval(assistant)}
                   on_toggle_active={() => toggle_user_active_status(assistant)}
@@ -1137,149 +1546,481 @@ const AdminPage: React.FC = () => {
         </div>
       </div>
 
-      {editing_user && (
-        <div
-          className="fixed inset-0 bg-black bg-opacity-50 flex items-start justify-center z-50 p-4 overflow-y-auto"
-          onClick={() => set_editing_user(null)}
-        >
+      {editing_user && (() => {
+        const isEditingAssistant = Boolean(editing_user.lawyer_id);
+        const originalUser = users.find((u) => u.id === editing_user.id);
+        const originalPkg = originalUser
+          ? resolveEffectivePackageId(originalUser, users)
+          : SOLO_PACKAGE_ID;
+        const requestedPkg = originalUser
+          ? getRequestedPackageId(originalUser)
+          : null;
+        const selectedPkg = editing_user.subscription_package_id || SOLO_PACKAGE_ID;
+        const isGroupSelected = selectedPkg === GROUP_PACKAGE_ID;
+        const usageForEdit = !isEditingAssistant
+          ? getOfficeAccountUsage(editing_user, users)
+          : null;
+        const isDowngradingWithAssistants =
+          !isEditingAssistant &&
+          originalPkg === GROUP_PACKAGE_ID &&
+          selectedPkg === SOLO_PACKAGE_ID &&
+          (usageForEdit?.totalLinkedAssistants || 0) > 0;
+
+        return (
           <div
-            className="bg-white p-6 rounded-lg shadow-xl w-full max-w-lg"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 bg-black bg-opacity-50 flex items-start justify-center z-50 p-4 overflow-y-auto"
+            onClick={() => set_editing_user(null)}
           >
-            <h2 className="text-xl font-bold mb-4">
-              تعديل المستخدم: {editing_user.full_name}
-            </h2>
-            <form onSubmit={handle_update_user} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  الاسم الكامل
-                </label>
-                <input
-                  type="text"
-                  value={editing_user.full_name}
-                  onChange={(e) =>
-                    set_editing_user({
-                      ...editing_user,
-                      full_name: e.target.value,
-                    })
-                  }
-                  className="w-full p-2 border rounded"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  رقم الجوال
-                </label>
-                <input
-                  type="text"
-                  value={editing_user.mobile_number}
-                  onChange={(e) =>
-                    set_editing_user({
-                      ...editing_user,
-                      mobile_number: e.target.value,
-                    })
-                  }
-                  className="w-full p-2 border rounded"
-                  dir="ltr"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-gray-700">
-                    تاريخ بدء الاشتراك
-                  </label>
-                  <DatePicker
-                    value={to_input_date_string(
-                      editing_user.subscription_start_date,
-                    )}
-                    onChange={(date) =>
-                      set_editing_user({
-                        ...editing_user,
-                        subscription_start_date: date,
-                      })
-                    }
-                  />
+            <div
+              className="bg-white p-6 rounded-2xl shadow-xl w-full max-w-2xl my-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h2 className="text-xl font-black text-slate-900 mb-1">
+                {isEditingAssistant
+                  ? `إدارة حساب المساعد: ${editing_user.full_name}`
+                  : `إدارة الاشتراك والمستخدم: ${editing_user.full_name}`}
+              </h2>
+              {!isEditingAssistant && (
+                <p className="text-xs text-slate-500 mb-4">
+                  الباقة المعتمدة هنا هي المرجع الفعلي لصلاحيات الحساب والمكتب.
+                </p>
+              )}
+
+              <form onSubmit={handle_update_user} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      الاسم الكامل
+                    </label>
+                    <input
+                      type="text"
+                      value={editing_user.full_name}
+                      onChange={(e) =>
+                        set_editing_user({
+                          ...editing_user,
+                          full_name: e.target.value,
+                        })
+                      }
+                      className="w-full p-2 border rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      رقم الجوال
+                    </label>
+                    <input
+                      type="text"
+                      value={editing_user.mobile_number}
+                      onChange={(e) =>
+                        set_editing_user({
+                          ...editing_user,
+                          mobile_number: e.target.value,
+                        })
+                      }
+                      className="w-full p-2 border rounded-lg"
+                      dir="ltr"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700">
-                    تاريخ انتهاء الاشتراك
-                  </label>
-                  <DatePicker
-                    value={to_input_date_string(
-                      editing_user.subscription_end_date,
+
+                {!isEditingAssistant && editing_user.role !== "admin" && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                      <span className="text-sm font-bold text-slate-900">
+                        بيانات الاشتراك والباقة المعتمدة
+                      </span>
+                      {requestedPkg && (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                          الباقة المطلوبة عند التسجيل: {getPackageLabelArabic(requestedPkg)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          نوع الاشتراك المعتمد
+                        </label>
+                        <select
+                          value={selectedPkg}
+                          onChange={(e) => {
+                            const nextPkg = e.target.value as SubscriptionPackageId;
+                            set_editing_user({
+                              ...editing_user,
+                              subscription_package_id: nextPkg,
+                              subscription_account_limit:
+                                nextPkg === GROUP_PACKAGE_ID
+                                  ? Math.max(
+                                      2,
+                                      Number(editing_user.subscription_account_limit) ||
+                                        DEFAULT_GROUP_ACCOUNT_LIMIT,
+                                    )
+                                  : 1,
+                            });
+                          }}
+                          className="w-full p-2.5 border border-slate-300 rounded-lg bg-white text-sm font-bold"
+                        >
+                          <option value={SOLO_PACKAGE_ID}>
+                            اشتراك المحامي الفردي (حساب واحد)
+                          </option>
+                          <option value={GROUP_PACKAGE_ID}>
+                            اشتراك المكتب الجماعي (محامي رئيسي + مساعدين)
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          مرحلة الاشتراك (تجريبي / مدفوع)
+                        </label>
+                        <select
+                          value={editing_user.subscription_phase || resolveSubscriptionPhase(editing_user)}
+                          onChange={(e) => {
+                            const nextPhase = e.target.value as "trial" | "paid";
+                            set_editing_user({
+                              ...editing_user,
+                              subscription_phase: nextPhase,
+                              subscription_status:
+                                editing_user.subscription_status === "suspended" ||
+                                editing_user.subscription_status === "rejected" ||
+                                editing_user.subscription_status === "expired"
+                                  ? editing_user.subscription_status
+                                  : nextPhase,
+                            });
+                          }}
+                          className="w-full p-2.5 border border-slate-300 rounded-lg bg-white text-sm font-bold"
+                        >
+                          <option value="trial">فترة تجريبية مجانية</option>
+                          <option value="paid">الاشتراك المدفوع (يتطلب توثيق الهاتف)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          حالة الاشتراك
+                        </label>
+                        <select
+                          value={editing_user.subscription_status || "trial"}
+                          onChange={(e) => {
+                            const nextSt = e.target.value as SubscriptionStatus;
+                            set_editing_user({
+                              ...editing_user,
+                              subscription_status: nextSt,
+                              subscription_phase:
+                                nextSt === "trial"
+                                  ? "trial"
+                                  : nextSt === "paid"
+                                    ? "paid"
+                                    : editing_user.subscription_phase,
+                              is_approved:
+                                nextSt === "trial" ||
+                                nextSt === "paid" ||
+                                nextSt === "active" ||
+                                nextSt === "expired" ||
+                                nextSt === "suspended"
+                                  ? true
+                                  : nextSt === "rejected"
+                                    ? false
+                                    : editing_user.is_approved,
+                              is_active:
+                                nextSt === "trial" || nextSt === "paid" || nextSt === "active"
+                                  ? true
+                                  : nextSt === "suspended" || nextSt === "rejected"
+                                    ? false
+                                    : editing_user.is_active,
+                            });
+                          }}
+                          className="w-full p-2.5 border border-slate-300 rounded-lg bg-white text-sm font-bold"
+                        >
+                          <option value="trial">فترة تجريبية مجانية</option>
+                          <option value="paid">الاشتراك المدفوع</option>
+                          <option value="active">نشط (توافقية الحسابات القديمة)</option>
+                          <option value="pending">بانتظار مراجعة الإدارة</option>
+                          <option value="suspended">اشتراك موقوف</option>
+                          <option value="expired">اشتراك منتهي</option>
+                          <option value="rejected">مرفوض</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {!editing_user.mobile_verified &&
+                      (editing_user.subscription_phase === "paid" ||
+                        editing_user.subscription_status === "paid") && (
+                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 font-semibold leading-relaxed">
+                          <strong>تنبيه شرط التوثيق:</strong> حالة رقم هاتف هذا المحامي هي{" "}
+                          <strong>رقم هاتف غير موثّق</strong>. لا يمكن تفعيل الاشتراك المدفوع قبل توثيق رقم الهاتف (من التطبيق عبر رمز واتساب أو بعد التحقق اليدوي من الإدارة).
+                        </div>
+                      )}
+
+                    {isGroupSelected && (
+                      <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-lg space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="text-xs font-bold text-indigo-950">
+                            الحد الأقصى لإجمالي الحسابات (يشمل المحامي الرئيسي + المساعدين)
+                          </label>
+                          <input
+                            type="number"
+                            min={2}
+                            max={200}
+                            value={editing_user.subscription_account_limit || DEFAULT_GROUP_ACCOUNT_LIMIT}
+                            onChange={(e) =>
+                              set_editing_user({
+                                ...editing_user,
+                                subscription_account_limit: Math.max(
+                                  2,
+                                  parseInt(e.target.value, 10) || 2,
+                                ),
+                              })
+                            }
+                            className="w-24 p-1.5 text-center font-bold border border-indigo-300 rounded-lg bg-white"
+                          />
+                        </div>
+                        {usageForEdit && (
+                          <p className="text-[11px] text-indigo-800">
+                            المستخدم حالياً: <strong>{usageForEdit.usedAccounts}</strong> من أصل{" "}
+                            <strong>{usageForEdit.accountLimit}</strong> حساب (محامٍ رئيسي +{" "}
+                            {usageForEdit.activeAssistants} مساعد نشط · إجمالي المرتبطين:{" "}
+                            {usageForEdit.totalLinkedAssistants}).
+                          </p>
+                        )}
+                      </div>
                     )}
-                    onChange={(date) =>
-                      set_editing_user({
-                        ...editing_user,
-                        subscription_end_date: date,
-                      })
-                    }
-                  />
+
+                    {isDowngradingWithAssistants && (
+                      <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-xs text-amber-900 leading-relaxed flex items-start gap-2">
+                        <ExclamationTriangleIcon className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>تنبيه التحويل من الجماعي إلى الفردي:</strong> لن يتم حذف حسابات المساعدين ({usageForEdit?.totalLinkedAssistants}) أو بياناتهم، وإنما سيتوقف الوصول الجماعي إلى المكتب فقط مع حفظ كافة البيانات والعلاقات لإمكانية استعادتها عند إعادة تفعيل الباقة الجماعية.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-bold text-slate-600">
+                        تمديد أو تعيين المدة السريعة:
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { label: "تجربة (60 يوم)", days: 60 },
+                          { label: "شهر", days: 30 },
+                          { label: "3 أشهر", days: 90 },
+                          { label: "6 أشهر", days: 180 },
+                          { label: "سنة", days: 365 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.days}
+                            type="button"
+                            onClick={() => apply_duration_preset(preset.days)}
+                            className="px-2.5 py-1 text-xs font-bold bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-lg transition-colors"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        ملاحظة / سبب الرفض أو الإيقاف (اختياري)
+                      </label>
+                      <input
+                        type="text"
+                        value={editing_user.subscription_rejection_reason || ""}
+                        onChange={(e) =>
+                          set_editing_user({
+                            ...editing_user,
+                            subscription_rejection_reason: e.target.value,
+                          })
+                        }
+                        placeholder="يظهر للمستخدم عند الرفض أو الإيقاف..."
+                        className="w-full p-2 border border-slate-300 rounded-lg bg-white text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700">
+                      تاريخ بدء الاشتراك
+                    </label>
+                    <DatePicker
+                      value={to_input_date_string(
+                        editing_user.subscription_start_date,
+                      )}
+                      onChange={(date) =>
+                        set_editing_user({
+                          ...editing_user,
+                          subscription_start_date: date,
+                        })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700">
+                      تاريخ انتهاء الاشتراك
+                    </label>
+                    <DatePicker
+                      value={to_input_date_string(
+                        editing_user.subscription_end_date,
+                      )}
+                      onChange={(date) =>
+                        set_editing_user({
+                          ...editing_user,
+                          subscription_end_date: date,
+                        })
+                      }
+                    />
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-6 pt-2 flex-wrap">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editing_user.is_approved}
-                    onChange={(e) =>
-                      set_editing_user({
-                        ...editing_user,
-                        is_approved: e.target.checked,
-                      })
-                    }
-                    className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
-                  />{" "}
-                  موافق عليه
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editing_user.is_active}
-                    onChange={(e) =>
-                      set_editing_user({
-                        ...editing_user,
-                        is_active: e.target.checked,
-                      })
-                    }
-                    className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
-                  />{" "}
-                  الحساب نشط
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editing_user.mobile_verified}
-                    onChange={(e) =>
-                      set_editing_user({
-                        ...editing_user,
-                        mobile_verified: e.target.checked,
-                      })
-                    }
-                    className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
-                  />{" "}
-                  تم التحقق من الجوال
-                </label>
-              </div>
-              <div className="flex justify-end gap-4 pt-4">
-                <button
-                  type="button"
-                  onClick={() => set_editing_user(null)}
-                  className="px-4 py-2 bg-gray-200 rounded-lg hover:bg-gray-300"
-                >
-                  إلغاء
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
-                >
-                  حفظ التغييرات
-                </button>
-              </div>
-            </form>
+
+                <div className="flex items-center gap-6 pt-2 flex-wrap">
+                  <label className="flex items-center gap-2 cursor-pointer text-sm">
+                    <input
+                      type="checkbox"
+                      checked={editing_user.is_approved}
+                      onChange={(e) =>
+                        set_editing_user({
+                          ...editing_user,
+                          is_approved: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
+                    />
+                    موافق عليه من المنصة
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-sm">
+                    <input
+                      type="checkbox"
+                      checked={editing_user.is_active}
+                      onChange={(e) =>
+                        set_editing_user({
+                          ...editing_user,
+                          is_active: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
+                    />
+                    الحساب نشط
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-sm">
+                    <input
+                      type="checkbox"
+                      checked={editing_user.mobile_verified}
+                      onChange={(e) =>
+                        set_editing_user({
+                          ...editing_user,
+                          mobile_verified: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 text-blue-600 bg-gray-100 border-gray-300 rounded focus:ring-blue-500"
+                    />
+                    تم التحقق من الجوال
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-100">
+                  <div className="flex flex-wrap gap-2">
+                    {!isEditingAssistant && editing_user.role !== "admin" && (
+                      <>
+                        {!originalUser?.is_approved && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={is_saving_sub}
+                              onClick={() =>
+                                persist_subscription_change(editing_user, "approve")
+                              }
+                              className="px-3.5 py-2 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              الموافقة وتفعيل الاشتراك
+                            </button>
+                            <button
+                              type="button"
+                              disabled={is_saving_sub}
+                              onClick={() =>
+                                persist_subscription_change(editing_user, "reject")
+                              }
+                              className="px-3.5 py-2 text-xs font-bold bg-rose-600 text-white rounded-lg hover:bg-rose-700 disabled:opacity-50"
+                            >
+                              رفض الطلب
+                            </button>
+                          </>
+                        )}
+                        {originalUser?.is_approved &&
+                          resolveSubscriptionPhase(originalUser) === "trial" && (
+                            <button
+                              type="button"
+                              disabled={is_saving_sub || !editing_user.mobile_verified}
+                              onClick={() =>
+                                persist_subscription_change(
+                                  { ...editing_user, subscription_phase: "paid" },
+                                  "activate_paid",
+                                )
+                              }
+                              title={
+                                !editing_user.mobile_verified
+                                  ? "يجب توثيق رقم هاتف المحامي أولاً قبل تفعيل الاشتراك المدفوع"
+                                  : "تفعيل الاشتراك المدفوع لهذا الحساب"
+                              }
+                              className="px-3.5 py-2 text-xs font-bold bg-teal-600 text-white rounded-lg hover:bg-teal-700 disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              تفعيل الاشتراك المدفوع
+                            </button>
+                          )}
+                        {originalUser?.is_approved &&
+                          originalUser?.is_active &&
+                          originalUser?.subscription_status !== "suspended" && (
+                            <button
+                              type="button"
+                              disabled={is_saving_sub}
+                              onClick={() =>
+                                persist_subscription_change(editing_user, "suspend")
+                              }
+                              className="px-3.5 py-2 text-xs font-bold bg-orange-600 text-white rounded-lg hover:bg-orange-700 disabled:opacity-50"
+                            >
+                              إيقاف / تعليق الاشتراك
+                            </button>
+                          )}
+                        {originalUser?.is_approved &&
+                          (!originalUser?.is_active ||
+                            originalUser?.subscription_status === "suspended") && (
+                            <button
+                              type="button"
+                              disabled={is_saving_sub}
+                              onClick={() =>
+                                persist_subscription_change(editing_user, "reactivate")
+                              }
+                              className="px-3.5 py-2 text-xs font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              إعادة تفعيل الاشتراك
+                            </button>
+                          )}
+                      </>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => set_editing_user(null)}
+                      className="px-4 py-2 bg-gray-200 rounded-lg hover:bg-gray-300 text-sm font-medium"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={is_saving_sub}
+                      className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-bold disabled:opacity-50"
+                    >
+                      {is_saving_sub ? "جاري الحفظ..." : "حفظ التغييرات"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {user_to_delete && (
         <div
@@ -1326,7 +2067,7 @@ const AdminPage: React.FC = () => {
         <UserDetailsModal
           user={viewing_user}
           onClose={() => set_viewing_user(null)}
-          onEdit={() => set_editing_user(viewing_user)}
+          onEdit={() => open_user_editor(viewing_user)}
           onToggleVerification={toggle_user_verification}
         />
       )}

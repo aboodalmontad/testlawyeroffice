@@ -15,6 +15,8 @@ import SubscriptionExpiredPage from "./pages/SubscriptionExpiredPage";
 
 import ConfigurationModal from "./components/ConfigurationModal";
 import LegalConsentGateModal from "./components/LegalConsentGateModal";
+import PhoneVerificationModal from "./components/PhoneVerificationModal";
+import TrialReminderBanner from "./components/TrialReminderBanner";
 import Logo from "./components/Logo";
 import { useSupabaseData, SyncStatus } from "./hooks/useSupabaseData";
 import {
@@ -51,12 +53,24 @@ import {
 import { printElement } from "./utils/printUtils";
 import SyncStatusIndicator from "./components/SyncStatusIndicator";
 import NotificationCenter from "./components/RealtimeNotifier";
-import { AdminTask, EMPTY_ASSISTANT_PERMISSIONS } from "./types";
+import {
+  AdminTask,
+  EMPTY_ASSISTANT_PERMISSIONS,
+  SubscriptionPackageId,
+  SubscriptionStatus,
+} from "./types";
 import { fetchSiteLogo } from "./utils/landingConfig";
 import {
   canAssistantAccessOffice,
   isAssistantAcceptedByLawyer,
 } from "./utils/visibilityControl";
+import {
+  canLawyerManageAssistants,
+  getEffectiveSubscriptionStatus,
+  getPackageLabelArabic,
+  getRequestedPackageId,
+  resolveSubscriptionPhase,
+} from "./utils/subscriptionUtils";
 import { AppealAppointmentPrefill } from "./utils/appealReminderUtils";
 import {
   clearActiveOfflineSession,
@@ -347,6 +361,7 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   const [selectedCaseForView, setSelectedCaseForView] = useState<{ client_id: string; case_id: string } | null>(null);
   const [appointmentPrefill, setAppointmentPrefill] =
     useState<AppealAppointmentPrefill | null>(null);
+  const [isPhoneVerifyModalOpen, setIsPhoneVerifyModalOpen] = useState(false);
   const [publicView, setPublicView] = useState<"landing" | "login" | "signup" | "guide">(() => {
     if (typeof window === "undefined") return "landing";
     const path = window.location.pathname.toLowerCase();
@@ -666,10 +681,10 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         normalizedEmail === "avocat.nahwi@gmail.com" ||
         normalizedEmail === "sy963958932922@email.com";
       const now = new Date();
-      const fortyFiveDaysLater = new Date(
+      const sixtyDaysLater = new Date(
         now.getFullYear(),
         now.getMonth(),
-        now.getDate() + 45
+        now.getDate() + 60
       );
       const oneYearLater = new Date(
         now.getFullYear() + 1,
@@ -680,21 +695,32 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       const isAssistantMeta = Boolean(
         user.user_metadata?.lawyer_id || user.user_metadata?.lawyer_mobile_number,
       );
+      const requestedPkg =
+        user.user_metadata?.requested_subscription_package_id === "law-office-team"
+          ? "law-office-team"
+          : "solo-lawyer";
       const newProfile = {
         id: user.id,
         full_name: user.user_metadata?.full_name || "مستخدم جديد",
         mobile_number: user.user_metadata?.mobile_number || "",
         role: is_admin ? "admin" : "user",
-        is_approved: is_admin && !isAssistantMeta,
+        is_approved: is_admin || !isAssistantMeta,
         is_active: true,
-        mobile_verified: is_admin || isAssistantMeta,
+        mobile_verified: is_admin,
         trial_used: !is_admin && !isAssistantMeta,
+        trial_started_at: is_admin || isAssistantMeta ? null : now.toISOString(),
+        trial_ends_at: is_admin || isAssistantMeta ? null : sixtyDaysLater.toISOString(),
+        subscription_package_id: is_admin ? "law-office-team" : isAssistantMeta ? null : requestedPkg,
+        requested_subscription_package_id: is_admin || isAssistantMeta ? null : requestedPkg,
+        subscription_phase: is_admin ? "paid" : isAssistantMeta ? null : "trial",
+        subscription_status: is_admin ? "paid" : isAssistantMeta ? "pending" : "trial",
+        subscription_account_limit: is_admin ? 999 : isAssistantMeta ? null : requestedPkg === "law-office-team" ? 5 : 1,
         lawyer_id: user.user_metadata?.lawyer_id || null,
         permissions: isAssistantMeta ? { ...EMPTY_ASSISTANT_PERMISSIONS } : null,
         subscription_start_date: to_input_date_string(now),
         subscription_end_date: is_admin
           ? to_input_date_string(oneYearLater)
-          : to_input_date_string(fortyFiveDaysLater),
+          : to_input_date_string(sixtyDaysLater),
       };
 
       const { data: existingProfile, error: lookupError } = await supabase
@@ -984,8 +1010,39 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
               : null,
             subscription_start_date: new Date().toISOString(),
             subscription_end_date: new Date(
-              Date.now() + 365 * 24 * 60 * 60 * 1000,
+              Date.now() + 60 * 24 * 60 * 60 * 1000,
             ).toISOString(),
+            trial_started_at:
+              is_admin_account || fallbackHasAssistantMeta
+                ? null
+                : new Date().toISOString(),
+            trial_ends_at:
+              is_admin_account || fallbackHasAssistantMeta
+                ? null
+                : new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString(),
+            subscription_package_id: (session.user.user_metadata
+              ?.requested_subscription_package_id ||
+              (is_admin_account ? "law-office-team" : "solo-lawyer")) as SubscriptionPackageId | null,
+            requested_subscription_package_id: (session.user.user_metadata
+              ?.requested_subscription_package_id || null) as SubscriptionPackageId | null,
+            subscription_phase: (is_admin_account
+              ? "paid"
+              : fallbackHasAssistantMeta
+                ? null
+                : "trial") as "trial" | "paid" | null,
+            subscription_status: (is_admin_account
+              ? "paid"
+              : fallbackHasAssistantMeta
+                ? "pending"
+                : "trial") as SubscriptionStatus | null,
+            subscription_account_limit:
+              is_admin_account
+                ? 999
+                : session.user.user_metadata?.requested_subscription_package_id === "law-office-team"
+                  ? 5
+                  : 1,
+            subscription_approved_at: null as string | null,
+            subscription_rejection_reason: null as string | null,
           }
     : null;
 
@@ -1383,47 +1440,98 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     );
   }
 
-  if (
-    session &&
-    !is_admin_email &&
-    !profile?.lawyer_id &&
-    !fallbackHasAssistantMeta &&
-    ((profile && !profile.mobile_verified && !profile.is_approved && profile.role !== "admin") ||
-      (!profile && has_metadata_mobile))
-  ) {
-    return (
-      <LoginPage
-        key="auth-otp"
-        on_force_setup={() => setShowConfigModal(true)}
-        on_login_success={(u, isOfflineLogin, authSession) => {
-          localStorage.removeItem("lawyerAppManualLogout");
-          setSessionExpiredNotice(null);
-          sessionStorage.setItem(`just_logged_in_user_${u.id}`, "true");
-          if (isOfflineLogin) {
-            setIsOfflineSession(true);
-            setSession({ user: u } as any);
-          } else {
-            setIsOfflineSession(false);
-            clearActiveOfflineSession();
-            localStorage.setItem("lawyerAppLastUser", JSON.stringify(u));
-            setSession(authSession ? authSession : ({ user: u } as any));
-          }
-        }}
-        initial_mode="otp"
-        current_user={session?.user}
-        current_mobile={
-          profile?.mobile_number || session.user.user_metadata?.mobile_number
-        }
-        on_logout={handleLogout}
-        sync_log={syncLog}
-        on_clear_log={clearSyncLog}
-        is_local_empty={data.is_local_empty}
-      />
-    );
-  }
+  // NOTE: Under the instant 2-month free trial policy, new lawyers enter the app immediately
+  // with `mobile_verified: false`. Phone verification happens inside the app during the trial
+  // and is required only before transitioning to a paid subscription.
 
   const isAssistantAccount =
     Boolean(profile?.lawyer_id) || fallbackHasAssistantMeta;
+  const linkedLawyer = profile?.lawyer_id
+    ? data.profiles.find((p) => p.id === profile.lawyer_id)
+    : undefined;
+  const effectiveSub = getEffectiveSubscriptionStatus(
+    profile,
+    linkedLawyer,
+    data.profiles,
+  );
+  const requestedPkgId = getRequestedPackageId(profile);
+  const requestedPkgLabel = requestedPkgId
+    ? getPackageLabelArabic(requestedPkgId)
+    : undefined;
+
+  if (profile && profile.role !== "admin") {
+    if (effectiveSub.state === "rejected" && !isAssistantAccount) {
+      return (
+        <PendingApprovalPage
+          onLogout={handleLogout}
+          isAssistant={false}
+          stage="rejected"
+          requestedPackageName={requestedPkgLabel}
+          rejectionReason={profile.subscription_rejection_reason}
+          onRefreshStatus={() => data.fetch_and_refresh()}
+          isRefreshing={data.sync_status === "syncing"}
+        />
+      );
+    }
+
+    if (
+      effectiveSub.state === "expired" ||
+      effectiveSub.state === "suspended" ||
+      effectiveSub.state === "office_plan_downgraded" ||
+      (effectiveSub.state === "rejected" && isAssistantAccount)
+    ) {
+      // Preserve existing deactivated message when assistant itself was deactivated while office is active
+      if (isAssistantAccount && profile.is_active === false && !effectiveSub.isInheritedFromOffice) {
+        return (
+          <PendingApprovalPage
+            onLogout={handleLogout}
+            isAssistant={true}
+            stage="deactivated"
+            lawyerName={linkedLawyer?.full_name}
+            onRefreshStatus={() => data.fetch_and_refresh()}
+            isRefreshing={data.sync_status === "syncing"}
+          />
+        );
+      }
+      // Show clear subscription block page (covers solo/group expiry, suspension, and assistant inheritance / downgrade)
+      if (
+        profile.is_approved ||
+        effectiveSub.state === "office_plan_downgraded" ||
+        effectiveSub.state === "expired"
+      ) {
+        return (
+          <>
+            <SubscriptionExpiredPage
+              onLogout={handleLogout}
+              isAssistant={isAssistantAccount}
+              lawyerName={linkedLawyer?.full_name}
+              reason={effectiveSub.state}
+              userProfile={profile}
+              isTrialExpired={resolveSubscriptionPhase(profile) === "trial"}
+              rejectionReason={
+                isAssistantAccount
+                  ? linkedLawyer?.subscription_rejection_reason ||
+                    profile.subscription_rejection_reason
+                  : profile.subscription_rejection_reason
+              }
+              onRefreshStatus={() => data.fetch_and_refresh()}
+              isRefreshing={data.sync_status === "syncing"}
+              onOpenVerifyPhone={() => setIsPhoneVerifyModalOpen(true)}
+            />
+            <PhoneVerificationModal
+              isOpen={isPhoneVerifyModalOpen}
+              onClose={() => setIsPhoneVerifyModalOpen(false)}
+              profile={profile}
+              onVerified={async () => {
+                await data.fetch_and_refresh();
+              }}
+            />
+          </>
+        );
+      }
+    }
+  }
+
   const assistantStage = !isAssistantAccount
     ? "admin_review"
     : profile?.is_active === false
@@ -1437,11 +1545,9 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
     profile.role !== "admin" &&
     (!profile.is_approved ||
       !profile.is_active ||
+      (!isAssistantAccount && profile.subscription_status === "pending") ||
       !canAssistantAccessOffice(profile, data.permissions))
   ) {
-    const linkedLawyer = profile.lawyer_id
-      ? data.profiles.find((p) => p.id === profile.lawyer_id)
-      : undefined;
     return (
       <PendingApprovalPage
         onLogout={handleLogout}
@@ -1449,6 +1555,8 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
         needsPermissionsOnly={assistantStage === "lawyer_acceptance"}
         stage={assistantStage}
         lawyerName={linkedLawyer?.full_name}
+        requestedPackageName={!isAssistantAccount ? requestedPkgLabel : undefined}
+        rejectionReason={profile.subscription_rejection_reason}
         onRefreshStatus={() => data.fetch_and_refresh()}
         isRefreshing={data.sync_status === "syncing"}
       />
@@ -1456,10 +1564,34 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
   }
   if (
     profile &&
+    profile.role !== "admin" &&
     profile.subscription_end_date &&
     is_before_today(profile.subscription_end_date)
-  )
-    return <SubscriptionExpiredPage onLogout={handleLogout} />;
+  ) {
+    return (
+      <>
+        <SubscriptionExpiredPage
+          onLogout={handleLogout}
+          isAssistant={isAssistantAccount}
+          lawyerName={linkedLawyer?.full_name}
+          reason="expired"
+          userProfile={profile}
+          isTrialExpired={resolveSubscriptionPhase(profile) === "trial"}
+          onRefreshStatus={() => data.fetch_and_refresh()}
+          isRefreshing={data.sync_status === "syncing"}
+          onOpenVerifyPhone={() => setIsPhoneVerifyModalOpen(true)}
+        />
+        <PhoneVerificationModal
+          isOpen={isPhoneVerifyModalOpen}
+          onClose={() => setIsPhoneVerifyModalOpen(false)}
+          profile={profile}
+          onVerified={async () => {
+            await data.fetch_and_refresh();
+          }}
+        />
+      </>
+    );
+  }
 
   if (currentPage === "guide") {
     return (
@@ -1509,7 +1641,10 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           sync_log={syncLog}
           on_clear_log={clearSyncLog}
           pending_assistants_count={
-            profile && !profile.lawyer_id && profile.role !== "admin"
+            profile &&
+            !profile.lawyer_id &&
+            profile.role !== "admin" &&
+            canLawyerManageAssistants(profile, data.profiles).allowed
               ? (data.profiles || []).filter(
                   (p) =>
                     p.lawyer_id === profile.id &&
@@ -1553,6 +1688,16 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           </div>
         )}
         <main className="flex-grow p-3 sm:p-4 overflow-y-auto print:overflow-visible print:p-0 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-4 print:pb-0">
+          {profile && !isAssistantAccount && profile.role !== "admin" && (
+            <TrialReminderBanner
+              user_profile={profile}
+              is_offline={isOfflineSession || !isOnline}
+              on_open_verify_phone={() => setIsPhoneVerifyModalOpen(true)}
+              on_contact_admin={(msg, phone) => {
+                data.set_whatsapp_share_data({ text: msg, phone });
+              }}
+            />
+          )}
           {data.is_data_loading && (
             <div className="p-4 text-center text-gray-500 flex items-center justify-center gap-2">
               <ArrowPathIcon className="w-4 h-4 animate-spin" /> جاري جلب آخر
@@ -1610,7 +1755,13 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
           {currentPage === "accounting" && (
             <AccountingPage clear_initial_invoice_data={() => {}} />
           )}
-          {currentPage === "settings" && <SettingsPage onNavigate={(page) => handleNavigatePage(page as Page)} onLogout={handleLogout} />}
+          {currentPage === "settings" && (
+            <SettingsPage
+              onNavigate={(page) => handleNavigatePage(page as Page)}
+              onLogout={handleLogout}
+              onOpenVerifyPhone={() => setIsPhoneVerifyModalOpen(true)}
+            />
+          )}
           {currentPage === "logs" && <ActivityLogsPage />}
           {currentPage === "admin-tasks" && (
             <HomePage
@@ -1768,6 +1919,17 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
             onLogout={handleLogout}
           />
         )}
+        <PhoneVerificationModal
+          isOpen={isPhoneVerifyModalOpen}
+          onClose={() => setIsPhoneVerifyModalOpen(false)}
+          profile={profile}
+          onVerified={async () => {
+            await data.fetch_and_refresh();
+          }}
+          onOpenWhatsApp={(text, phone) => {
+            data.set_whatsapp_share_data({ text, phone });
+          }}
+        />
       </div>
     </DataProvider>
   );

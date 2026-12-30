@@ -524,6 +524,30 @@ const AdminLandingSettingsCard: React.FC = () => {
                   </div>
                 </div>
 
+                {pkg.id === "law-office-team" && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      الحد الافتراضي لعدد الحسابات (شامل المحامي الرئيسي)
+                    </label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={200}
+                      value={pkg.default_account_limit || 5}
+                      onChange={(e) =>
+                        updatePkg(idx, {
+                          default_account_limit: Math.max(
+                            2,
+                            parseInt(e.target.value, 10) || 5,
+                          ),
+                          supports_assistants: true,
+                        })
+                      }
+                      className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     المزايا (كل سطر ميزة)

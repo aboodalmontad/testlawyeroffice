@@ -230,7 +230,7 @@ export const DATA_SYNC_TABLES = Object.keys(SYNC_TABLE_CAPABILITIES);
 
 export const SYNC_TABLE_SELECT_COLUMNS: Record<string, string> = {
   profiles:
-    "id, full_name, mobile_number, is_approved, is_active, mobile_verified, trial_used, subscription_start_date, subscription_end_date, role, lawyer_id, permissions, admin_tasks_layout, created_at, updated_at",
+    "id, full_name, mobile_number, is_approved, is_active, mobile_verified, phone_verified_at, trial_used, trial_started_at, trial_ends_at, subscription_start_date, subscription_end_date, subscription_package_id, requested_subscription_package_id, subscription_phase, subscription_status, subscription_account_limit, subscription_requested_at, subscription_approved_at, subscription_rejection_reason, paid_subscription_requested_at, paid_subscription_request_status, renewal_requested_at, role, lawyer_id, permissions, admin_tasks_layout, created_at, updated_at",
   clients: "id, name, contact_info, user_id, updated_at",
   cases:
     "id, client_id, subject, client_name, opponent_name, fee_agreement, status, tasks, notes, user_id, updated_at",

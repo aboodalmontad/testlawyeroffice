@@ -35,6 +35,17 @@ import {
   loadArchiveDirectoryHandle,
 } from "../utils/localArchiveAdapter";
 import { isAssistantAcceptedByLawyer, isAssistantProfile, normalizePermissions } from "../utils/visibilityControl";
+import {
+  canLawyerManageAssistants,
+  getEffectiveSubscriptionStatus,
+  getOfficeAccountUsage,
+  getPackageLabelArabic,
+  getPhoneVerificationMeta,
+  getSubscriptionDisplayState,
+  getTrialCountdownInfo,
+  GROUP_PACKAGE_ID,
+} from "../utils/subscriptionUtils";
+import { submitPaidSubscriptionRequest } from "../utils/trialNotifications";
 import LegalDocumentModal from "../components/LegalDocumentModal";
 import {
   ActiveLegalDocumentsBundle,
@@ -49,9 +60,14 @@ import {
 interface SettingsPageProps {
   onNavigate?: (page: string) => void;
   onLogout?: () => void;
+  onOpenVerifyPhone?: () => void;
 }
 
-const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => {
+const SettingsPage: React.FC<SettingsPageProps> = ({
+  onNavigate,
+  onLogout,
+  onOpenVerifyPhone,
+}) => {
   const {
     set_full_data,
     restore_user_backup,
@@ -84,6 +100,32 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
 
   const officeOwnerId = effective_user_id || user_id;
   const isOfficeManager = !current_user_profile?.lawyer_id;
+  const officeOwnerProfile = React.useMemo(
+    () =>
+      (profiles || []).find((p) => p.id === officeOwnerId) ||
+      current_user_profile ||
+      null,
+    [profiles, officeOwnerId, current_user_profile],
+  );
+  const assistantManageCheck = React.useMemo(
+    () => canLawyerManageAssistants(officeOwnerProfile, profiles || []),
+    [officeOwnerProfile, profiles],
+  );
+  const effectiveSubscription = React.useMemo(
+    () =>
+      getEffectiveSubscriptionStatus(
+        current_user_profile,
+        current_user_profile?.lawyer_id
+          ? (profiles || []).find((p) => p.id === current_user_profile.lawyer_id)
+          : null,
+        profiles || [],
+      ),
+    [current_user_profile, profiles],
+  );
+  const officeUsage = React.useMemo(
+    () => getOfficeAccountUsage(officeOwnerProfile, profiles || []),
+    [officeOwnerProfile, profiles],
+  );
   const pendingAssistantsCount = React.useMemo(
     () =>
       (profiles || []).filter(
@@ -491,7 +533,121 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
         </button>
       </div>
 
-      {isOfficeManager && permissions?.can_delete_client && (
+      {isOfficeManager && current_user_profile && current_user_profile.role !== "admin" && (() => {
+        const displayMeta = getSubscriptionDisplayState(current_user_profile, undefined, profiles);
+        const trialInfo = getTrialCountdownInfo(current_user_profile);
+        const phoneMeta = getPhoneVerificationMeta(current_user_profile);
+        const isTrial = displayMeta.isTrial;
+        const effectiveEnd = isTrial
+          ? current_user_profile.trial_ends_at || current_user_profile.subscription_end_date
+          : current_user_profile.subscription_end_date;
+        const handleUpgradeWhatsApp = async () => {
+          const supabase = get_supabase_client();
+          if (supabase) {
+            await submitPaidSubscriptionRequest(supabase, isTrial ? "upgrade" : "renewal");
+          }
+          const verifyNote = phoneMeta.verified
+            ? "رقم الهاتف موثّق وجاهز للتفعيل."
+            : "ملاحظة: رقم الهاتف غير موثّق بعد وأرغب بإتمام توثيقه لتفعيل الاشتراك المدفوع.";
+          const message = `مرحباً إدارة منصة مكتب المحامي،\nأرغب في ${isTrial ? "الانتقال إلى الاشتراك المدفوع" : "تجديد الاشتراك المدفوع"}.\nالاسم: ${current_user_profile.full_name || "محامٍ"}\nرقم الهاتف: ${current_user_profile.mobile_number || "غير محدد"}\nالحالة الحالية: ${displayMeta.label}\n${verifyNote}`;
+          window.open(
+            `https://wa.me/963958932922?text=${encodeURIComponent(message)}`,
+            "_blank",
+            "noopener,noreferrer",
+          );
+        };
+        return (
+          <div className="bg-white p-5 sm:p-6 rounded-lg shadow border border-slate-200/80 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+              <h2 className="text-lg sm:text-xl font-bold text-gray-800 flex items-center gap-2">
+                <ShieldCheckIcon className="w-6 h-6 text-[#9E7B2F] shrink-0" />
+                <span>الاشتراك والباقة الحالية</span>
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-3 py-1 text-xs font-bold rounded-full border ${displayMeta.badgeClass}`}
+                >
+                  {displayMeta.label}
+                </span>
+                <span
+                  className={`px-3 py-1 text-xs font-bold rounded-full border ${phoneMeta.badgeClass}`}
+                >
+                  {phoneMeta.label}
+                </span>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <span className="block text-xs text-slate-500 mb-1">نوع الاشتراك</span>
+                <span className="font-bold text-slate-900">
+                  {getPackageLabelArabic(effectiveSubscription.packageId)}
+                </span>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <span className="block text-xs text-slate-500 mb-1">
+                  {isTrial ? "تاريخ انتهاء التجربة" : "تاريخ انتهاء الاشتراك"}
+                </span>
+                <span className="font-bold text-slate-900" dir="ltr">
+                  {effectiveEnd ? String(effectiveEnd).slice(0, 10) : "غير محدد"}
+                </span>
+                {isTrial && trialInfo.daysRemaining !== null && (
+                  <span className="block text-[11px] font-semibold text-sky-700 mt-0.5">
+                    متبقي {trialInfo.daysRemaining} يوم من الفترة التجريبية المجانية
+                  </span>
+                )}
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <span className="block text-xs text-slate-500 mb-1">عدد الحسابات</span>
+                <span className="font-bold text-slate-900">
+                  {effectiveSubscription.packageId === GROUP_PACKAGE_ID
+                    ? `${officeUsage.usedAccounts} / ${officeUsage.accountLimit} حساب`
+                    : "حساب واحد (اشتراك فردي)"}
+                </span>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                <span className="block text-xs text-slate-500 mb-1">توثيق رقم الهاتف</span>
+                <span className={`font-bold ${phoneMeta.verified ? "text-emerald-700" : "text-amber-700"}`}>
+                  {phoneMeta.verified ? "موثّق وجاهز للاشتراك المدفوع" : "رقم هاتف غير موثّق"}
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {!phoneMeta.verified && onOpenVerifyPhone && (
+                <button
+                  type="button"
+                  onClick={onOpenVerifyPhone}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-bold transition-colors"
+                >
+                  توثيق رقم الهاتف
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleUpgradeWhatsApp}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold transition-colors"
+              >
+                {isTrial ? "طلب الانتقال إلى الاشتراك المدفوع" : "طلب تجديد الاشتراك"}
+              </button>
+              {current_user_profile.paid_subscription_request_status === "requested" && (
+                <span className="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-lg">
+                  تم إرسال طلبك وهو قيد المتابعة مع إدارة المنصة
+                </span>
+              )}
+            </div>
+            {isTrial && (
+              <p className="text-xs text-slate-600 bg-sky-50 border border-sky-200 rounded-lg p-2.5 leading-relaxed">
+                خلال الفترة التجريبية المجانية (شهران / 60 يوماً) تتمتع بجميع مزايا {getPackageLabelArabic(effectiveSubscription.packageId)} كاملةً
+                {effectiveSubscription.packageId === GROUP_PACKAGE_ID
+                  ? " بما فيها إضافة المساعدين وربط حساباتهم وتحديد صلاحياتهم دون أي قيود وظيفية."
+                  : "."}{" "}
+                توثيق رقم الهاتف مطلوب فقط للانتقال إلى الاشتراك المدفوع.
+              </p>
+            )}
+          </div>
+        );
+      })()}
+
+      {isOfficeManager && permissions?.can_delete_client && assistantManageCheck.allowed && (
         <div className="bg-white p-6 rounded-lg shadow space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
             <h2 className="text-xl font-bold text-gray-800 flex items-center gap-2">
@@ -499,6 +655,11 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
               إدارة المساعدين والصلاحيات
             </h2>
             <div className="flex flex-wrap items-center gap-2">
+              {current_user_profile?.role !== "admin" && (
+                <span className="px-3 py-1 bg-blue-50 text-blue-800 text-xs font-bold rounded-full border border-blue-200">
+                  الحسابات: {officeUsage.usedAccounts} / {officeUsage.accountLimit}
+                </span>
+              )}
               {pendingAssistantsCount > 0 && (
                 <span className="px-3 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full border border-amber-200">
                   يرغبون بدخول المكتب: {pendingAssistantsCount}
@@ -533,6 +694,21 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onNavigate, onLogout }) => 
           </button>
         </div>
       )}
+
+      {isOfficeManager &&
+        current_user_profile?.role !== "admin" &&
+        !assistantManageCheck.allowed &&
+        effectiveSubscription.packageId !== GROUP_PACKAGE_ID && (
+          <div className="bg-slate-50 p-5 rounded-lg border border-slate-200 space-y-1.5">
+            <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+              <UserGroupIcon className="w-5 h-5 text-slate-500" />
+              <span>إدارة المساعدين غير متاحة في الباقة الفردية</span>
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              حسابك يعمل حالياً ضمن «اشتراك المحامي الفردي»، ولا يتيح إنشاء حسابات مساعدين أو ربط محامين آخرين بالمكتب. لإضافة مساعدين، يرجى التواصل مع إدارة المنصة لترقية الاشتراك إلى «اشتراك المكتب الجماعي».
+            </p>
+          </div>
+        )}
 
       <div className="bg-white p-6 rounded-lg shadow space-y-4">
         <h2 className="text-xl font-bold text-gray-800 border-b pb-3">

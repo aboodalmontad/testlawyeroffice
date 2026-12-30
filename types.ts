@@ -137,6 +137,50 @@ export const EMPTY_ASSISTANT_PERMISSIONS: Permissions = {
   office_approved: false,
 };
 
+export type SubscriptionPackageId = "solo-lawyer" | "law-office-team";
+
+export type SubscriptionPhase = "trial" | "paid";
+
+export type SubscriptionStatus =
+  | "trial"
+  | "paid"
+  | "pending"
+  | "active"
+  | "expired"
+  | "suspended"
+  | "rejected";
+
+export type PaidRequestStatus = "none" | "requested" | "approved" | "rejected";
+
+export type SubscriptionDisplayState =
+  | "solo_trial"
+  | "group_trial"
+  | "solo_paid"
+  | "group_paid"
+  | "expired"
+  | "suspended"
+  | "pending"
+  | "rejected";
+
+export type TrialMilestoneKey =
+  | "trial_14d"
+  | "trial_7d"
+  | "trial_3d"
+  | "trial_1d"
+  | "trial_expired";
+
+export interface SubscriptionNotificationRecord {
+  id: string;
+  user_id: string;
+  milestone_key: TrialMilestoneKey;
+  title: string;
+  message: string;
+  channel: "in_app";
+  status: "sent" | "read";
+  sent_at: string;
+  read_at?: string | null;
+}
+
 export interface Profile {
   id: string;
   full_name: string;
@@ -144,9 +188,23 @@ export interface Profile {
   is_approved: boolean;
   is_active: boolean;
   mobile_verified?: boolean;
+  phone_verified_at?: string | null;
   trial_used?: boolean;
+  trial_started_at?: string | null;
+  trial_ends_at?: string | null;
   subscription_start_date: string | null;
   subscription_end_date: string | null;
+  subscription_package_id?: string | null;
+  requested_subscription_package_id?: string | null;
+  subscription_phase?: SubscriptionPhase | null;
+  subscription_status?: SubscriptionStatus | null;
+  subscription_account_limit?: number | null;
+  subscription_requested_at?: string | null;
+  subscription_approved_at?: string | null;
+  subscription_rejection_reason?: string | null;
+  paid_subscription_requested_at?: string | null;
+  paid_subscription_request_status?: PaidRequestStatus | null;
+  renewal_requested_at?: string | null;
   role: "user" | "admin";
   permissions?: Permissions | null;
   role_id?: string | null;
@@ -154,6 +212,10 @@ export interface Profile {
   verification_code?: string | null;
   otp_code?: string | null;
   otp_expires_at?: string | null;
+  otp_attempts?: number | null;
+  otp_locked_until?: string | null;
+  otp_last_sent_at?: string | null;
+  otp_used_at?: string | null;
   parent_id?: string | null;
   created_at?: string;
   updated_at?: string;

@@ -29,12 +29,27 @@ import {
 } from "../utils/mobileUtils";
 import { to_input_date_string } from "../utils/dateUtils";
 import type { Session as AuthSession, User } from "@supabase/supabase-js";
-import { EMPTY_ASSISTANT_PERMISSIONS } from "../types";
+import {
+  EMPTY_ASSISTANT_PERMISSIONS,
+  SubscriptionPackageId,
+} from "../types";
 import {
   canAssistantAccessOffice,
   isAssistantAcceptedByLawyer,
   normalizePermissions,
 } from "../utils/visibilityControl";
+import {
+  DEFAULT_SUBSCRIPTION_PACKAGES,
+  fetchLandingConfig,
+  SubscriptionPackage,
+} from "../utils/landingConfig";
+import {
+  canJoinOfficeAsAssistant,
+  getEffectiveSubscriptionStatus,
+  getPackageLabelArabic,
+  GROUP_PACKAGE_ID,
+  SOLO_PACKAGE_ID,
+} from "../utils/subscriptionUtils";
 import LegalDocumentModal from "../components/LegalDocumentModal";
 import {
   ActiveLegalDocumentsBundle,
@@ -130,6 +145,12 @@ const LoginPage: React.FC<auth_page_props> = ({
   const [waiting_approval, set_waiting_approval] = React.useState(false);
   const [new_password, set_new_password] = React.useState("");
   const [is_assistant_signup, set_is_assistant_signup] = React.useState(false);
+  const [signup_step, set_signup_step] = React.useState<"plan" | "details">("plan");
+  const [selected_package_id, set_selected_package_id] =
+    React.useState<SubscriptionPackageId>(SOLO_PACKAGE_ID);
+  const [available_packages, set_available_packages] = React.useState<
+    SubscriptionPackage[]
+  >(DEFAULT_SUBSCRIPTION_PACKAGES);
   const [agree_privacy, set_agree_privacy] = React.useState(false);
   const [agree_terms, set_agree_terms] = React.useState(false);
   const [active_legal_docs, set_active_legal_docs] =
@@ -146,6 +167,13 @@ const LoginPage: React.FC<auth_page_props> = ({
     fetchActiveLegalDocuments()
       .then((bundle) => {
         if (mounted) set_active_legal_docs(bundle);
+      })
+      .catch(() => {});
+    fetchLandingConfig()
+      .then((cfg) => {
+        if (mounted && Array.isArray(cfg?.packages) && cfg.packages.length > 0) {
+          set_available_packages(cfg.packages);
+        }
       })
       .catch(() => {});
     return () => {
@@ -448,6 +476,7 @@ const LoginPage: React.FC<auth_page_props> = ({
     );
     set_auth_failed(false);
     set_is_assistant_signup(false);
+    set_signup_step("plan");
   };
 
   const handle_input_change = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -599,19 +628,35 @@ const LoginPage: React.FC<auth_page_props> = ({
     const lastNine = digitsOnly.length >= 9 ? digitsOnly.slice(-9) : "";
 
     for (const candidate of candidates) {
-      const { data: lawyerRow } = await supabase
+      const { data: lawyerRow, error: lawyerRowErr } = await supabase
         .from("profiles")
-        .select("id, full_name, mobile_number, role, lawyer_id, subscription_end_date")
+        .select(
+          "id, full_name, mobile_number, role, lawyer_id, is_approved, is_active, subscription_end_date, subscription_package_id, subscription_phase, trial_ends_at, subscription_status, subscription_account_limit",
+        )
         .eq("mobile_number", candidate)
         .is("lawyer_id", null)
         .maybeSingle();
       if (lawyerRow?.id) return lawyerRow;
+      if (
+        lawyerRowErr &&
+        /column .* does not exist/i.test(lawyerRowErr.message || "")
+      ) {
+        const { data: fallbackRow } = await supabase
+          .from("profiles")
+          .select(
+            "id, full_name, mobile_number, role, lawyer_id, is_approved, is_active, subscription_end_date",
+          )
+          .eq("mobile_number", candidate)
+          .is("lawyer_id", null)
+          .maybeSingle();
+        if (fallbackRow?.id) return fallbackRow;
+      }
     }
 
     for (const candidate of candidates) {
       const { data: viewRow } = await supabase
         .from("public_profiles_view")
-        .select("id, full_name, mobile_number, role")
+        .select("id, full_name, mobile_number, role, subscription_end_date")
         .eq("mobile_number", candidate)
         .maybeSingle();
       if (viewRow?.id) return viewRow;
@@ -620,7 +665,7 @@ const LoginPage: React.FC<auth_page_props> = ({
     if (lastNine) {
       const { data: fuzzyViewRow } = await supabase
         .from("public_profiles_view")
-        .select("id, full_name, mobile_number, role")
+        .select("id, full_name, mobile_number, role, subscription_end_date")
         .ilike("mobile_number", `%${lastNine}`)
         .limit(1)
         .maybeSingle();
@@ -754,25 +799,30 @@ const LoginPage: React.FC<auth_page_props> = ({
           profileData?.trial_used || profileData?.trialUsed
         );
 
-        // Calculate exact 45 days trial duration from today
+        // Calculate exact 60 days (2 months) trial duration from today
         const now = new Date();
-        const fortyFiveDaysLater = new Date(
+        const sixtyDaysLater = new Date(
           now.getFullYear(),
           now.getMonth(),
-          now.getDate() + 45
+          now.getDate() + 60
         );
         const startDateStr = to_input_date_string(now);
-        const endDateStr = to_input_date_string(fortyFiveDaysLater);
+        const endDateStr = to_input_date_string(sixtyDaysLater);
 
         if (!hasUsedTrial) {
-          // First-time activation: Automatically approve and activate for 45 full days
+          // Verify mobile and keep trial metadata consistent (60 days)
           const updatePayload: any = {
             is_approved: true,
             is_active: true,
             mobile_verified: true,
+            phone_verified_at: now.toISOString(),
             trial_used: true,
-            subscription_start_date: startDateStr,
-            subscription_end_date: endDateStr,
+            subscription_phase: profileData?.subscription_phase || "trial",
+            subscription_status: profileData?.subscription_status || "trial",
+            subscription_start_date: profileData?.subscription_start_date || startDateStr,
+            subscription_end_date: profileData?.subscription_end_date || endDateStr,
+            trial_started_at: profileData?.trial_started_at || now.toISOString(),
+            trial_ends_at: profileData?.trial_ends_at || sixtyDaysLater.toISOString(),
             updated_at: now.toISOString(),
           };
 
@@ -1092,19 +1142,31 @@ const LoginPage: React.FC<auth_page_props> = ({
               await supabase.auth.signOut();
               return;
             }
+            // Enforce parent office subscription state & group package inheritance on login
+            const { data: parentLawyerRow } = await supabase
+              .from("profiles")
+              .select("*")
+              .eq("id", profile.lawyer_id)
+              .maybeSingle();
+            if (parentLawyerRow) {
+              const effectiveSub = getEffectiveSubscriptionStatus(
+                profile,
+                parentLawyerRow,
+                [parentLawyerRow, profile],
+              );
+              if (effectiveSub.state !== "active") {
+                set_error(
+                  effectiveSub.reason ||
+                    "اشتراك المكتب الرئيسي غير نشط حالياً. يرجى التواصل مع المحامي المدير أو إدارة المنصة.",
+                );
+                set_loading(false);
+                await supabase.auth.signOut();
+                return;
+              }
+            }
           }
 
-          if (
-            profile &&
-            !profile.lawyer_id &&
-            profile.mobile_verified === false &&
-            profile.role !== "admin"
-          ) {
-            set_message("يرجى تأكيد رقم الجوال للمتابعة.");
-            set_auth_step("otp");
-            set_loading(false);
-            return;
-          }
+          // Phone verification is performed during the 2-month free trial (required before paid subscription, NOT before login or trial start).
 
           // Save salted PBKDF2-SHA256 verifier (never plaintext password) for future offline logins on this device
           await saveOfflineCredential({
@@ -1193,9 +1255,54 @@ const LoginPage: React.FC<auth_page_props> = ({
             set_loading(false);
             return;
           }
+
+          // Server-side RPC eligibility check (preferred) with client fallback
+          let eligibilityChecked = false;
+          try {
+            const { data: eligibility, error: eligErr } = await supabase.rpc(
+              "check_office_join_eligibility",
+              { p_lawyer_id: target_lawyer.id },
+            );
+            if (!eligErr && eligibility && typeof eligibility === "object") {
+              eligibilityChecked = true;
+              if (!eligibility.allowed) {
+                set_error(
+                  eligibility.message ||
+                    "لا يمكن الانضمام إلى هذا المكتب حالياً بسبب حالة الاشتراك أو حد الحسابات.",
+                );
+                set_loading(false);
+                return;
+              }
+            }
+          } catch {
+            // Fallback to client check if migration RPC isn't deployed yet
+          }
+
+          if (!eligibilityChecked) {
+            const { data: officeAssistants } = await supabase
+              .from("profiles")
+              .select("id, lawyer_id, role, is_approved, is_active, permissions")
+              .eq("lawyer_id", target_lawyer.id);
+            const fallbackCheck = canJoinOfficeAsAssistant(
+              target_lawyer,
+              [target_lawyer, ...(officeAssistants || [])],
+            );
+            if (!fallbackCheck.allowed) {
+              set_error(
+                fallbackCheck.reason ||
+                  "لا يمكن الانضمام إلى هذا المكتب حالياً.",
+              );
+              set_loading(false);
+              return;
+            }
+          }
+
           meta_data.lawyer_mobile_number = normalized_lawyer_mobile;
           meta_data.lawyer_id = target_lawyer.id;
           meta_data.role = "user";
+        } else {
+          // Persist requested subscription plan (never auto-activates on signup!)
+          meta_data.requested_subscription_package_id = selected_package_id;
         }
 
         if (!is_assistant_signup) {
@@ -1238,10 +1345,10 @@ const LoginPage: React.FC<auth_page_props> = ({
 
         if (created_user) {
           const now = new Date();
-          const fortyFiveDaysLater = new Date(
+          const sixtyDaysLater = new Date(
             now.getFullYear(),
             now.getMonth(),
-            now.getDate() + 45,
+            now.getDate() + 60,
           );
           const is_admin_signup_email =
             email === "nahwiabdo@gmail.com" ||
@@ -1249,42 +1356,140 @@ const LoginPage: React.FC<auth_page_props> = ({
             email === "sy963958932922@email.com";
 
           let profilePersisted = false;
+          const nowIso = now.toISOString();
+          const trialEndsIso = sixtyDaysLater.toISOString();
+          const trialEndDateStr = to_input_date_string(sixtyDaysLater);
+          const requestedPkgForInsert = is_assistant_signup
+            ? null
+            : selected_package_id;
+          const trialAccountLimit =
+            selected_package_id === GROUP_PACKAGE_ID ? 5 : 1;
+
+          // If we don't have a session yet after admin.createUser, sign in immediately for new lawyers so they enter the trial right away
+          let active_signup_session: any = null;
+          if (!is_assistant_signup && !has_signup_session) {
+            try {
+              const { data: autoSignIn } = await supabase.auth.signInWithPassword({
+                email,
+                password: form.password,
+              });
+              if (autoSignIn?.session) {
+                active_signup_session = autoSignIn.session;
+                has_signup_session = true;
+              }
+            } catch {
+              // continue with RPC fallback
+            }
+          }
+
           if (has_signup_session) {
-            const { error: upsertErr } = await supabase.from("profiles").upsert([
-              {
-                id: created_user.id,
-                full_name: trimmed_name,
-                mobile_number: normalized_mobile,
-                role: is_admin_signup_email ? "admin" : "user",
-                is_approved: false,
-                is_active: true,
-                mobile_verified: is_assistant_signup,
-                trial_used: false,
-                lawyer_id: target_lawyer?.id || null,
-                permissions: is_assistant_signup
-                  ? { ...EMPTY_ASSISTANT_PERMISSIONS, office_approved: false }
-                  : null,
-                subscription_start_date: to_input_date_string(now),
-                subscription_end_date:
+            const baseProfilePayload: any = {
+              id: created_user.id,
+              full_name: trimmed_name,
+              mobile_number: normalized_mobile,
+              role: is_admin_signup_email ? "admin" : "user",
+              is_approved: is_assistant_signup ? false : true,
+              is_active: true,
+              mobile_verified: is_admin_signup_email ? true : false,
+              trial_used: !is_assistant_signup && !is_admin_signup_email,
+              lawyer_id: target_lawyer?.id || null,
+              permissions: is_assistant_signup
+                ? { ...EMPTY_ASSISTANT_PERMISSIONS, office_approved: false }
+                : null,
+              subscription_start_date: to_input_date_string(now),
+              subscription_end_date: is_assistant_signup
+                ? target_lawyer?.trial_ends_at ||
                   target_lawyer?.subscription_end_date ||
-                  to_input_date_string(fortyFiveDaysLater),
+                  trialEndDateStr
+                : trialEndDateStr,
+            };
+            const extendedProfilePayload: any = {
+              ...baseProfilePayload,
+              requested_subscription_package_id: requestedPkgForInsert,
+              subscription_package_id: is_assistant_signup
+                ? null
+                : is_admin_signup_email
+                  ? GROUP_PACKAGE_ID
+                  : selected_package_id,
+              subscription_phase: is_assistant_signup
+                ? null
+                : is_admin_signup_email
+                  ? "paid"
+                  : "trial",
+              subscription_status: is_assistant_signup
+                ? "pending"
+                : is_admin_signup_email
+                  ? "paid"
+                  : "trial",
+              subscription_account_limit: is_assistant_signup
+                ? null
+                : is_admin_signup_email
+                  ? 999
+                  : trialAccountLimit,
+              trial_started_at:
+                is_assistant_signup || is_admin_signup_email ? null : nowIso,
+              trial_ends_at:
+                is_assistant_signup || is_admin_signup_email ? null : trialEndsIso,
+              paid_subscription_request_status: "none",
+              subscription_requested_at: nowIso,
+            };
+            // Prefer register_pending_profile RPC first so server trigger enforces anti-abuse & instant trial safely
+            const { error: prefRpcErr } = await supabase.rpc(
+              "register_pending_profile",
+              {
+                target_user_id: created_user.id,
+                expected_email: email,
+                p_full_name: trimmed_name,
+                p_mobile_number: normalized_mobile,
+                p_lawyer_id: target_lawyer?.id || null,
+                p_requested_package_id: requestedPkgForInsert,
               },
-            ]);
-            if (!upsertErr) {
+            );
+            if (!prefRpcErr) {
               profilePersisted = true;
             } else {
-              console.warn("Direct profile upsert after signUp failed, falling back to RPC:", upsertErr.message);
+              if (
+                prefRpcErr.message &&
+                /مسجل مسبقاً|فترة تجريبية مجانية جديدة/.test(prefRpcErr.message)
+              ) {
+                throw new Error(prefRpcErr.message);
+              }
+              let { error: upsertErr } = await supabase
+                .from("profiles")
+                .upsert([extendedProfilePayload]);
+              if (upsertErr && /column .* does not exist/i.test(upsertErr.message || "")) {
+                const retryRes = await supabase
+                  .from("profiles")
+                  .upsert([baseProfilePayload]);
+                upsertErr = retryRes.error;
+              }
+              if (!upsertErr) {
+                profilePersisted = true;
+              } else {
+                console.warn("Direct profile upsert after signUp failed:", upsertErr.message);
+              }
             }
           }
 
           if (!profilePersisted) {
-            const { error: rpcErr } = await supabase.rpc("register_pending_profile", {
+            let { error: rpcErr } = await supabase.rpc("register_pending_profile", {
               target_user_id: created_user.id,
               expected_email: email,
               p_full_name: trimmed_name,
               p_mobile_number: normalized_mobile,
               p_lawyer_id: target_lawyer?.id || null,
+              p_requested_package_id: requestedPkgForInsert,
             });
+            if (rpcErr && /function public\.register_pending_profile|could not find the function/i.test(rpcErr.message || "")) {
+              const fallbackRpc = await supabase.rpc("register_pending_profile", {
+                target_user_id: created_user.id,
+                expected_email: email,
+                p_full_name: trimmed_name,
+                p_mobile_number: normalized_mobile,
+                p_lawyer_id: target_lawyer?.id || null,
+              });
+              rpcErr = fallbackRpc.error;
+            }
             if (!rpcErr) {
               profilePersisted = true;
             } else {
@@ -1340,16 +1545,60 @@ const LoginPage: React.FC<auth_page_props> = ({
             set_waiting_approval(true);
             set_auth_step("otp");
           } else {
-            try {
-              await supabase.rpc("generate_mobile_otp", {
-                target_user_id: created_user.id,
+            // Instant 2-month (60-day) FREE TRIAL — no OTP required before entering the app!
+            const finalSession =
+              active_signup_session ||
+              (await supabase.auth.getSession()).data?.session ||
+              null;
+
+            if (finalSession?.user) {
+              const { data: fetchedProfile } = await supabase
+                .from("profiles")
+                .select("*")
+                .eq("id", finalSession.user.id)
+                .maybeSingle();
+
+              const effectiveProfile = fetchedProfile || {
+                id: finalSession.user.id,
+                full_name: trimmed_name,
+                mobile_number: normalized_mobile,
+                role: is_admin_signup_email ? "admin" : "user",
+                is_approved: true,
+                is_active: true,
+                mobile_verified: is_admin_signup_email ? true : false,
+                trial_used: !is_admin_signup_email,
+                trial_started_at: nowIso,
+                trial_ends_at: trialEndsIso,
+                subscription_start_date: to_input_date_string(now),
+                subscription_end_date: trialEndDateStr,
+                subscription_package_id: selected_package_id,
+                requested_subscription_package_id: selected_package_id,
+                subscription_phase: is_admin_signup_email ? "paid" : "trial",
+                subscription_status: is_admin_signup_email ? "paid" : "trial",
+                subscription_account_limit: is_admin_signup_email ? 999 : trialAccountLimit,
+              };
+
+              await saveOfflineCredential({
+                user: finalSession.user,
+                profile: effectiveProfile,
+                mobile: form.mobile,
+                password: form.password,
               });
-            } catch (e) {}
-            set_message(
-              "تم إنشاء الحساب بنجاح. يرجى طلب كود التفعيل من المدير عبر واتساب.",
-            );
-            set_waiting_approval(false);
-            set_auth_step("otp");
+              localStorage.removeItem("lawyerAppManualLogout");
+              sessionStorage.setItem(
+                `just_logged_in_user_${finalSession.user.id}`,
+                "true",
+              );
+              set_message(
+                `تم إنشاء حسابك وتفعيل الفترة التجريبية المجانية لمدة شهرين (حتى ${trialEndDateStr}) ضمن ${getPackageLabelArabic(selected_package_id)}. يمكنك توثيق رقم هاتفك لاحقاً من داخل التطبيق قبل الانتقال إلى الاشتراك المدفوع.`,
+              );
+              on_login_success(finalSession.user, false, finalSession);
+            } else {
+              set_message(
+                `تم إنشاء حسابك وتفعيل الفترة التجريبية المجانية لمدة شهرين ضمن ${getPackageLabelArabic(selected_package_id)} دون الحاجة لتوثيق رقم الهاتف الآن. يمكنك تسجيل الدخول مباشرة، مع تذكيرك بتوثيق رقم هاتفك خلال التجربة قبل الانتقال إلى الاشتراك المدفوع.`,
+              );
+              set_auth_step("login");
+            }
           }
         }
       } catch (err: any) {
@@ -1442,7 +1691,13 @@ const LoginPage: React.FC<auth_page_props> = ({
       className="flex items-center justify-center min-h-screen bg-gray-100 p-4"
       dir="rtl"
     >
-      <div className="w-full max-w-md">
+      <div
+        className={`w-full transition-all ${
+          auth_step === "signup" && signup_step === "plan" && !is_assistant_signup
+            ? "max-w-3xl"
+            : "max-w-md"
+        }`}
+      >
         {on_back_to_landing && auth_step !== "otp" && (
           <div className="mb-4 flex justify-start">
             <button
@@ -1545,15 +1800,15 @@ const LoginPage: React.FC<auth_page_props> = ({
                   <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
                     <div className="flex items-center gap-2 mb-2">
                       <ExclamationCircleIcon className="w-5 h-5" />
-                      <p className="font-bold">تفعيل الحساب (فترة تجريبية لمدة شهرين / 60 يوماً):</p>
+                      <p className="font-bold">توثيق رقم الهاتف (شرط للانتقال إلى الاشتراك المدفوع):</p>
                     </div>
                     <p className="mb-2">
-                      عند إدخال كود التحقق الصحيح لأول مرة، سيتم تفعيل حسابك تلقائياً وبشكل مجاني لمدة شهرين (60 يوماً).
+                      لا تحتاج لتوثيق رقم الهاتف لبدء الفترة التجريبية المجانية، لكنه شرط للانتقال إلى الاشتراك المدفوع لاحقاً.
                     </p>
                     <ol className="list-decimal list-inside space-y-1 font-medium text-xs">
-                      <li>اضغط على الزر أدناه لطلب كود التحقق من المدير عبر واتساب.</li>
-                      <li>بعد استلام الكود، أدخله في المربع أدناه للتفعيل الفوري.</li>
-                      <li>بعد انتهاء فترة الـ 60 يوماً، يتم تجديد التفعيل حصراً من قبل المدير.</li>
+                      <li>اضغط على الزر أدناه لطلب رمز توثيق رقم الهاتف من إدارة المنصة عبر واتساب.</li>
+                      <li>بعد استلام الرمز، أدخله في المربع أدناه لإتمام التوثيق.</li>
+                      <li>بعد التوثيق يصبح حسابك جاهزاً للانتقال إلى الاشتراك المدفوع عند انتهاء التجربة.</li>
                     </ol>
                   </div>
 
@@ -1561,14 +1816,14 @@ const LoginPage: React.FC<auth_page_props> = ({
                     type="button"
                     onClick={() => {
                       const manager_wa_number = "963958932922";
-                      const message_text = `طلب كود تفعيل:\nالمحامي: ${form.full_name || "مستخدم جديد"}\nرقم الهاتف: ${form.mobile}\nلقد سجلت في الموقع وأريد كود التفعيل الخاص بي.`;
+                      const message_text = `طلب رمز توثيق رقم الهاتف:\nالمحامي: ${form.full_name || "مستخدم جديد"}\nرقم الهاتف: ${form.mobile}\nأرغب بتوثيق رقم هاتفي تمهيداً للاشتراك المدفوع.`;
                       const url = `https://wa.me/${manager_wa_number}?text=${encodeURIComponent(message_text)}`;
-                      window.open(url, "_blank");
+                      window.open(url, "_blank", "noopener,noreferrer");
                     }}
                     className="w-full flex items-center justify-center gap-2 bg-green-600 hover:bg-green-700 text-white p-3 rounded-lg font-bold transition-all shadow-md hover:shadow-lg active:scale-95"
                   >
                     <ShareIcon className="w-5 h-5" />
-                    طلب كود التفعيل من المدير (واتساب)
+                    طلب رمز توثيق رقم الهاتف (واتساب)
                   </button>
 
                   <div className="relative py-4">
@@ -1751,10 +2006,153 @@ const LoginPage: React.FC<auth_page_props> = ({
                 </button>
               </div>
             </div>
+          ) : auth_step === "signup" && signup_step === "plan" && !is_assistant_signup ? (
+            <div className="space-y-6">
+              <div className="text-center space-y-1.5">
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  الخطوة 1: اختر نوع الاشتراك المناسب لمكتبك
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  اختر <strong>اشتراك فردي</strong> أو <strong>اشتراك جماعي</strong> لبدء <strong>فترة تجريبية مجانية</strong> لمدة شهرين فوراً مع كامل مزايا باقتك ودون الحاجة لتوثيق رقم الهاتف قبل الدخول.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[SOLO_PACKAGE_ID, GROUP_PACKAGE_ID].map((pkgId) => {
+                  const pkg =
+                    available_packages.find((p) => p.id === pkgId) ||
+                    DEFAULT_SUBSCRIPTION_PACKAGES.find((p) => p.id === pkgId)!;
+                  const isSelected = selected_package_id === pkgId;
+                  const isGroup = pkgId === GROUP_PACKAGE_ID;
+
+                  return (
+                    <button
+                      key={pkgId}
+                      type="button"
+                      onClick={() => set_selected_package_id(pkgId)}
+                      className={`text-right p-5 rounded-2xl border-2 transition-all flex flex-col gap-3 ${
+                        isSelected
+                          ? "border-blue-600 bg-blue-50/60 shadow-md ring-2 ring-blue-100"
+                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div>
+                          <span
+                            className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full mb-2 ${
+                              isGroup
+                                ? "bg-indigo-100 text-indigo-800"
+                                : "bg-slate-100 text-slate-700"
+                            }`}
+                          >
+                            {isGroup ? "حساب رئيسي + مساعدين" : "حساب مستقل لمحامٍ واحد"}
+                          </span>
+                          <h4 className="text-base font-extrabold text-slate-900">
+                            {pkg.name}
+                          </h4>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {pkg.tagline}
+                          </p>
+                        </div>
+                        <span
+                          className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 mt-1 ${
+                            isSelected
+                              ? "border-blue-600 bg-blue-600 text-white"
+                              : "border-slate-300 bg-white"
+                          }`}
+                        >
+                          {isSelected && <CheckCircleIcon className="w-4 h-4" />}
+                        </span>
+                      </div>
+
+                      <div className="border-t border-slate-200/80 pt-3 space-y-2 w-full">
+                        <p className="text-[11px] font-bold text-slate-500">
+                          أبرز المزايا والقيود:
+                        </p>
+                        <ul className="space-y-1.5 text-xs text-slate-700">
+                          {(pkg.features || []).map((feat, idx) => (
+                            <li key={idx} className="flex items-start gap-2">
+                              <CheckCircleIcon className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                              <span>{feat}</span>
+                            </li>
+                          ))}
+                          {!isGroup && (
+                            <li className="flex items-start gap-2 text-amber-800 font-semibold">
+                              <ExclamationCircleIcon className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                              <span>لا يتيح إنشاء حسابات مساعدين أو ربط محامين آخرين بالمكتب.</span>
+                            </li>
+                          )}
+                          {isGroup && (
+                            <li className="flex items-start gap-2 text-indigo-800 font-semibold">
+                              <UserGroupIcon className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                              <span>عدد الحسابات المسموح بها يحدده مدير المنصة عند التفعيل (الافتراضي: {pkg.default_account_limit || 5} حسابات).</span>
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-900 leading-relaxed space-y-1">
+                <p>
+                  <strong>تفعيل فوري لفترة تجريبية مجانية (شهران / 60 يوماً):</strong> بمجرد إتمام التسجيل ستحصل مباشرة على كامل مزايا الاشتراك الذي اخترته (بما فيها إضافة المساعدين وإدارة صلاحياتهم في الاشتراك الجماعي) دون التحقق من رقم الهاتف.
+                </p>
+                <p>
+                  تُحفظ حالة الرقم كـ <strong>رقم هاتف غير موثّق</strong>، ويمكنك توثيقه خلال الفترة التجريبية لأن <strong>توثيق رقم الهاتف شرط للانتقال إلى الاشتراك المدفوع</strong>.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    set_error(null);
+                    set_signup_step("details");
+                  }}
+                  className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 px-4 rounded-xl font-bold text-sm transition-colors shadow-sm"
+                >
+                  المتابعة بالتسجيل ({getPackageLabelArabic(selected_package_id)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    set_error(null);
+                    set_is_assistant_signup(true);
+                    set_signup_step("details");
+                  }}
+                  className="px-4 py-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <UserGroupIcon className="w-4 h-4 shrink-0" />
+                  <span>التسجيل كمساعد لمحامٍ</span>
+                </button>
+              </div>
+            </div>
           ) : (
             <form onSubmit={handle_auth} className="space-y-6">
               {auth_step === "signup" && (
                 <>
+                  {!is_assistant_signup && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                      <div className="text-xs sm:text-sm">
+                        <span className="text-slate-500">نوع الاشتراك المختار: </span>
+                        <strong className="text-slate-900">
+                          {getPackageLabelArabic(selected_package_id)}
+                        </strong>
+                        <p className="text-[11px] text-emerald-700 mt-0.5 font-semibold">
+                          تفعيل فوري لفترة تجريبية مجانية (شهران) بكامل مزايا الباقة
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => set_signup_step("plan")}
+                        className="text-xs font-bold text-blue-700 hover:text-blue-900 bg-white border border-blue-200 px-3 py-1.5 rounded-lg shrink-0"
+                      >
+                        تغيير الباقة
+                      </button>
+                    </div>
+                  )}
                   <div>
                     <label className="block text-sm font-medium text-gray-700">
                       الاسم الكامل

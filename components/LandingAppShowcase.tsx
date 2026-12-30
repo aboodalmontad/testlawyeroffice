@@ -31,7 +31,8 @@ export type ScreenPreviewId =
   | "accounting"
   | "team"
   | "archive"
-  | "rollover";
+  | "rollover"
+  | "subscriptions";
 
 export interface ScreenPreviewMeta {
   id: ScreenPreviewId;
@@ -475,7 +476,7 @@ const TeamPreviewContent: React.FC = () => (
           إدارة المساعدين وتفعيلهم من المدير
         </span>
         <span className="text-[10px] text-[#9E7B2F] font-bold">
-          اعتماد مرحلي + 30 صلاحية دقيقة
+          اشتراك مكتب جماعي · المستخدم 2 من أصل 5 حسابات
         </span>
       </div>
 
@@ -647,6 +648,71 @@ const AccountingPreviewContent: React.FC = () => (
   </div>
 );
 
+const SubscriptionsPreviewContent: React.FC = () => (
+  <div
+    className="bg-slate-50 text-slate-800 p-3 sm:p-4 rounded-xl border border-slate-200/80 text-right select-none space-y-3"
+    dir="rtl"
+  >
+    <div className="bg-white rounded-lg border border-slate-200 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+        <span className="text-xs font-bold text-slate-900">
+          الخطوة 1: اختر نوع الاشتراك المناسب لمكتبك
+        </span>
+        <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+          تفعيل فوري لفترة تجريبية مجانية (شهران)
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1.5">
+          <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+            اشتراك فردي تجريبي
+          </span>
+          <div className="text-xs font-extrabold text-slate-900">
+            اشتراك فردي
+          </div>
+          <ul className="text-[10px] text-slate-600 space-y-1">
+            <li>• كامل مزايا إدارة القضايا والجلسات فوراً</li>
+            <li className="text-amber-800 font-semibold">
+              • لا يتيح إضافة مساعدين أو ربط مستخدمين
+            </li>
+          </ul>
+        </div>
+
+        <div className="p-3 rounded-xl border-2 border-blue-600 bg-blue-50/50 space-y-1.5">
+          <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+            اشتراك جماعي تجريبي
+          </span>
+          <div className="text-xs font-extrabold text-slate-900">
+            اشتراك جماعي
+          </div>
+          <ul className="text-[10px] text-slate-700 space-y-1">
+            <li>• إضافة المساعدين وتحديد صلاحياتهم خلال التجربة</li>
+            <li className="text-indigo-800 font-semibold">
+              • توثيق الهاتف شرط للانتقال إلى الاشتراك المدفوع
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 grid grid-cols-3 gap-2 text-[10px]">
+        <div>
+          <span className="block text-slate-500">الحالة الحالية</span>
+          <span className="font-bold text-indigo-700">جماعي تجريبي</span>
+        </div>
+        <div>
+          <span className="block text-slate-500">حالة الهاتف</span>
+          <span className="font-bold text-amber-700">رقم هاتف غير موثّق</span>
+        </div>
+        <div>
+          <span className="block text-slate-500">الحسابات</span>
+          <span className="font-bold text-slate-900">2 / 5 حساب</span>
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
 export const renderScreenPreview = (id: ScreenPreviewId, compact = false) => {
   switch (id) {
     case "agenda":
@@ -661,6 +727,8 @@ export const renderScreenPreview = (id: ScreenPreviewId, compact = false) => {
       return <RolloverPreviewContent />;
     case "accounting":
       return <AccountingPreviewContent />;
+    case "subscriptions":
+      return <SubscriptionsPreviewContent />;
   }
 };
 

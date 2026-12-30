@@ -23,6 +23,12 @@ import {
   normalizeIdentityString,
   normalizePermissions,
 } from "../utils/visibilityControl";
+import {
+  canAcceptOrActivateAssistant,
+  canLawyerManageAssistants,
+  getOfficeAccountUsage,
+  getPackageLabelArabic,
+} from "../utils/subscriptionUtils";
 
 interface AssistantsManagerProps {
   onClose: () => void;
@@ -226,6 +232,22 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
   );
   const supabase = get_supabase_client();
   const officeOwnerId = effective_user_id || user_id;
+  const ownerProfile = React.useMemo(
+    () => profiles.find((p) => p.id === officeOwnerId) || null,
+    [profiles, officeOwnerId],
+  );
+  const manageCheck = React.useMemo(
+    () => canLawyerManageAssistants(ownerProfile, profiles),
+    [ownerProfile, profiles],
+  );
+  const usage = React.useMemo(
+    () => getOfficeAccountUsage(ownerProfile, profiles),
+    [ownerProfile, profiles],
+  );
+  const usagePercent = Math.min(
+    100,
+    Math.round((usage.usedAccounts / Math.max(1, usage.accountLimit)) * 100),
+  );
 
   React.useEffect(() => {
     // Filter profiles to find users where lawyer_id == current office owner's ID
@@ -307,6 +329,13 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
   };
 
   const handleEditPermissions = (assistant: Profile) => {
+    if (!manageCheck.allowed) {
+      showFeedback(
+        manageCheck.reason || "لا يمكنك إدارة المساعدين ضمن باقة اشتراكك الحالية.",
+        "warning",
+      );
+      return;
+    }
     if (!assistant.is_approved) {
       showFeedback(
         "يجب تفعيل حساب المساعد من إدارة المنصة أولاً قبل قبوله في المكتب أو منحه الصلاحيات.",
@@ -314,11 +343,35 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
       );
       return;
     }
+    const isAlreadyAcceptedActive =
+      isAssistantAcceptedByLawyer(assistant, assistant.permissions) &&
+      assistant.is_active !== false;
+    if (!isAlreadyAcceptedActive) {
+      const seatCheck = canAcceptOrActivateAssistant(
+        ownerProfile,
+        profiles,
+        assistant.id,
+      );
+      if (!seatCheck.allowed) {
+        showFeedback(
+          seatCheck.reason || "تم الوصول إلى الحد الأقصى للحسابات المسموح بها.",
+          "warning",
+        );
+        return;
+      }
+    }
     setEditingAssistant(assistant);
     setTempPermissions(normalizePermissions(assistant.permissions, assistant));
   };
 
   const handleToggleOfficeActive = (assistant: Profile) => {
+    if (!manageCheck.allowed) {
+      showFeedback(
+        manageCheck.reason || "لا يمكنك إدارة المساعدين ضمن باقة اشتراكك الحالية.",
+        "warning",
+      );
+      return;
+    }
     if (!assistant.is_approved) {
       showFeedback(
         "حساب المساعد لم يُفعّل من إدارة المنصة بعد.",
@@ -343,6 +396,21 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
     }
 
     const nextActive = assistant.is_active === false;
+    if (nextActive) {
+      const seatCheck = canAcceptOrActivateAssistant(
+        ownerProfile,
+        profiles,
+        assistant.id,
+      );
+      if (!seatCheck.allowed) {
+        showFeedback(
+          seatCheck.reason || "تم الوصول إلى الحد الأقصى للحسابات المسموح بها.",
+          "error",
+        );
+        return;
+      }
+    }
+
     handleUpdateAssistant(
       assistant,
       { is_active: nextActive },
@@ -354,12 +422,34 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
 
   const savePermissions = (acceptIntoOffice = false) => {
     if (!editingAssistant) return;
+    if (!manageCheck.allowed) {
+      showFeedback(
+        manageCheck.reason || "لا يمكنك إدارة المساعدين ضمن باقة اشتراكك الحالية.",
+        "error",
+      );
+      return;
+    }
     if (!editingAssistant.is_approved) {
       showFeedback(
         "لا يمكن قبول المساعد قبل تفعيل حسابه من إدارة المنصة.",
         "error",
       );
       return;
+    }
+
+    if (acceptIntoOffice) {
+      const seatCheck = canAcceptOrActivateAssistant(
+        ownerProfile,
+        profiles,
+        editingAssistant.id,
+      );
+      if (!seatCheck.allowed) {
+        showFeedback(
+          seatCheck.reason || "تم الوصول إلى الحد الأقصى للحسابات المسموح بها.",
+          "error",
+        );
+        return;
+      }
     }
 
     const normalizedPayload: Permissions = {
@@ -444,10 +534,17 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
         className="bg-white p-6 rounded-lg shadow-xl w-full max-w-4xl max-h-[95vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex justify-between items-center mb-6 border-b pb-4">
-          <h2 className="text-xl font-bold text-gray-800">
-            إدارة المساعدين وصلاحياتهم
-          </h2>
+        <div className="flex justify-between items-center mb-4 border-b pb-4">
+          <div>
+            <h2 className="text-xl font-bold text-gray-800">
+              إدارة المساعدين وصلاحياتهم
+            </h2>
+            {ownerProfile && (
+              <p className="text-xs text-gray-500 mt-0.5">
+                الباقة المعتمدة: {getPackageLabelArabic(ownerProfile.subscription_package_id, ownerProfile.role === "admin" ? "صلاحيات مدير المنصة" : "اشتراك المكتب الجماعي")}
+              </p>
+            )}
+          </div>
           <button
             onClick={onClose}
             className="text-gray-500 hover:text-gray-700 font-bold text-xl"
@@ -455,6 +552,40 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
             &times;
           </button>
         </div>
+
+        {!manageCheck.allowed ? (
+          <div className="mb-4 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-900">
+            {manageCheck.reason}
+          </div>
+        ) : (
+          <div className="mb-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span className="font-bold text-slate-800">
+                المستخدم {usage.usedAccounts} من أصل {usage.accountLimit} حساب
+              </span>
+              <span className="text-xs text-slate-600">
+                (محامٍ رئيسي + {usage.activeAssistants} مساعد نشط
+                {usage.remainingSeats > 0
+                  ? ` • متاح ${usage.remainingSeats}`
+                  : " • اكتمل الحد"}
+                )
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  usage.remainingSeats === 0 ? "bg-red-500" : "bg-blue-600"
+                }`}
+                style={{ width: `${usagePercent}%` }}
+              />
+            </div>
+            {usage.remainingSeats === 0 && (
+              <p className="text-xs font-semibold text-red-700">
+                تم بلوغ الحد الأقصى للحسابات المسموح بها في باقة مكتبك. لقبول أو تفعيل مساعدين إضافيين يرجى التواصل مع إدارة المنصة لرفع العدد المسموح.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="flex-grow overflow-y-auto p-1">
           {assistants.length === 0 ? (

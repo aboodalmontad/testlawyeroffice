@@ -205,21 +205,47 @@ export const fetch_data_from_supabase = async (
 
   if (currentUser) {
     const cacheKey = `profile_${currentUser.id}`;
+    const hasSubscriptionSnapshot = (p: any): boolean =>
+      Boolean(
+        p &&
+          (p.role === "admin" ||
+            p.lawyer_id ||
+            p.subscription_package_id !== undefined ||
+            p.subscription_phase !== undefined),
+      );
     let profile: any =
       syncMode === "incremental"
         ? (options?.knownRequesterProfile &&
-          options.knownRequesterProfile.id === currentUser.id
+          options.knownRequesterProfile.id === currentUser.id &&
+          hasSubscriptionSnapshot(options.knownRequesterProfile)
             ? options.knownRequesterProfile
-            : globalLookupCache.get(cacheKey, 60 * 1000))
+            : (() => {
+                const cached = globalLookupCache.get(cacheKey, 60 * 1000);
+                return hasSubscriptionSnapshot(cached) ? cached : null;
+              })())
         : null;
 
     if (!profile) {
-      const { data: fetchedProfile } = await supabase
+      const { data: fetchedProfile, error: fetchedProfileErr } = await supabase
         .from("profiles")
         .select(SYNC_TABLE_SELECT_COLUMNS.profiles || "id, full_name, role, lawyer_id, permissions, is_approved, is_active, updated_at")
         .eq("id", currentUser.id)
         .maybeSingle();
-      profile = fetchedProfile;
+      if (
+        fetchedProfileErr &&
+        (fetchedProfileErr.code === "42703" ||
+          fetchedProfileErr.code === "PGRST204" ||
+          /column .* does not exist/i.test(fetchedProfileErr.message || ""))
+      ) {
+        const { data: fallbackProfile } = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", currentUser.id)
+          .maybeSingle();
+        profile = fallbackProfile;
+      } else {
+        profile = fetchedProfile;
+      }
       if (profile) globalLookupCache.set(cacheKey, profile);
     }
 
@@ -615,6 +641,14 @@ export const fetch_data_from_supabase = async (
         batchSize,
       );
 
+      const mergedProfiles = Array.isArray(profiles) ? [...profiles] : [];
+      if (
+        requesterProfile?.id &&
+        !mergedProfiles.some((p: any) => p?.id === requesterProfile.id)
+      ) {
+        mergedProfiles.push(requesterProfile);
+      }
+
       const rawPayload = {
         clients,
         cases,
@@ -627,7 +661,7 @@ export const fetch_data_from_supabase = async (
         invoices,
         invoice_items,
         case_documents,
-        profiles: profiles || [],
+        profiles: mergedProfiles,
         site_finances,
         sync_deletions,
         voice_tasks,
@@ -1596,9 +1630,25 @@ export const upsert_data_to_supabase = async (
       is_approved: profile.is_approved,
       is_active: profile.is_active,
       mobile_verified: profile.mobile_verified,
+      phone_verified_at: profile.phone_verified_at,
       trial_used: profile.trial_used,
+      trial_started_at: profile.trial_started_at,
+      trial_ends_at: profile.trial_ends_at,
       subscription_start_date: profile.subscription_start_date,
       subscription_end_date: profile.subscription_end_date,
+      subscription_package_id: profile.subscription_package_id,
+      requested_subscription_package_id:
+        profile.requested_subscription_package_id,
+      subscription_phase: profile.subscription_phase,
+      subscription_status: profile.subscription_status,
+      subscription_account_limit: profile.subscription_account_limit,
+      subscription_requested_at: profile.subscription_requested_at,
+      subscription_approved_at: profile.subscription_approved_at,
+      subscription_rejection_reason: profile.subscription_rejection_reason,
+      paid_subscription_requested_at: profile.paid_subscription_requested_at,
+      paid_subscription_request_status:
+        profile.paid_subscription_request_status,
+      renewal_requested_at: profile.renewal_requested_at,
       role:
         DESIGNATED_ADMIN_EMAILS.includes(user.email || "") &&
         profile.id === user.id

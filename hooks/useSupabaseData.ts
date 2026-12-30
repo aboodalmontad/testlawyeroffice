@@ -59,6 +59,10 @@ import {
 } from "../utils/cloudRetentionSettings";
 import { decodeAppointmentMetadata } from "../utils/appealReminderUtils";
 import {
+  canAssistantAccessOfficeWithSubscription,
+  canLawyerManageAssistants,
+} from "../utils/subscriptionUtils";
+import {
   is_before_today,
   to_input_date_string,
   is_today,
@@ -407,10 +411,39 @@ const migrate_data = (old_data: any): AppData => {
     is_approved: Boolean(p.is_approved ?? p.isApproved),
     is_active: Boolean(p.is_active ?? p.isActive),
     mobile_verified: Boolean(p.mobile_verified ?? p.mobileVerified),
+    phone_verified_at: p.phone_verified_at || p.phoneVerifiedAt || null,
     trial_used: Boolean(p.trial_used ?? p.trialUsed),
+    trial_started_at: p.trial_started_at || p.trialStartedAt || null,
+    trial_ends_at: p.trial_ends_at || p.trialEndsAt || null,
     subscription_start_date:
       p.subscription_start_date || p.subscriptionStartDate,
     subscription_end_date: p.subscription_end_date || p.subscriptionEndDate,
+    subscription_package_id:
+      p.subscription_package_id ?? p.subscriptionPackageId ?? null,
+    requested_subscription_package_id:
+      p.requested_subscription_package_id ??
+      p.requestedSubscriptionPackageId ??
+      null,
+    subscription_phase: p.subscription_phase ?? p.subscriptionPhase ?? null,
+    subscription_status: p.subscription_status ?? p.subscriptionStatus ?? null,
+    subscription_account_limit:
+      p.subscription_account_limit ?? p.subscriptionAccountLimit ?? null,
+    subscription_requested_at:
+      p.subscription_requested_at ?? p.subscriptionRequestedAt ?? null,
+    subscription_approved_at:
+      p.subscription_approved_at ?? p.subscriptionApprovedAt ?? null,
+    subscription_rejection_reason:
+      p.subscription_rejection_reason ?? p.subscriptionRejectionReason ?? null,
+    paid_subscription_requested_at:
+      p.paid_subscription_requested_at ??
+      p.paidSubscriptionRequestedAt ??
+      null,
+    paid_subscription_request_status:
+      p.paid_subscription_request_status ??
+      p.paidSubscriptionRequestStatus ??
+      null,
+    renewal_requested_at:
+      p.renewal_requested_at ?? p.renewalRequestedAt ?? null,
     role: p.role || "user",
     permissions: p.permissions,
     lawyer_id: p.lawyer_id || p.lawyerId,
@@ -784,11 +817,19 @@ export const useSupabaseData = (
   const filtered_data = React.useMemo(() => {
     if (!is_admin) {
       if (isAssistantProfile(current_user_profile)) {
+        const parentLawyerProfile = current_user_profile?.lawyer_id
+          ? data.profiles.find((p) => p.id === current_user_profile.lawyer_id)
+          : null;
         if (
           !canAssistantAccessOffice(
             current_user_profile,
             current_user_permissions,
-          )
+          ) ||
+          !canAssistantAccessOfficeWithSubscription(
+            current_user_profile,
+            parentLawyerProfile,
+            data.profiles,
+          ).allowed
         ) {
           return {
             ...get_initial_data(),
@@ -970,11 +1011,19 @@ export const useSupabaseData = (
                   | Profile
                   | undefined)
               : undefined);
+          const localParentProfile = localProfile?.lawyer_id
+            ? migrated.profiles.find((p) => p.id === localProfile.lawyer_id)
+            : null;
           const sanitizedLocal = isAssistantProfile(localProfile)
             ? !canAssistantAccessOffice(
                 localProfile,
                 normalizePermissions(localProfile?.permissions, localProfile),
-              )
+              ) ||
+              !canAssistantAccessOfficeWithSubscription(
+                localProfile,
+                localParentProfile,
+                migrated.profiles,
+              ).allowed
               ? {
                   ...get_initial_data(),
                   profiles: migrated.profiles,
@@ -2719,7 +2768,11 @@ export const useSupabaseData = (
           });
         }
       });
-    } else if (current_user_profile && !current_user_profile.lawyer_id) {
+    } else if (
+      current_user_profile &&
+      !current_user_profile.lawyer_id &&
+      canLawyerManageAssistants(current_user_profile, data.profiles).allowed
+    ) {
       const waitingOfficeAcceptance = (data.profiles || []).filter(
         (p) =>
           p.lawyer_id === current_user_profile.id &&

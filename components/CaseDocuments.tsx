@@ -346,7 +346,10 @@ const PdfCanvasPage: React.FC<{
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNum: number;
   scale: number;
-}> = ({ pdfDoc, pageNum, scale }) => {
+  rotation: number;
+  canDownload: boolean;
+  registerPageRef?: (pageNum: number, el: HTMLDivElement | null) => void;
+}> = ({ pdfDoc, pageNum, scale, rotation, canDownload, registerPageRef }) => {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
 
   React.useEffect(() => {
@@ -361,9 +364,22 @@ const PdfCanvasPage: React.FC<{
         const page = await pdfDoc.getPage(pageNum);
         if (isCancelled) return;
 
-        const viewport = page.getViewport({ scale });
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
+        const baseRotation = (page.rotate || 0) + rotation;
+        const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+        const viewport = page.getViewport({
+          scale,
+          rotation: baseRotation % 360,
+        });
+
+        canvas.width = Math.floor(viewport.width * outputScale);
+        canvas.height = Math.floor(viewport.height * outputScale);
+        canvas.style.width = `${Math.floor(viewport.width)}px`;
+        canvas.style.height = `${Math.floor(viewport.height)}px`;
+
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+        }
 
         renderTask = page.render({
           canvas,
@@ -385,14 +401,24 @@ const PdfCanvasPage: React.FC<{
         renderTask.cancel();
       }
     };
-  }, [pdfDoc, pageNum, scale]);
+  }, [pdfDoc, pageNum, scale, rotation]);
 
   return (
-    <div className="flex flex-col items-center gap-2 select-none">
-      <canvas
-        ref={canvasRef}
-        className="block max-w-full h-auto bg-white shadow-xl rounded select-none pointer-events-none"
-      />
+    <div
+      ref={(el) => registerPageRef?.(pageNum, el)}
+      data-page-num={pageNum}
+      className={`flex flex-col items-center gap-2 ${
+        canDownload ? "" : "select-none"
+      }`}
+    >
+      <div className="max-w-full overflow-x-auto rounded shadow-xl bg-white">
+        <canvas
+          ref={canvasRef}
+          className={`block h-auto bg-white ${
+            canDownload ? "" : "select-none pointer-events-none"
+          }`}
+        />
+      </div>
       <span className="text-xs text-gray-400 select-none">
         صفحة {pageNum}
       </span>
@@ -400,17 +426,33 @@ const PdfCanvasPage: React.FC<{
   );
 };
 
-const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
-  file,
-  name,
-}) => {
+const PdfCanvasViewer: React.FC<{
+  file: File;
+  name: string;
+  canDownload?: boolean;
+}> = ({ file, name, canDownload = true }) => {
   const [pdfDoc, setPdfDoc] = React.useState<pdfjsLib.PDFDocumentProxy | null>(
     null,
   );
   const [numPages, setNumPages] = React.useState(0);
+  const [currentPage, setCurrentPage] = React.useState(1);
   const [scale, setScale] = React.useState(1.25);
+  const [rotation, setRotation] = React.useState(0);
   const [isLoading, setIsLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const pageRefs = React.useRef<Map<number, HTMLDivElement>>(new Map());
+
+  const registerPageRef = React.useCallback(
+    (pageNum: number, el: HTMLDivElement | null) => {
+      if (el) {
+        pageRefs.current.set(pageNum, el);
+      } else {
+        pageRefs.current.delete(pageNum);
+      }
+    },
+    [],
+  );
 
   React.useEffect(() => {
     let isCancelled = false;
@@ -422,6 +464,8 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
       setError(null);
       setPdfDoc(null);
       setNumPages(0);
+      setCurrentPage(1);
+      setRotation(0);
 
       try {
         const buffer = await file.arrayBuffer();
@@ -434,12 +478,38 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
           return;
         }
 
+        // Auto-fit initial zoom to container width for crisp mobile & desktop viewing
+        try {
+          const firstPage = await loadedDoc.getPage(1);
+          const unscaledViewport = firstPage.getViewport({ scale: 1 });
+          const containerWidth = scrollContainerRef.current?.clientWidth || 0;
+          if (containerWidth > 80 && unscaledViewport.width > 0) {
+            const targetWidth = Math.max(containerWidth - 48, 280);
+            const fitScale = Math.min(
+              Math.max(targetWidth / unscaledViewport.width, 0.55),
+              1.6,
+            );
+            setScale(Number(fitScale.toFixed(2)));
+          }
+        } catch {
+          // keep default scale if auto-fit calculation fails
+        }
+
+        if (isCancelled) {
+          await loadedDoc.cleanup().catch(() => {});
+          return;
+        }
+
         setPdfDoc(loadedDoc);
         setNumPages(loadedDoc.numPages);
       } catch (err) {
-        console.error("Failed to load protected PDF preview:", err);
+        console.error("Failed to load PDF preview:", err);
         if (!isCancelled) {
-          setError("تعذر عرض ملف PDF في وضع القراءة المحمي.");
+          setError(
+            canDownload
+              ? "تعذر عرض ملف PDF داخل التطبيق. تأكد من سلامة الملف أو يمكنك تنزيله."
+              : "تعذر عرض ملف PDF في وضع القراءة المحمي.",
+          );
         }
       } finally {
         if (!isCancelled) {
@@ -452,6 +522,7 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
 
     return () => {
       isCancelled = true;
+      pageRefs.current.clear();
       if (loadedDoc) {
         loadedDoc.cleanup().catch(() => {});
       }
@@ -459,27 +530,118 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
         loadingTask.destroy().catch(() => {});
       }
     };
-  }, [file]);
+  }, [file, canDownload]);
+
+  // Track visible page while scrolling
+  React.useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || numPages <= 0) return;
+
+    const handleScroll = () => {
+      const containerTop = container.getBoundingClientRect().top;
+      let closestPage = 1;
+      let closestDist = Number.POSITIVE_INFINITY;
+      pageRefs.current.forEach((el, pNum) => {
+        const rect = el.getBoundingClientRect();
+        const dist = Math.abs(rect.top - containerTop - 40);
+        if (dist < closestDist) {
+          closestDist = dist;
+          closestPage = pNum;
+        }
+      });
+      setCurrentPage(closestPage);
+    };
+
+    container.addEventListener("scroll", handleScroll, { passive: true });
+    return () => container.removeEventListener("scroll", handleScroll);
+  }, [numPages]);
+
+  const scrollToPage = (targetPage: number) => {
+    const clamped = Math.min(Math.max(targetPage, 1), Math.max(numPages, 1));
+    setCurrentPage(clamped);
+    const el = pageRefs.current.get(clamped);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const handleFitWidth = async () => {
+    if (!pdfDoc) return;
+    try {
+      const page = await pdfDoc.getPage(currentPage || 1);
+      const viewport = page.getViewport({
+        scale: 1,
+        rotation: ((page.rotate || 0) + rotation) % 360,
+      });
+      const containerWidth = scrollContainerRef.current?.clientWidth || 0;
+      if (containerWidth > 80 && viewport.width > 0) {
+        const targetWidth = Math.max(containerWidth - 48, 280);
+        const fitScale = Math.min(
+          Math.max(targetWidth / viewport.width, 0.55),
+          2.2,
+        );
+        setScale(Number(fitScale.toFixed(2)));
+      }
+    } catch {
+      setScale(1.25);
+    }
+  };
 
   const handleZoomOut = () =>
-    setScale((prev) => Math.max(0.6, Number((prev - 0.2).toFixed(2))));
+    setScale((prev) => Math.max(0.5, Number((prev - 0.2).toFixed(2))));
   const handleZoomIn = () =>
-    setScale((prev) => Math.min(2.4, Number((prev + 0.2).toFixed(2))));
-  const handleReset = () => setScale(1.25);
+    setScale((prev) => Math.min(2.6, Number((prev + 0.2).toFixed(2))));
+  const handleRotate = () => setRotation((prev) => (prev + 90) % 360);
 
   return (
     <div
-      className="w-full h-full bg-gray-800 flex flex-col select-none [&_*]:!select-none"
-      onCopy={(e) => e.preventDefault()}
-      onCut={(e) => e.preventDefault()}
-      onContextMenu={(e) => e.preventDefault()}
-      onDragStart={(e) => e.preventDefault()}
+      className={`w-full h-full bg-gray-800 flex flex-col ${
+        canDownload ? "" : "select-none [&_*]:!select-none"
+      }`}
+      onCopy={(e) => preventRestrictedInteraction(e, canDownload)}
+      onCut={(e) => preventRestrictedInteraction(e, canDownload)}
+      onContextMenu={(e) => preventRestrictedInteraction(e, canDownload)}
+      onDragStart={(e) => preventRestrictedInteraction(e, canDownload)}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-gray-900/90 border-b border-gray-700 text-xs text-gray-300">
-        <span className="truncate max-w-xs sm:max-w-md" title={name}>
-          {numPages > 0 ? `عدد الصفحات: ${numPages}` : "وضع العرض المحمي"}
-        </span>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-gray-900/95 border-b border-gray-700 text-xs text-gray-200 select-none">
+        <div className="flex items-center gap-2 min-w-0">
+          {numPages > 0 ? (
+            <div className="flex items-center gap-1.5" dir="ltr">
+              <button
+                type="button"
+                onClick={() => scrollToPage(currentPage - 1)}
+                disabled={currentPage <= 1}
+                className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-40 text-white transition-colors"
+                title="الصفحة السابقة"
+              >
+                ‹
+              </button>
+              <span className="font-mono text-gray-200 px-1.5 min-w-[3.5rem] text-center">
+                {currentPage} / {numPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => scrollToPage(currentPage + 1)}
+                disabled={currentPage >= numPages}
+                className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-40 text-white transition-colors"
+                title="الصفحة التالية"
+              >
+                ›
+              </button>
+            </div>
+          ) : (
+            <span className="truncate max-w-xs sm:max-w-md" title={name}>
+              {canDownload ? "عارض PDF داخل التطبيق" : "وضع العرض المحمي"}
+            </span>
+          )}
+          {!canDownload && (
+            <span className="hidden sm:inline text-[11px] text-amber-300 bg-amber-900/40 border border-amber-700/50 px-2 py-0.5 rounded">
+              قراءة فقط
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={handleZoomOut}
@@ -488,7 +650,7 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
           >
             <MagnifyingGlassMinusIcon className="w-4 h-4" />
           </button>
-          <span className="font-mono min-w-[3rem] text-center">
+          <span className="font-mono min-w-[2.75rem] text-center" dir="ltr">
             {Math.round(scale * 100)}%
           </span>
           <button
@@ -501,20 +663,33 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
           </button>
           <button
             type="button"
-            onClick={handleReset}
-            className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 transition-colors"
-            title="إعادة الحجم الافتراضي"
+            onClick={handleRotate}
+            className="p-1.5 rounded bg-gray-800 hover:bg-gray-700 text-white transition-colors"
+            title="تدوير 90°"
           >
-            إعادة تعيين
+            <ArrowPathIcon className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitWidth}
+            className="px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 transition-colors"
+            title="ملاءمة عرض الشاشة"
+          >
+            ملاءمة العرض
           </button>
         </div>
       </div>
 
-      <div className="flex-grow overflow-auto p-4 sm:p-6 space-y-6 select-none">
+      <div
+        ref={scrollContainerRef}
+        className={`flex-grow overflow-auto p-3 sm:p-6 space-y-6 ${
+          canDownload ? "" : "select-none"
+        }`}
+      >
         {isLoading && (
           <div className="flex flex-col items-center justify-center h-full text-white">
             <ArrowPathIcon className="w-8 h-8 animate-spin mb-3 text-blue-400" />
-            <p className="text-sm">جاري تجهيز المعاينة المحمية...</p>
+            <p className="text-sm">جاري تجهيز ملف PDF للعرض...</p>
           </div>
         )}
         {error && (
@@ -532,6 +707,9 @@ const PdfCanvasViewer: React.FC<{ file: File; name: string }> = ({
               pdfDoc={pdfDoc}
               pageNum={index + 1}
               scale={scale}
+              rotation={rotation}
+              canDownload={canDownload}
+              registerPageRef={registerPageRef}
             />
           ))}
       </div>
@@ -809,19 +987,15 @@ const PreviewModal: React.FC<{ doc: CaseDocument; onClose: () => void }> = ({
 
     if (
       file.type === "application/pdf" ||
+      doc.type === "application/pdf" ||
       doc.name.toLowerCase().endsWith(".pdf")
     ) {
-      if (!canDownload) {
-        return <PdfCanvasViewer file={file} name={doc.name} />;
-      }
       return (
-        <div className="w-full h-full bg-gray-800 flex flex-col">
-          <iframe
-            src={`${objectUrl}#toolbar=0`}
-            className="w-full h-full border-none bg-white"
-            title={doc.name}
-          />
-        </div>
+        <PdfCanvasViewer
+          file={file}
+          name={doc.name}
+          canDownload={canDownload}
+        />
       );
     }
 

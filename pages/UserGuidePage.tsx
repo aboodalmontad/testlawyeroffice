@@ -22,9 +22,11 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_USER_GUIDE_LESSONS,
+  GUIDE_SUBSCRIPTION_FAQS,
   GUIDE_SUGGESTED_QUESTIONS,
   GuideLesson,
   GuideTargetPage,
+  normalizeArabicSearchText,
   searchGuideLessons,
 } from "../data/userGuideData";
 import {
@@ -122,9 +124,13 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
     null,
   );
   const [zoomedShotId, setZoomedShotId] = React.useState<string | null>(null);
+  const [openFaqId, setOpenFaqId] = React.useState<string | null>(
+    GUIDE_SUBSCRIPTION_FAQS[0]?.id || null,
+  );
 
   const topAnchorRef = React.useRef<HTMLDivElement | null>(null);
   const lessonSectionRef = React.useRef<HTMLElement | null>(null);
+  const faqSectionRef = React.useRef<HTMLElement | null>(null);
 
   React.useEffect(() => {
     let mounted = true;
@@ -143,6 +149,17 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
   );
 
   const isSearching = searchQuery.trim().length > 0;
+
+  const matchingFaqs = React.useMemo(() => {
+    const q = normalizeArabicSearchText(searchQuery);
+    if (!q) return GUIDE_SUBSCRIPTION_FAQS;
+    const tokens = q.split(" ").filter((t) => t.length >= 2);
+    return GUIDE_SUBSCRIPTION_FAQS.filter((faq) => {
+      const hay = normalizeArabicSearchText(`${faq.question} ${faq.answer}`);
+      if (hay.includes(q)) return true;
+      return tokens.some((tok) => hay.includes(tok));
+    });
+  }, [searchQuery]);
 
   const activeLesson = React.useMemo(() => {
     return lessons.find((l) => l.id === activeLessonId) || lessons[0];
@@ -321,7 +338,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
               تعلّم إدارة مكتبك القانوني داخل التطبيق خطوة بخطوة
             </h1>
             <p className="text-xs sm:text-base text-slate-300 leading-relaxed">
-              دليل عملي للمحامين والمساعدين يشرح كل شاشة حقيقية في «مكتب المحامي»، من الدخول الذكي بلا إنترنت وتفعيل حسابات المساعدين حتى مزامنة الأرشيف المحلي وترحيل الجلسات عبر السنوات.
+              دليل عملي للمحامين والمساعدين يشرح كل شاشة حقيقية في «مكتب المحامي»، من اختيار نوع الاشتراك (الفردي أو الجماعي) وتفعيل الحسابات والمساعدين حتى مزامنة الأرشيف المحلي وترحيل الجلسات عبر السنوات.
             </p>
           </div>
 
@@ -333,7 +350,7 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث عن أي سؤال أو وظيفة (مثال: الأرشيف المحلي، تفعيل المساعد، ترحيل، موكل)..."
+                placeholder="ابحث عن أي سؤال أو وظيفة (مثال: الاشتراك الفردي، الجماعي، الأرشيف المحلي، تفعيل المساعد، ترحيل)..."
                 className="w-full pr-11 pl-11 py-3 sm:py-3.5 rounded-xl bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-base font-medium shadow-lg focus:outline-none focus:ring-2 focus:ring-[#C69C43]"
               />
               {searchQuery && (
@@ -362,6 +379,13 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                     const matches = searchGuideLessons(lessons, q);
                     if (matches.length > 0) {
                       setActiveLessonId(matches[0].id);
+                    }
+                    const qNorm = normalizeArabicSearchText(q);
+                    const faqHit = GUIDE_SUBSCRIPTION_FAQS.find((f) =>
+                      normalizeArabicSearchText(f.question).includes(qNorm),
+                    );
+                    if (faqHit) {
+                      setOpenFaqId(faqHit.id);
                     }
                   }}
                   className={`px-3 min-h-[38px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
@@ -1037,6 +1061,76 @@ const UserGuidePage: React.FC<UserGuidePageProps> = ({
                 </div>
               </div>
             </article>
+
+            {/* Subscription FAQs Section */}
+            <section
+              ref={faqSectionRef}
+              id="subscription-faqs"
+              className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden scroll-mt-20"
+            >
+              <div className="p-4 sm:p-6 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0B192C] flex items-center gap-2">
+                    <HelpCircle className="w-5 h-5 text-[#9E7B2F] shrink-0" />
+                    <span>الأسئلة الشائعة حول الاشتراكات</span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600">
+                    إجابات مباشرة حول الاشتراك الفردي والجماعي، إضافة المساعدين، الانتهاء، وتغيير نوع الباقة.
+                  </p>
+                </div>
+                {isSearching && (
+                  <span className="text-xs font-bold text-[#9E7B2F]">
+                    نتائج مطابقة: {matchingFaqs.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {(isSearching ? matchingFaqs : GUIDE_SUBSCRIPTION_FAQS).length === 0 ? (
+                  <div className="p-5 text-xs sm:text-sm text-slate-500">
+                    لا توجد أسئلة شائعة مطابقة لعبارة البحث الحالية.
+                  </div>
+                ) : (
+                  (isSearching ? matchingFaqs : GUIDE_SUBSCRIPTION_FAQS).map((faq) => {
+                    const isOpen = openFaqId === faq.id;
+                    return (
+                      <div key={faq.id} className="bg-white">
+                        <button
+                          type="button"
+                          onClick={() => setOpenFaqId(isOpen ? null : faq.id)}
+                          className="w-full text-right px-4 sm:px-6 py-4 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
+                          aria-expanded={isOpen}
+                        >
+                          <span className="font-display font-bold text-sm sm:text-base text-[#0B192C]">
+                            {faq.question}
+                          </span>
+                          <ChevronDown
+                            className={`w-4 h-4 text-[#9E7B2F] shrink-0 transition-transform ${
+                              isOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                        {isOpen && (
+                          <div className="px-4 sm:px-6 pb-4 space-y-2.5 text-xs sm:text-sm text-slate-700 leading-relaxed">
+                            <p>{faq.answer}</p>
+                            {faq.relatedLessonId && (
+                              <button
+                                type="button"
+                                onClick={() => selectLesson(faq.relatedLessonId!)}
+                                className="inline-flex items-center gap-1 text-xs font-bold text-[#9E7B2F] hover:text-[#0B192C] transition-colors"
+                              >
+                                <span>عرض الدرس المرتبط</span>
+                                <ArrowLeft className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </section>
           </main>
         </div>
       </div>

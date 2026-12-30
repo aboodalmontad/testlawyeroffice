@@ -12,6 +12,7 @@ export type PendingApprovalStage =
   | "platform_activation"
   | "lawyer_acceptance"
   | "deactivated"
+  | "rejected"
   | "admin_review";
 
 interface PendingApprovalPageProps {
@@ -20,6 +21,8 @@ interface PendingApprovalPageProps {
   needsPermissionsOnly?: boolean;
   stage?: PendingApprovalStage;
   lawyerName?: string;
+  requestedPackageName?: string;
+  rejectionReason?: string | null;
   onRefreshStatus?: () => void;
   isRefreshing?: boolean;
 }
@@ -30,6 +33,8 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
   needsPermissionsOnly = false,
   stage,
   lawyerName,
+  requestedPackageName,
+  rejectionReason,
   onRefreshStatus,
   isRefreshing = false,
 }) => {
@@ -42,7 +47,7 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
       : "admin_review");
 
   const renderHeaderIcon = () => {
-    if (effectiveStage === "deactivated") {
+    if (effectiveStage === "deactivated" || effectiveStage === "rejected") {
       return (
         <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-red-100 text-red-600 flex items-center justify-center">
           <NoSymbolIcon className="w-9 h-9" />
@@ -64,22 +69,28 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
   };
 
   const title =
-    effectiveStage === "deactivated"
-      ? "تم إيقاف دخولك إلى المكتب"
-      : effectiveStage === "lawyer_acceptance"
-        ? "بانتظار قبول المحامي ومنح الصلاحيات"
-        : effectiveStage === "platform_activation"
-          ? "بانتظار تفعيل الحساب من إدارة المنصة"
-          : "الحساب قيد المراجعة";
+    effectiveStage === "rejected"
+      ? "تم رفض طلب الاشتراك"
+      : effectiveStage === "deactivated"
+        ? "تم إيقاف دخولك إلى المكتب"
+        : effectiveStage === "lawyer_acceptance"
+          ? "بانتظار قبول المحامي ومنح الصلاحيات"
+          : effectiveStage === "platform_activation"
+            ? "بانتظار تفعيل الحساب من إدارة المنصة"
+            : "الحساب والاشتراك قيد المراجعة";
 
   const description =
-    effectiveStage === "deactivated"
-      ? `تم تعطيل دخولك${lawyerName ? ` إلى مكتب (${lawyerName})` : ""}. يرجى التواصل مع المحامي المدير أو إدارة المنصة.`
-      : effectiveStage === "lawyer_acceptance"
-        ? `تم تفعيل حسابك من قِبل إدارة المنصة بنجاح، وتم إعلام المحامي المدير${lawyerName ? ` (${lawyerName})` : ""} برغبتك في الدخول إلى مكتبه. ستتمكن من الدخول فور قبول المحامي ومنحك الصلاحيات المطلوبة وإضافتك إلى مكتبه.`
-        : effectiveStage === "platform_activation"
-          ? `تم تسجيل طلب انضمامك كمساعد${lawyerName ? ` إلى مكتب (${lawyerName})` : ""}. الخطوة الأولى هي تفعيل حسابك من قِبل إدارة المنصة، وبعدها سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات وإضافتك للمكتب.`
-          : "شكراً لتسجيلك. تم إرسال طلبك إلى المسؤول للموافقة عليه. ستتمكن من الدخول إلى حسابك فور الموافقة.";
+    effectiveStage === "rejected"
+      ? isAssistant
+        ? `تم رفض طلب تفعيل حسابك للانضمام${lawyerName ? ` إلى مكتب (${lawyerName})` : ""} من قِبل إدارة المنصة.`
+        : "نعتذر، لم تتم الموافقة على طلب تفعيل حسابك من قِبل إدارة المنصة. يرجى التواصل مع الإدارة للاستفسار أو إعادة المراجعة."
+      : effectiveStage === "deactivated"
+        ? `تم تعطيل دخولك${lawyerName ? ` إلى مكتب (${lawyerName})` : ""}. يرجى التواصل مع المحامي المدير أو إدارة المنصة.`
+        : effectiveStage === "lawyer_acceptance"
+          ? `تم تفعيل حسابك من قِبل إدارة المنصة بنجاح، وتم إعلام المحامي المدير${lawyerName ? ` (${lawyerName})` : ""} برغبتك في الدخول إلى مكتبه. ستتمكن من الدخول فور قبول المحامي ومنحك الصلاحيات المطلوبة وإضافتك إلى مكتبه.`
+          : effectiveStage === "platform_activation"
+            ? `تم تسجيل طلب انضمامك كمساعد${lawyerName ? ` إلى مكتب (${lawyerName})` : ""}. الخطوة الأولى هي تفعيل حسابك من قِبل إدارة المنصة، وبعدها سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات وإضافتك للمكتب.`
+            : "شكراً لتسجيلك. تم حفظ طلب اشتراكك وإرساله إلى إدارة المنصة للمراجعة والتفعيل. ستتمكن من الدخول فور اعتماد الباقة وتفعيل الحساب.";
 
   return (
     <div
@@ -93,7 +104,27 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
           {description}
         </p>
 
-        {isAssistant && effectiveStage !== "deactivated" && (
+        {!isAssistant && requestedPackageName && (
+          <div className="mt-4 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-xs sm:text-sm font-bold text-slate-800">
+            <span>الباقة المطلوبة:</span>
+            <span className="text-[#9E7B2F]">{requestedPackageName}</span>
+          </div>
+        )}
+
+        {effectiveStage === "rejected" && rejectionReason && (
+          <div className="mt-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-right text-xs sm:text-sm text-rose-800">
+            <span className="font-bold block mb-1">سبب الرفض / ملاحظة الإدارة:</span>
+            <span>{rejectionReason}</span>
+          </div>
+        )}
+
+        {!isAssistant && effectiveStage === "admin_review" && (
+          <p className="mt-3 text-xs text-slate-500">
+            لا يتم تفعيل الاشتراك تلقائياً بمجرد اختيار الباقة، وسيجري تفعيل الحساب وفق الباقة التي تعتمدها إدارة المنصة.
+          </p>
+        )}
+
+        {isAssistant && effectiveStage !== "deactivated" && effectiveStage !== "rejected" && (
           <div className="mt-6 text-right bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="flex items-center gap-2.5 text-sm">
               {effectiveStage === "lawyer_acceptance" ? (
