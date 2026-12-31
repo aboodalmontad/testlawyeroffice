@@ -1365,9 +1365,10 @@ const LoginPage: React.FC<auth_page_props> = ({
           const trialAccountLimit =
             selected_package_id === GROUP_PACKAGE_ID ? 5 : 1;
 
-          // If we don't have a session yet after admin.createUser, sign in immediately for new lawyers so they enter the trial right away
+          // Sign in immediately after admin.createUser for both new lawyers AND new eligible group-office assistants
+          // Assistants enter immediately with platform activation complete, awaiting office manager acceptance + phone verification
           let active_signup_session: any = null;
-          if (!is_assistant_signup && !has_signup_session) {
+          if (!has_signup_session) {
             try {
               const { data: autoSignIn } = await supabase.auth.signInWithPassword({
                 email,
@@ -1388,7 +1389,7 @@ const LoginPage: React.FC<auth_page_props> = ({
               full_name: trimmed_name,
               mobile_number: normalized_mobile,
               role: is_admin_signup_email ? "admin" : "user",
-              is_approved: is_assistant_signup ? false : true,
+              is_approved: true,
               is_active: true,
               mobile_verified: is_admin_signup_email ? true : false,
               trial_used: !is_assistant_signup && !is_admin_signup_email,
@@ -1417,7 +1418,7 @@ const LoginPage: React.FC<auth_page_props> = ({
                   ? "paid"
                   : "trial",
               subscription_status: is_assistant_signup
-                ? "pending"
+                ? "active"
                 : is_admin_signup_email
                   ? "paid"
                   : "trial",
@@ -1536,14 +1537,60 @@ const LoginPage: React.FC<auth_page_props> = ({
           }
 
           if (is_assistant_signup && target_lawyer?.id) {
-            try {
-              await supabase.auth.signOut();
-            } catch (e) {}
-            set_message(
-              `تم تسجيل حسابك بنجاح للانضمام إلى مكتب (${target_lawyer.full_name || "المحامي الرئيسي"}). المرحلة الأولى: بانتظار تفعيل الحساب من إدارة المنصة، وبعدها سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات وإضافتك إلى مكتبه.`,
-            );
-            set_waiting_approval(true);
-            set_auth_step("otp");
+            // Platform account is activated immediately; office access stays pending manager acceptance.
+            // Keep assistant signed in so they land directly on the awaiting-office-approval page and can verify their mobile via WhatsApp OTP.
+            const finalSession =
+              active_signup_session ||
+              (await supabase.auth.getSession()).data?.session ||
+              null;
+
+            if (finalSession?.user) {
+              const { data: fetchedProfile } = await supabase
+                .from("profiles")
+                .select("*")
+                .eq("id", finalSession.user.id)
+                .maybeSingle();
+
+              const effectiveProfile = fetchedProfile || {
+                id: finalSession.user.id,
+                full_name: trimmed_name,
+                mobile_number: normalized_mobile,
+                role: "user",
+                lawyer_id: target_lawyer.id,
+                is_approved: true,
+                is_active: true,
+                mobile_verified: false,
+                trial_used: false,
+                permissions: { ...EMPTY_ASSISTANT_PERMISSIONS, office_approved: false },
+                subscription_start_date: to_input_date_string(now),
+                subscription_end_date:
+                  target_lawyer?.trial_ends_at ||
+                  target_lawyer?.subscription_end_date ||
+                  trialEndDateStr,
+                subscription_status: "active",
+              };
+
+              await saveOfflineCredential({
+                user: finalSession.user,
+                profile: effectiveProfile,
+                mobile: form.mobile,
+                password: form.password,
+              });
+              localStorage.removeItem("lawyerAppManualLogout");
+              sessionStorage.setItem(
+                `just_logged_in_user_${finalSession.user.id}`,
+                "true",
+              );
+              set_message(
+                `تم تفعيل حسابك من المنصة فوراً للانضمام إلى مكتب (${target_lawyer.full_name || "المحامي الرئيسي"}). يرجى تأكيد رقم جوالك عبر رمز واتساب، وانتظار قبول مدير المكتب ومنحك الصلاحيات.`,
+              );
+              on_login_success(finalSession.user, false, finalSession);
+            } else {
+              set_message(
+                `تم تفعيل حسابك من المنصة فوراً للانضمام إلى مكتب (${target_lawyer.full_name || "المحامي الرئيسي"}). يمكنك تسجيل الدخول الآن لتأكيد رقم جوالك وانتظار موافقة مدير المكتب ومنحك الصلاحيات.`,
+              );
+              set_auth_step("login");
+            }
           } else {
             // Instant 2-month (60-day) FREE TRIAL — no OTP required before entering the app!
             const finalSession =
@@ -2109,6 +2156,7 @@ const LoginPage: React.FC<auth_page_props> = ({
                   type="button"
                   onClick={() => {
                     set_error(null);
+                    set_is_assistant_signup(false);
                     set_signup_step("details");
                   }}
                   className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 px-4 rounded-xl font-bold text-sm transition-colors shadow-sm"
@@ -2165,24 +2213,34 @@ const LoginPage: React.FC<auth_page_props> = ({
                       className="mt-1 block w-full px-3 py-2 border rounded-md"
                     />
                   </div>
-                  <div className="flex items-center gap-2 p-3 bg-blue-50 border border-blue-200 rounded-md">
-                    <input
-                      type="checkbox"
-                      id="is_assistant_signup"
-                      checked={is_assistant_signup}
-                      onChange={(e) =>
-                        set_is_assistant_signup(e.target.checked)
-                      }
-                      className="w-4 h-4 text-blue-600 rounded"
-                    />
-                    <label
-                      htmlFor="is_assistant_signup"
-                      className="text-sm font-medium text-blue-900 cursor-pointer flex items-center gap-2"
-                    >
-                      <UserGroupIcon className="w-4 h-4" />
-                      التسجيل كمساعد لمحامي
-                    </label>
-                  </div>
+                  {!is_assistant_signup &&
+                    selected_package_id === SOLO_PACKAGE_ID ? (
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900 leading-relaxed flex items-start gap-2">
+                      <ExclamationCircleIcon className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>باقة المحامي الفردي</strong> مخصصة لمحامٍ واحد فقط ولا تتيح تسجيل أو ربط محامٍ مساعد.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 p-3 bg-blue-50 border border-blue-200 rounded-md">
+                      <input
+                        type="checkbox"
+                        id="is_assistant_signup"
+                        checked={is_assistant_signup}
+                        onChange={(e) =>
+                          set_is_assistant_signup(e.target.checked)
+                        }
+                        className="w-4 h-4 text-blue-600 rounded"
+                      />
+                      <label
+                        htmlFor="is_assistant_signup"
+                        className="text-sm font-medium text-blue-900 cursor-pointer flex items-center gap-2"
+                      >
+                        <UserGroupIcon className="w-4 h-4" />
+                        التسجيل كمساعد لمحامي
+                      </label>
+                    </div>
+                  )}
                   {is_assistant_signup && (
                     <div className="animate-fade-in">
                       <label className="block text-sm font-medium text-gray-700">

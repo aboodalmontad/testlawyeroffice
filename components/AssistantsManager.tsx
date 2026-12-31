@@ -652,6 +652,17 @@ const AssistantsManager: React.FC<AssistantsManagerProps> = ({ onClose }) => {
                                 مفعّل داخل المكتب
                               </span>
                             )}
+                            <span
+                              className={`inline-block px-2 py-0.5 text-xs rounded-full font-semibold ${
+                                assistant.mobile_verified
+                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  : "bg-amber-50 text-amber-800 border border-amber-200"
+                              }`}
+                            >
+                              {assistant.mobile_verified
+                                ? "رقم هاتف موثّق"
+                                : "رقم هاتف غير موثّق"}
+                            </span>
                             {Boolean(
                               normalizedPerms.only_assigned_tasks_and_sessions,
                             ) && (

@@ -1549,17 +1549,29 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
       !canAssistantAccessOffice(profile, data.permissions))
   ) {
     return (
-      <PendingApprovalPage
-        onLogout={handleLogout}
-        isAssistant={isAssistantAccount}
-        needsPermissionsOnly={assistantStage === "lawyer_acceptance"}
-        stage={assistantStage}
-        lawyerName={linkedLawyer?.full_name}
-        requestedPackageName={!isAssistantAccount ? requestedPkgLabel : undefined}
-        rejectionReason={profile.subscription_rejection_reason}
-        onRefreshStatus={() => data.fetch_and_refresh()}
-        isRefreshing={data.sync_status === "syncing"}
-      />
+      <>
+        <PendingApprovalPage
+          onLogout={handleLogout}
+          isAssistant={isAssistantAccount}
+          needsPermissionsOnly={assistantStage === "lawyer_acceptance"}
+          stage={assistantStage}
+          lawyerName={linkedLawyer?.full_name}
+          requestedPackageName={!isAssistantAccount ? requestedPkgLabel : undefined}
+          rejectionReason={profile.subscription_rejection_reason}
+          mobileVerified={Boolean(profile.mobile_verified)}
+          onOpenVerifyPhone={() => setIsPhoneVerifyModalOpen(true)}
+          onRefreshStatus={() => data.fetch_and_refresh()}
+          isRefreshing={data.sync_status === "syncing"}
+        />
+        <PhoneVerificationModal
+          isOpen={isPhoneVerifyModalOpen}
+          onClose={() => setIsPhoneVerifyModalOpen(false)}
+          profile={profile}
+          onVerified={async () => {
+            await data.fetch_and_refresh();
+          }}
+        />
+      </>
     );
   }
   if (
@@ -1698,6 +1710,29 @@ const App: React.FC<{ onRefresh: () => void }> = ({ onRefresh }) => {
               }}
             />
           )}
+          {profile &&
+            isAssistantAccount &&
+            profile.role !== "admin" &&
+            !profile.mobile_verified && (
+              <div
+                dir="rtl"
+                className="mb-3 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 no-print"
+              >
+                <div className="flex items-center gap-2">
+                  <ExclamationTriangleIcon className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    حالة هاتفك: <strong>رقم هاتف غير موثّق</strong>. يرجى تأكيد رقم جوالك عبر رمز واتساب بنفس خطة التحقق المعتمدة.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsPhoneVerifyModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold transition-colors shrink-0"
+                >
+                  توثيق رقم الهاتف
+                </button>
+              </div>
+            )}
           {data.is_data_loading && (
             <div className="p-4 text-center text-gray-500 flex items-center justify-center gap-2">
               <ArrowPathIcon className="w-4 h-4 animate-spin" /> جاري جلب آخر

@@ -23,6 +23,8 @@ interface PendingApprovalPageProps {
   lawyerName?: string;
   requestedPackageName?: string;
   rejectionReason?: string | null;
+  mobileVerified?: boolean;
+  onOpenVerifyPhone?: () => void;
   onRefreshStatus?: () => void;
   isRefreshing?: boolean;
 }
@@ -35,6 +37,8 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
   lawyerName,
   requestedPackageName,
   rejectionReason,
+  mobileVerified = false,
+  onOpenVerifyPhone,
   onRefreshStatus,
   isRefreshing = false,
 }) => {
@@ -87,7 +91,7 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
       : effectiveStage === "deactivated"
         ? `تم تعطيل دخولك${lawyerName ? ` إلى مكتب (${lawyerName})` : ""}. يرجى التواصل مع المحامي المدير أو إدارة المنصة.`
         : effectiveStage === "lawyer_acceptance"
-          ? `تم تفعيل حسابك من قِبل إدارة المنصة بنجاح، وتم إعلام المحامي المدير${lawyerName ? ` (${lawyerName})` : ""} برغبتك في الدخول إلى مكتبه. ستتمكن من الدخول فور قبول المحامي ومنحك الصلاحيات المطلوبة وإضافتك إلى مكتبه.`
+          ? `تم تفعيل حسابك من المنصة فوراً بنجاح، وتم إعلام مدير المكتب${lawyerName ? ` (${lawyerName})` : ""} برغبتك في الدخول إلى مكتبه. ستتمكن من الدخول فور قبول مدير المكتب ومنحك الصلاحيات المطلوبة.${!mobileVerified ? " كما يُرجى توثيق رقم جوالك عبر رمز واتساب بنفس الآلية المعتمدة." : ""}`
           : effectiveStage === "platform_activation"
             ? `تم تسجيل طلب انضمامك كمساعد${lawyerName ? ` إلى مكتب (${lawyerName})` : ""}. الخطوة الأولى هي تفعيل حسابك من قِبل إدارة المنصة، وبعدها سيتم إعلام المحامي المدير لقبول دخولك ومنحك الصلاحيات وإضافتك للمكتب.`
             : "شكراً لتسجيلك. تم حفظ طلب اشتراكك وإرساله إلى إدارة المنصة للمراجعة والتفعيل. ستتمكن من الدخول فور اعتماد الباقة وتفعيل الحساب.";
@@ -139,11 +143,39 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
                     : "font-bold text-amber-800"
                 }
               >
-                1. تفعيل الحساب من إدارة المنصة
+                1. تفعيل الحساب من المنصة
                 {effectiveStage === "lawyer_acceptance"
-                  ? " (مكتمل)"
+                  ? " (تم تلقائياً)"
                   : " (قيد الانتظار)"}
               </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <div className="flex items-center gap-2.5">
+                {mobileVerified ? (
+                  <CheckCircleIcon className="w-5 h-5 text-emerald-600 shrink-0" />
+                ) : (
+                  <ClockIcon className="w-5 h-5 text-amber-600 shrink-0" />
+                )}
+                <span
+                  className={
+                    mobileVerified
+                      ? "font-bold text-emerald-800"
+                      : "font-bold text-amber-800"
+                  }
+                >
+                  2. تأكيد رقم الجوال عبر واتساب
+                  {mobileVerified ? " (موثّق)" : " (مطلوب)"}
+                </span>
+              </div>
+              {!mobileVerified && onOpenVerifyPhone && (
+                <button
+                  type="button"
+                  onClick={onOpenVerifyPhone}
+                  className="px-2.5 py-1 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors shrink-0"
+                >
+                  تأكيد الآن
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-2.5 text-sm">
               <ShieldCheckIcon
@@ -160,12 +192,31 @@ const PendingApprovalPage: React.FC<PendingApprovalPageProps> = ({
                     : "font-medium text-slate-500"
                 }
               >
-                2. موافقة المحامي المدير، منح الصلاحيات، والإضافة للمكتب
+                3. قبول مدير المكتب، منح الصلاحيات، والإضافة للمكتب
                 {effectiveStage === "lawyer_acceptance" ? " (قيد الانتظار)" : ""}
               </span>
             </div>
           </div>
         )}
+
+        {isAssistant &&
+          effectiveStage !== "deactivated" &&
+          effectiveStage !== "rejected" &&
+          !mobileVerified &&
+          onOpenVerifyPhone && (
+            <div className="mt-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-right space-y-2.5">
+              <p className="text-xs text-amber-900 leading-relaxed font-medium">
+                حالة هاتفك: <strong>رقم هاتف غير موثّق</strong>. يرجى تأكيد رقم جوالك عبر رمز واتساب (بنفس خطة التحقق المعتمدة في المنصة).
+              </p>
+              <button
+                type="button"
+                onClick={onOpenVerifyPhone}
+                className="w-full py-2.5 px-4 text-xs sm:text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors shadow-sm"
+              >
+                توثيق رقم الجوال الآن
+              </button>
+            </div>
+          )}
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           {onRefreshStatus && (

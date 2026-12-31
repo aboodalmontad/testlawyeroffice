@@ -383,6 +383,10 @@ DECLARE
     lawyer_sub_end TIMESTAMPTZ;
     is_admin_email BOOLEAN;
     duplicate_exists BOOLEAN := FALSE;
+    join_blocked BOOLEAN := FALSE;
+    target_pkg TEXT;
+    target_limit INTEGER;
+    active_count INTEGER;
     trial_limit INTEGER := 1;
 BEGIN
     is_admin_email := lower(COALESCE(NEW.email, '')) IN ('nahwiabdo@gmail.com', 'avocat.nahwi@gmail.com', 'sy963958932922@email.com');
@@ -411,6 +415,17 @@ BEGIN
         LIMIT 1;
         IF NOT FOUND THEN
             meta_lawyer_id := NULL;
+        ELSE
+            -- Strictly block linking an assistant to a Solo Lawyer, inactive office, or full office
+            target_pkg := public.get_office_effective_package(meta_lawyer_id);
+            target_limit := public.get_office_account_limit(meta_lawyer_id);
+            active_count := public.get_office_active_account_count(meta_lawyer_id);
+            IF target_pkg <> 'law-office-team'
+               OR NOT public.is_office_subscription_active(meta_lawyer_id)
+               OR active_count >= target_limit THEN
+                meta_lawyer_id := NULL;
+                join_blocked := TRUE;
+            END IF;
         END IF;
     END IF;
 
@@ -473,51 +488,52 @@ BEGIN
         raw_mobile,
         CASE WHEN is_admin_email THEN 'admin' ELSE 'user' END,
         meta_lawyer_id,
-        -- Admin & new non-duplicate lawyers get instant activation! Assistants remain pending platform activation.
+        -- Admin, new non-duplicate lawyers, AND eligible group-office assistants get instant platform activation!
+        -- Office access for assistants stays locked (permissions.office_approved = false) until the group manager approves & assigns permissions.
         CASE
             WHEN is_admin_email THEN TRUE
-            WHEN meta_lawyer_id IS NOT NULL THEN FALSE
+            WHEN join_blocked THEN FALSE
             WHEN duplicate_exists THEN FALSE
             ELSE TRUE
         END,
         TRUE,
-        -- New lawyers ALWAYS start with mobile_verified = FALSE (verified during trial)
+        -- New lawyers and assistants ALWAYS start with mobile_verified = FALSE (verified via WhatsApp OTP flow)
         CASE
             WHEN is_admin_email THEN TRUE
             ELSE FALSE
         END,
         CASE WHEN is_admin_email THEN NOW() ELSE NULL END,
-        CASE WHEN meta_lawyer_id IS NULL AND NOT is_admin_email AND NOT duplicate_exists THEN TRUE ELSE FALSE END,
-        CASE WHEN meta_lawyer_id IS NULL AND NOT is_admin_email AND NOT duplicate_exists THEN NOW() ELSE NULL END,
-        CASE WHEN meta_lawyer_id IS NULL AND NOT is_admin_email AND NOT duplicate_exists THEN NOW() + INTERVAL '60 days' ELSE NULL END,
+        CASE WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT is_admin_email AND NOT duplicate_exists THEN TRUE ELSE FALSE END,
+        CASE WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT is_admin_email AND NOT duplicate_exists THEN NOW() ELSE NULL END,
+        CASE WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT is_admin_email AND NOT duplicate_exists THEN NOW() + INTERVAL '60 days' ELSE NULL END,
         CASE WHEN meta_lawyer_id IS NOT NULL THEN '{"office_approved": false}'::jsonb ELSE NULL END,
         NOW(),
         CASE
             WHEN is_admin_email THEN NOW() + INTERVAL '3650 days'
             WHEN meta_lawyer_id IS NOT NULL THEN COALESCE(lawyer_sub_end, NOW() + INTERVAL '60 days')
-            WHEN duplicate_exists THEN NOW()
+            WHEN duplicate_exists OR join_blocked THEN NOW()
             ELSE NOW() + INTERVAL '60 days'
         END,
-        CASE WHEN meta_lawyer_id IS NULL AND NOT is_admin_email THEN raw_requested_pkg ELSE NULL END,
+        CASE WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT is_admin_email THEN raw_requested_pkg ELSE NULL END,
         CASE
             WHEN is_admin_email THEN 'law-office-team'
-            WHEN meta_lawyer_id IS NULL AND NOT duplicate_exists THEN raw_requested_pkg
+            WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT duplicate_exists THEN raw_requested_pkg
             ELSE NULL
         END,
         CASE
             WHEN is_admin_email THEN 'paid'
-            WHEN meta_lawyer_id IS NULL AND NOT duplicate_exists THEN 'trial'
+            WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT duplicate_exists THEN 'trial'
             ELSE NULL
         END,
         CASE
             WHEN is_admin_email THEN 'paid'
-            WHEN meta_lawyer_id IS NOT NULL THEN 'pending'
-            WHEN duplicate_exists THEN 'pending'
+            WHEN meta_lawyer_id IS NOT NULL THEN 'active'
+            WHEN join_blocked OR duplicate_exists THEN 'pending'
             ELSE 'trial'
         END,
         CASE
             WHEN is_admin_email THEN 999
-            WHEN meta_lawyer_id IS NULL AND NOT duplicate_exists THEN trial_limit
+            WHEN meta_lawyer_id IS NULL AND NOT join_blocked AND NOT duplicate_exists THEN trial_limit
             ELSE NULL
         END,
         NOW(),
@@ -577,6 +593,13 @@ BEGIN
     resolved_lawyer_id := p_lawyer_id;
     IF resolved_lawyer_id IS NULL AND COALESCE(auth_rec.raw_user_meta_data->>'lawyer_id', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
         resolved_lawyer_id := (auth_rec.raw_user_meta_data->>'lawyer_id')::uuid;
+    END IF;
+    IF resolved_lawyer_id IS NULL AND length(public.normalize_mobile_last9(auth_rec.raw_user_meta_data->>'lawyer_mobile_number')) >= 9 THEN
+        SELECT p.id INTO resolved_lawyer_id
+        FROM public.profiles p
+        WHERE p.lawyer_id IS NULL
+          AND public.normalize_mobile_last9(p.mobile_number) = public.normalize_mobile_last9(auth_rec.raw_user_meta_data->>'lawyer_mobile_number')
+        LIMIT 1;
     END IF;
 
     IF resolved_lawyer_id IS NOT NULL THEN
@@ -642,7 +665,7 @@ BEGIN
             clean_mobile,
             CASE WHEN is_admin_email THEN 'admin' ELSE 'user' END,
             resolved_lawyer_id,
-            CASE WHEN is_admin_email THEN TRUE WHEN resolved_lawyer_id IS NOT NULL THEN FALSE ELSE TRUE END,
+            CASE WHEN is_admin_email THEN TRUE ELSE TRUE END,
             TRUE,
             CASE WHEN is_admin_email THEN TRUE ELSE FALSE END,
             CASE WHEN is_admin_email THEN NOW() ELSE NULL END,
@@ -659,13 +682,13 @@ BEGIN
             CASE WHEN resolved_lawyer_id IS NULL AND NOT is_admin_email THEN clean_pkg ELSE NULL END,
             CASE WHEN is_admin_email THEN 'law-office-team' WHEN resolved_lawyer_id IS NULL THEN clean_pkg ELSE NULL END,
             CASE WHEN is_admin_email THEN 'paid' WHEN resolved_lawyer_id IS NULL THEN 'trial' ELSE NULL END,
-            CASE WHEN is_admin_email THEN 'paid' WHEN resolved_lawyer_id IS NOT NULL THEN 'pending' ELSE 'trial' END,
+            CASE WHEN is_admin_email THEN 'paid' WHEN resolved_lawyer_id IS NOT NULL THEN 'active' ELSE 'trial' END,
             CASE WHEN is_admin_email THEN 999 WHEN resolved_lawyer_id IS NULL THEN trial_limit ELSE NULL END,
             NOW(),
             'none'
         );
     ELSE
-        -- Only initialize instant trial once if the row was just created by trigger with pending/no trial yet
+        -- Initialize instant trial once for new lawyers OR instant platform activation for new eligible group-office assistants
         UPDATE public.profiles
         SET
             full_name = COALESCE(NULLIF(btrim(clean_name), ''), full_name),
@@ -693,6 +716,8 @@ BEGIN
             subscription_status = CASE
                 WHEN COALESCE(trial_used, FALSE) = FALSE AND COALESCE(subscription_status, 'pending') = 'pending' AND resolved_lawyer_id IS NULL AND NOT is_admin_email
                 THEN 'trial'
+                WHEN COALESCE(subscription_status, 'pending') = 'pending' AND resolved_lawyer_id IS NOT NULL
+                THEN 'active'
                 ELSE subscription_status
             END,
             subscription_account_limit = CASE
@@ -702,6 +727,8 @@ BEGIN
             END,
             is_approved = CASE
                 WHEN COALESCE(trial_used, FALSE) = FALSE AND COALESCE(is_approved, FALSE) = FALSE AND resolved_lawyer_id IS NULL AND NOT is_admin_email AND COALESCE(subscription_status, 'pending') = 'pending'
+                THEN TRUE
+                WHEN COALESCE(is_approved, FALSE) = FALSE AND resolved_lawyer_id IS NOT NULL AND COALESCE(subscription_status, 'pending') = 'pending'
                 THEN TRUE
                 ELSE is_approved
             END,
